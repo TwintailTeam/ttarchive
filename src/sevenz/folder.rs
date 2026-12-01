@@ -50,11 +50,7 @@ impl Folder {
             }
 
             let id = CoderId::new(cursor.slice((flags & coder_flags::ID_SIZE) as usize, "a coder id")?)?;
-            let (in_streams, out_streams) = if flags & coder_flags::COMPLEX != 0 {
-                (count(cursor, "a coder's input streams")?, count(cursor, "a coder's output streams")?)
-            } else {
-                (1, 1)
-            };
+            let (in_streams, out_streams) = if flags & coder_flags::COMPLEX != 0 { (count(cursor, "a coder's input streams")?, count(cursor, "a coder's output streams")?) } else { (1, 1) };
             if in_streams == 0 || out_streams == 0 {
                 return Err(Error::malformed("7z coder declares no input or no output stream"));
             }
@@ -140,9 +136,7 @@ impl Folder {
     }
 
     pub fn main_out_stream(&self) -> Result<usize> {
-        (0..self.total_out_streams())
-            .find(|&index| self.bind_pair_for_out_stream(index).is_none())
-            .ok_or_else(|| Error::malformed("7z folder binds every output stream, so it produces nothing"))
+        (0..self.total_out_streams()).find(|&index| self.bind_pair_for_out_stream(index).is_none()).ok_or_else(|| Error::malformed("7z folder binds every output stream, so it produces nothing"))
     }
 
     pub fn unpack_size(&self) -> Result<u64> {

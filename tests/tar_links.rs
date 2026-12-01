@@ -115,14 +115,7 @@ fn hard_links_survive_stripping_the_root() {
 
 #[test]
 fn hard_links_round_trip_through_every_writable_tarball() {
-    const WRITABLE: [(&str, ArchiveType); 6] = [
-        ("l.tar", ArchiveType::Tar),
-        ("l.tar.gz", ArchiveType::TarGz),
-        ("l.tar.bz2", ArchiveType::TarBz2),
-        ("l.tar.lzma", ArchiveType::TarLzma),
-        ("l.tar.xz", ArchiveType::TarXz),
-        ("l.tar.zst", ArchiveType::TarZst),
-    ];
+    const WRITABLE: [(&str, ArchiveType); 6] = [("l.tar", ArchiveType::Tar), ("l.tar.gz", ArchiveType::TarGz), ("l.tar.bz2", ArchiveType::TarBz2), ("l.tar.lzma", ArchiveType::TarLzma), ("l.tar.xz", ArchiveType::TarXz), ("l.tar.zst", ArchiveType::TarZst)];
 
     for (name, kind) in WRITABLE {
         let dir = common::TempDir::new("hardlink-wrappers");

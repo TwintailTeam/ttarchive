@@ -3,9 +3,7 @@ use std::sync::Arc;
 
 use ttarchive::codecs::{Level, Method};
 use ttarchive::utils::datetime::civil_from_unix;
-use ttarchive::{
-    Archive, ArchiveType, CreateOptions, EncryptionMethod, Entry, ExtractOptions, NamePolicy, Operation, Overwrite, Ownership, ProgressUpdate, UnsafeEntries,
-};
+use ttarchive::{Archive, ArchiveType, CreateOptions, EncryptionMethod, Entry, ExtractOptions, NamePolicy, Operation, Overwrite, Ownership, ProgressUpdate, UnsafeEntries};
 
 const USAGE: &str = "\
 usage: ttar create  <archive> [inputs...] [options]
@@ -52,37 +50,9 @@ list:
   --long                     show permissions, owner, time and method
 ";
 
-const VALUED: &[&str] = &[
-    "--type",
-    "--threads",
-    "--password",
-    "--level",
-    "--method",
-    "--encryption",
-    "--volume-size",
-    "--comment",
-    "--overwrite",
-    "--strip-components",
-    "--select",
-    "--name-policy",
-    "--owner",
-];
+const VALUED: &[&str] = &["--type", "--threads", "--password", "--level", "--method", "--encryption", "--volume-size", "--comment", "--overwrite", "--strip-components", "--select", "--name-policy", "--owner"];
 
-const SWITCHES: &[&str] = &[
-    "--sparse",
-    "--no-recursive",
-    "--follow-symlinks",
-    "--skip-unsafe",
-    "--strip-root",
-    "--no-symlinks",
-    "--no-permissions",
-    "--no-timestamps",
-    "--long",
-    "--progress",
-    "--quiet",
-    "--help",
-    "--version",
-];
+const SWITCHES: &[&str] = &["--sparse", "--no-recursive", "--follow-symlinks", "--skip-unsafe", "--strip-root", "--no-symlinks", "--no-permissions", "--no-timestamps", "--long", "--progress", "--quiet", "--help", "--version"];
 
 type Failure = Box<dyn std::error::Error>;
 
@@ -226,21 +196,11 @@ fn progress() -> Arc<dyn ttarchive::ProgressCallback> {
 fn create_options(args: &Args) -> Result<CreateOptions, Failure> {
     let mut options = CreateOptions::default();
 
-    if let Some(level) =
-        args.choice("--level", &[("store", Level::None), ("none", Level::None), ("fast", Level::Fast), ("default", Level::Default), ("best", Level::Best)])?
-    {
+    if let Some(level) = args.choice("--level", &[("store", Level::None), ("none", Level::None), ("fast", Level::Fast), ("default", Level::Default), ("best", Level::Best)])? {
         options.level = level;
     }
     options.method = args.choice("--method", &[("store", Method::Store), ("deflate", Method::Deflate), ("bzip2", Method::Bzip2), ("bz2", Method::Bzip2)])?;
-    if let Some(scheme) = args.choice(
-        "--encryption",
-        &[
-            ("aes256", EncryptionMethod::Aes256),
-            ("aes192", EncryptionMethod::Aes192),
-            ("aes128", EncryptionMethod::Aes128),
-            ("zipcrypto", EncryptionMethod::ZipCrypto),
-        ],
-    )? {
+    if let Some(scheme) = args.choice("--encryption", &[("aes256", EncryptionMethod::Aes256), ("aes192", EncryptionMethod::Aes192), ("aes128", EncryptionMethod::Aes128), ("zipcrypto", EncryptionMethod::ZipCrypto)])? {
         options.encryption = scheme;
     }
     options.sparse = args.has("--sparse");
@@ -292,10 +252,7 @@ fn create(archive: Archive, args: &Args, inputs: &[String]) -> Result<(), Failur
     if args.has("--quiet") {
         return Ok(());
     }
-    eprintln!(
-        "created {} files, {} dirs, {} symlinks, {} hard links; {} bytes in, {} bytes out, {} volume(s)",
-        summary.files, summary.directories, summary.symlinks, summary.hardlinks, summary.bytes, summary.archive_size, summary.volumes
-    );
+    eprintln!("created {} files, {} dirs, {} symlinks, {} hard links; {} bytes in, {} bytes out, {} volume(s)", summary.files, summary.directories, summary.symlinks, summary.hardlinks, summary.bytes, summary.archive_size, summary.volumes);
     if summary.specials > 0 {
         eprintln!("left out {} fifos, devices or sockets", summary.specials);
     }
@@ -314,18 +271,9 @@ fn extract(archive: Archive, args: &Args, rest: &[String]) -> Result<(), Failure
     if args.has("--quiet") {
         return Ok(());
     }
-    eprintln!(
-        "extracted {} files, {} dirs, {} symlinks, {} hard links, {} bytes",
-        summary.files, summary.directories, summary.symlinks, summary.hardlinks, summary.bytes
-    );
+    eprintln!("extracted {} files, {} dirs, {} symlinks, {} hard links, {} bytes", summary.files, summary.directories, summary.symlinks, summary.hardlinks, summary.bytes);
 
-    let notes = [
-        (summary.skipped, "skipped"),
-        (summary.refused, "refused as unsafe"),
-        (summary.specials, "fifos, devices or sockets passed over"),
-        (summary.deleted, "deleted because the archive said to"),
-        (summary.owners_not_restored, "left without their recorded owner"),
-    ];
+    let notes = [(summary.skipped, "skipped"), (summary.refused, "refused as unsafe"), (summary.specials, "fifos, devices or sockets passed over"), (summary.deleted, "deleted because the archive said to"), (summary.owners_not_restored, "left without their recorded owner")];
     for (count, what) in notes.into_iter().filter(|(count, _)| *count > 0) {
         eprintln!("{count} {what}");
     }
@@ -345,16 +293,7 @@ fn list(archive: Archive, args: &Args) -> Result<(), Failure> {
         }
 
         if long {
-            println!(
-                "{} {:<17} {:>11} {} {:<8} {}{}",
-                permissions(entry),
-                owner(entry),
-                entry.size,
-                timestamp(entry.mtime()),
-                method(entry),
-                entry.name,
-                link(entry)
-            );
+            println!("{} {:<17} {:>11} {} {:<8} {}{}", permissions(entry), owner(entry), entry.size, timestamp(entry.mtime()), method(entry), entry.name, link(entry));
         } else {
             let packed = entry.zip().map_or(entry.size, |z| z.compressed_size);
             let locked = if encrypted(entry) { "enc" } else { "   " };

@@ -12,8 +12,7 @@ pub const LENGTH_BASE: [u16; 29] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19,
 
 pub const LENGTH_EXTRA: [u8; 29] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
 
-pub const DIST_BASE: [u16; 30] =
-    [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12_289, 16_385, 24_577];
+pub const DIST_BASE: [u16; 30] = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12_289, 16_385, 24_577];
 
 pub const DIST_EXTRA: [u8; 30] = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
 
@@ -21,10 +20,7 @@ const LENGTH_BASE64: [u16; 29] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 2
 
 const LENGTH_EXTRA64: [u8; 29] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 16];
 
-const DIST_BASE64: [u32; 32] = [
-    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12_289, 16_385, 24_577, 32_769,
-    49_153,
-];
+const DIST_BASE64: [u32; 32] = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12_289, 16_385, 24_577, 32_769, 49_153];
 
 const DIST_EXTRA64: [u8; 32] = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14, 14];
 
@@ -52,6 +48,21 @@ impl Variant {
 }
 
 pub const CODE_LENGTH_ORDER: [usize; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+
+#[cold]
+fn reaches_back(distance: usize, held: usize) -> Error {
+    Error::malformed(format!("back-reference distance {distance} exceeds {held} bytes of history"))
+}
+
+#[cold]
+fn bad_distance_symbol(symbol: usize) -> Error {
+    Error::malformed(format!("invalid distance symbol {symbol}"))
+}
+
+#[cold]
+fn bad_length_symbol(symbol: u16) -> Error {
+    Error::malformed(format!("invalid literal/length symbol {symbol} (286 and 287 are never valid)"))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {
@@ -99,27 +110,7 @@ impl<R: Read> InflateReader<R> {
 
     pub fn with_variant(inner: R, variant: Variant) -> Self {
         let window = variant.window();
-        InflateReader {
-            inner,
-            variant,
-            window,
-            in_buf: vec![0u8; IN_CHUNK].into_boxed_slice(),
-            in_pos: 0,
-            in_end: 0,
-            in_total: 0,
-            input_eof: false,
-            padding: 0,
-            bit_buf: 0,
-            bit_count: 0,
-            out: vec![0u8; window + OUT_CHUNK].into_boxed_slice(),
-            out_len: 0,
-            out_read: 0,
-            state: State::BlockHeader,
-            final_block: false,
-            literal: None,
-            distance: None,
-            pending_copy: None,
-        }
+        InflateReader { inner, variant, window, in_buf: vec![0u8; IN_CHUNK].into_boxed_slice(), in_pos: 0, in_end: 0, in_total: 0, input_eof: false, padding: 0, bit_buf: 0, bit_count: 0, out: vec![0u8; window + OUT_CHUNK].into_boxed_slice(), out_len: 0, out_read: 0, state: State::BlockHeader, final_block: false, literal: None, distance: None, pending_copy: None }
     }
 
     pub fn into_inner(self) -> R {
@@ -176,6 +167,24 @@ impl<R: Read> InflateReader<R> {
 
     #[inline]
     fn need(&mut self, n: u32) -> Result<()> {
+        if self.bit_count < n && self.bit_count <= 56 && self.in_end - self.in_pos >= 8 {
+            let window = self.in_buf[self.in_pos..self.in_pos + 8].try_into().unwrap_or([0; 8]);
+            let whole = ((64 - self.bit_count) / 8) as usize;
+            let keep = if whole == 8 { u64::MAX } else { (1u64 << (whole * 8)) - 1 };
+
+            self.bit_buf |= (u64::from_le_bytes(window) & keep) << self.bit_count;
+            self.bit_count += 8 * whole as u32;
+            self.in_pos += whole;
+
+            if self.bit_count >= n {
+                return Ok(());
+            }
+        }
+
+        self.need_slowly(n)
+    }
+
+    fn need_slowly(&mut self, n: u32) -> Result<()> {
         while self.bit_count < n {
             if self.in_pos == self.in_end {
                 self.fill_input()?;
@@ -358,7 +367,7 @@ impl<R: Read> InflateReader<R> {
     #[inline]
     fn copy_match(&mut self, length: usize, distance: usize) -> Result<usize> {
         if distance > self.out_len {
-            return Err(Error::malformed(format!("back-reference distance {distance} exceeds {} bytes of history", self.out_len)));
+            return Err(reaches_back(distance, self.out_len));
         }
 
         let space = self.out.len() - self.out_len;
@@ -419,7 +428,7 @@ impl<R: Read> InflateReader<R> {
 
                     let dsym = self.decode_symbol(distance)? as usize;
                     if dsym >= self.variant.distance_codes() {
-                        return Err(Error::malformed(format!("invalid distance symbol {dsym}")));
+                        return Err(bad_distance_symbol(dsym));
                     }
                     let (base, extra) = match self.variant {
                         Variant::Deflate => (DIST_BASE[dsym] as usize, DIST_EXTRA[dsym]),
@@ -433,9 +442,7 @@ impl<R: Read> InflateReader<R> {
                         return Ok(());
                     }
                 }
-                _ => {
-                    return Err(Error::malformed(format!("invalid literal/length symbol {sym} (286 and 287 are never valid)")));
-                }
+                _ => return Err(bad_length_symbol(sym)),
             }
         }
 

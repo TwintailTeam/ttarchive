@@ -28,14 +28,7 @@ fn write_tar(path: &Path, entries: &[(&str, EntryMeta, &[u8], &str)]) {
 
 fn foreign_tar(dir: &TempDir) -> PathBuf {
     let archive = dir.join("foreign.tar");
-    write_tar(
-        &archive,
-        &[
-            ("d/", owned(EntryMeta::directory(), 0, 0, Some("root"), Some("root")), b"", ""),
-            ("d/a.txt", owned(EntryMeta::file(), 0, 0, Some("root"), Some("root")), b"alpha", ""),
-            ("b.txt", owned(EntryMeta::file(), 0, 0, Some("root"), Some("root")), b"beta", ""),
-        ],
-    );
+    write_tar(&archive, &[("d/", owned(EntryMeta::directory(), 0, 0, Some("root"), Some("root")), b"", ""), ("d/a.txt", owned(EntryMeta::file(), 0, 0, Some("root"), Some("root")), b"alpha", ""), ("b.txt", owned(EntryMeta::file(), 0, 0, Some("root"), Some("root")), b"beta", "")]);
     archive
 }
 
@@ -127,12 +120,7 @@ fn a_long_owner_name_survives_in_an_extended_header() {
 fn permissions_and_timestamps_are_switched_separately() {
     let dir = TempDir::new("owner-switches");
     let file = dir.write("src/a.txt", b"alpha");
-    File::options()
-        .write(true)
-        .open(&file)
-        .unwrap()
-        .set_times(std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000)))
-        .unwrap();
+    File::options().write(true).open(&file).unwrap().set_times(std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000))).unwrap();
     let mut permissions = std::fs::metadata(&file).unwrap().permissions();
     permissions.set_readonly(true);
     std::fs::set_permissions(&file, permissions).unwrap();
@@ -233,14 +221,7 @@ fn ids_hand_every_kind_of_entry_to_the_recorded_group() {
 
     let dir = TempDir::new("owner-ids");
     let archive = dir.join("ids.tar");
-    write_tar(
-        &archive,
-        &[
-            ("d/", owned(EntryMeta::directory(), me.uid, other, None, None), b"", ""),
-            ("d/a.txt", owned(EntryMeta::file(), me.uid, other, None, None), b"alpha", ""),
-            ("d/link", owned(EntryMeta::symlink(), me.uid, other, None, None), b"", "a.txt"),
-        ],
-    );
+    write_tar(&archive, &[("d/", owned(EntryMeta::directory(), me.uid, other, None, None), b"", ""), ("d/a.txt", owned(EntryMeta::file(), me.uid, other, None, None), b"alpha", ""), ("d/link", owned(EntryMeta::symlink(), me.uid, other, None, None), b"", "a.txt")]);
 
     let out = dir.join("out");
     let summary = Archive::new(&archive).set_ownership(Ownership::Ids).extract_to(&out).unwrap();
@@ -269,13 +250,7 @@ fn names_win_over_the_recorded_numbers_and_fall_back_to_them() {
     let dir = TempDir::new("owner-names");
     let archive = dir.join("names.tar");
     let bogus = 3_999_999;
-    write_tar(
-        &archive,
-        &[
-            ("named.txt", owned(EntryMeta::file(), bogus, bogus, Some(&user), Some(&group)), b"named", ""),
-            ("unknown.txt", owned(EntryMeta::file(), me.uid, other, Some("no-such-user-here"), Some("no-such-group-here")), b"unknown", ""),
-        ],
-    );
+    write_tar(&archive, &[("named.txt", owned(EntryMeta::file(), bogus, bogus, Some(&user), Some(&group)), b"named", ""), ("unknown.txt", owned(EntryMeta::file(), me.uid, other, Some("no-such-user-here"), Some("no-such-group-here")), b"unknown", "")]);
 
     let out = dir.join("out");
     let summary = Archive::new(&archive).set_ownership(Ownership::Names).extract_to(&out).unwrap();

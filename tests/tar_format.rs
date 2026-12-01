@@ -63,21 +63,7 @@ fn negative_mtime_uses_base256() {
 
 #[test]
 fn a_written_header_parses_back() {
-    let head = header::Header {
-        name: b"dir/file.txt".to_vec(),
-        mode: 0o640,
-        uid: 1000,
-        gid: 1000,
-        size: 12_345,
-        mtime: 1_700_000_000,
-        kind: Kind::Regular,
-        linkname: Vec::new(),
-        uname: b"tukan".to_vec(),
-        gname: b"users".to_vec(),
-        devmajor: 0,
-        devminor: 0,
-        format: header::Format::Ustar,
-    };
+    let head = header::Header { name: b"dir/file.txt".to_vec(), mode: 0o640, uid: 1000, gid: 1000, size: 12_345, mtime: 1_700_000_000, kind: Kind::Regular, linkname: Vec::new(), uname: b"tukan".to_vec(), gname: b"users".to_vec(), devmajor: 0, devminor: 0, format: header::Format::Ustar };
 
     let block = header::write(&head);
     let back = header::parse(&block).expect("parse");
@@ -358,13 +344,7 @@ fn reads_every_sparse_layout_gnu_tar_can_write() {
     let dir = common::TempDir::new("tar-sparse-all");
     let expected = sparse_source(&dir);
 
-    let layouts: [(&str, &[&str]); 5] = [
-        ("oldgnu", &["--format=oldgnu"]),
-        ("gnu", &["--format=gnu"]),
-        ("pax-0.0", &["--format=posix", "--sparse-version=0.0"]),
-        ("pax-0.1", &["--format=posix", "--sparse-version=0.1"]),
-        ("pax-1.0", &["--format=posix", "--sparse-version=1.0"]),
-    ];
+    let layouts: [(&str, &[&str]); 5] = [("oldgnu", &["--format=oldgnu"]), ("gnu", &["--format=gnu"]), ("pax-0.0", &["--format=posix", "--sparse-version=0.0"]), ("pax-0.1", &["--format=posix", "--sparse-version=0.1"]), ("pax-1.0", &["--format=posix", "--sparse-version=1.0"])];
 
     for (label, flags) in layouts {
         let archive = dir.join(format!("s-{label}.tar"));
@@ -396,17 +376,7 @@ fn a_sparse_entry_reports_the_real_size_not_the_stored_one() {
     let expected = sparse_source(&dir);
 
     let archive = dir.join("s.tar");
-    let out = Command::new(gnu_program())
-        .arg("--sparse")
-        .arg("-cf")
-        .arg(&archive)
-        .arg("--format=posix")
-        .arg("--sparse-version=1.0")
-        .arg("-C")
-        .arg(dir.join("src"))
-        .arg(".")
-        .output()
-        .expect("run tar");
+    let out = Command::new(gnu_program()).arg("--sparse").arg("-cf").arg(&archive).arg("--format=posix").arg("--sparse-version=1.0").arg("-C").arg(dir.join("src")).arg(".").output().expect("run tar");
     assert!(out.status.success());
 
     let entries = ttarchive::Archive::new(&archive).entries().expect("list");

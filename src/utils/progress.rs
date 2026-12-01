@@ -60,10 +60,7 @@ pub trait ProgressCallback: Send + Sync {
     fn on_progress(&self, update: &ProgressUpdate<'_>);
 }
 
-impl<F> ProgressCallback for F
-where
-    F: Fn(&ProgressUpdate<'_>) + Send + Sync,
-{
+impl<F: Fn(&ProgressUpdate<'_>) + Send + Sync> ProgressCallback for F {
     fn on_progress(&self, update: &ProgressUpdate<'_>) {
         self(update)
     }
@@ -95,19 +92,7 @@ impl Reporter {
     }
 
     pub fn new(callback: Arc<dyn ProgressCallback>, operation: Operation) -> Self {
-        Reporter {
-            inner: Some(Arc::new(Inner {
-                callback,
-                operation,
-                processed_bytes: AtomicU64::new(0),
-                total_bytes: AtomicU64::new(0),
-                processed_entries: AtomicU64::new(0),
-                total_entries: AtomicU64::new(0),
-                last_emit_bytes: AtomicU64::new(0),
-                last_emit_micros: AtomicU64::new(0),
-                start: Instant::now(),
-            })),
-        }
+        Reporter { inner: Some(Arc::new(Inner { callback, operation, processed_bytes: AtomicU64::new(0), total_bytes: AtomicU64::new(0), processed_entries: AtomicU64::new(0), total_entries: AtomicU64::new(0), last_emit_bytes: AtomicU64::new(0), last_emit_micros: AtomicU64::new(0), start: Instant::now() })) }
     }
 
     #[inline]
@@ -151,17 +136,13 @@ impl Reporter {
 impl Inner {
     fn should_emit(&self, processed: u64) -> bool {
         let last = self.last_emit_bytes.load(Ordering::Relaxed);
-        if processed.saturating_sub(last) >= BYTE_THRESHOLD
-            && self.last_emit_bytes.compare_exchange(last, processed, Ordering::Relaxed, Ordering::Relaxed).is_ok()
-        {
+        if processed.saturating_sub(last) >= BYTE_THRESHOLD && self.last_emit_bytes.compare_exchange(last, processed, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
             return true;
         }
 
         let now = self.start.elapsed().as_micros() as u64;
         let last_time = self.last_emit_micros.load(Ordering::Relaxed);
-        if now.saturating_sub(last_time) >= TIME_THRESHOLD.as_micros() as u64
-            && self.last_emit_micros.compare_exchange(last_time, now, Ordering::Relaxed, Ordering::Relaxed).is_ok()
-        {
+        if now.saturating_sub(last_time) >= TIME_THRESHOLD.as_micros() as u64 && self.last_emit_micros.compare_exchange(last_time, now, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
             return true;
         }
 
@@ -169,14 +150,7 @@ impl Inner {
     }
 
     fn emit(&self, current_entry: Option<&str>) {
-        let update = ProgressUpdate {
-            operation: self.operation,
-            processed_bytes: self.processed_bytes.load(Ordering::Relaxed),
-            total_bytes: self.total_bytes.load(Ordering::Relaxed),
-            processed_entries: self.processed_entries.load(Ordering::Relaxed),
-            total_entries: self.total_entries.load(Ordering::Relaxed),
-            current_entry,
-        };
+        let update = ProgressUpdate { operation: self.operation, processed_bytes: self.processed_bytes.load(Ordering::Relaxed), total_bytes: self.total_bytes.load(Ordering::Relaxed), processed_entries: self.processed_entries.load(Ordering::Relaxed), total_entries: self.total_entries.load(Ordering::Relaxed), current_entry };
         self.callback.on_progress(&update);
     }
 }

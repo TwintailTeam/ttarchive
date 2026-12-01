@@ -413,12 +413,7 @@ fn a_windows_reparse_point_is_passed_over_rather_than_written_as_its_own_buffer(
 
     let mut writer = SevenZWriter::new(fs::File::create(&archive).unwrap(), Options::default()).unwrap();
     writer.add_file(&Item { name: "src/ordinary.txt".into(), mtime: None, attributes: Some(0x20) }, b"plain bytes").unwrap();
-    writer
-        .add_file(
-            &Item { name: "src/junction".into(), mtime: None, attributes: Some(attribute::REPARSE_POINT | 0x20) },
-            &[0x0c, 0x00, 0x00, 0xa0, 0x10, 0x00, 0x00, 0x00],
-        )
-        .unwrap();
+    writer.add_file(&Item { name: "src/junction".into(), mtime: None, attributes: Some(attribute::REPARSE_POINT | 0x20) }, &[0x0c, 0x00, 0x00, 0xa0, 0x10, 0x00, 0x00, 0x00]).unwrap();
     writer.finish().unwrap();
 
     let out = dir.join("out");

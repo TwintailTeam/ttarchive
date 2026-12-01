@@ -105,43 +105,12 @@ pub fn shapes() -> Vec<Shape> {
     }
 
     vec![
-        Shape {
-            name: "stored-chunks",
-            files: vec![
-                ("a-prose.txt".into(), compressible(1_500_000)),
-                ("b-noise.bin".into(), pseudo_random(5_000_000, 41)),
-                ("c-prose.txt".into(), compressible(2_000_000)),
-                ("d-noise.bin".into(), pseudo_random(700_000, 42)),
-                ("e-prose.txt".into(), compressible(300_000)),
-            ],
-        },
+        Shape { name: "stored-chunks", files: vec![("a-prose.txt".into(), compressible(1_500_000)), ("b-noise.bin".into(), pseudo_random(5_000_000, 41)), ("c-prose.txt".into(), compressible(2_000_000)), ("d-noise.bin".into(), pseudo_random(700_000, 42)), ("e-prose.txt".into(), compressible(300_000))] },
         Shape { name: "many-small", files: many },
         Shape { name: "edge-sizes", files: edges },
-        Shape {
-            name: "pathological",
-            files: vec![
-                ("zeros.bin".into(), filled(3_000_000, 0x00)),
-                ("ones.bin".into(), filled(1_000_000, 0xFF)),
-                ("two-symbol.txt".into(), two_symbol(2_000_000, 7)),
-                ("one-byte.bin".into(), vec![0x5A]),
-                ("empty.bin".into(), Vec::new()),
-            ],
-        },
-        Shape {
-            name: "filter-bait",
-            files: vec![("calls.bin".into(), call_heavy(600_000)), ("calls-then-noise.bin".into(), [call_heavy(100_000), pseudo_random(400_000, 9)].concat())],
-        },
-        Shape {
-            name: "already-compressed",
-            files: vec![
-                (
-                    "noise.gz".into(),
-                    ttarchive::codecs::gzip::compress(&pseudo_random(1_500_000, 5), ttarchive::Level::Default, &ttarchive::codecs::gzip::Member::default())
-                        .expect("gzip"),
-                ),
-                ("prose.txt".into(), compressible(500_000)),
-            ],
-        },
+        Shape { name: "pathological", files: vec![("zeros.bin".into(), filled(3_000_000, 0x00)), ("ones.bin".into(), filled(1_000_000, 0xFF)), ("two-symbol.txt".into(), two_symbol(2_000_000, 7)), ("one-byte.bin".into(), vec![0x5A]), ("empty.bin".into(), Vec::new())] },
+        Shape { name: "filter-bait", files: vec![("calls.bin".into(), call_heavy(600_000)), ("calls-then-noise.bin".into(), [call_heavy(100_000), pseudo_random(400_000, 9)].concat())] },
+        Shape { name: "already-compressed", files: vec![("noise.gz".into(), ttarchive::codecs::gzip::compress(&pseudo_random(1_500_000, 5), ttarchive::Level::Default, &ttarchive::codecs::gzip::Member::default()).expect("gzip")), ("prose.txt".into(), compressible(500_000))] },
     ]
 }
 
@@ -191,12 +160,7 @@ pub fn have(tool: &str) -> bool {
 }
 
 pub fn gnu_tar() -> Option<String> {
-    ["tar", "gtar"]
-        .into_iter()
-        .find(|program| {
-            Command::new(program).arg("--version").stdin(Stdio::null()).output().is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains("GNU tar"))
-        })
-        .map(String::from)
+    ["tar", "gtar"].into_iter().find(|program| Command::new(program).arg("--version").stdin(Stdio::null()).output().is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains("GNU tar"))).map(String::from)
 }
 
 pub fn skip(tool: &str) {

@@ -33,25 +33,7 @@ fn tree(root: &Path) -> Vec<String> {
 
 #[test]
 fn extensions_resolve_to_the_right_format() {
-    let cases = [
-        ("a.tar", ArchiveType::Tar),
-        ("a.tar.gz", ArchiveType::TarGz),
-        ("a.TAR.GZ", ArchiveType::TarGz),
-        ("a.tgz", ArchiveType::TarGz),
-        ("a.taz", ArchiveType::TarGz),
-        ("a.tar.bz2", ArchiveType::TarBz2),
-        ("a.tbz2", ArchiveType::TarBz2),
-        ("a.tar.xz", ArchiveType::TarXz),
-        ("a.txz", ArchiveType::TarXz),
-        ("a.tar.zst", ArchiveType::TarZst),
-        ("a.tzst", ArchiveType::TarZst),
-        ("a.tar.lzma", ArchiveType::TarLzma),
-        ("a.tar.lz", ArchiveType::TarLz),
-        ("a.tar.Z", ArchiveType::TarZ),
-        ("a.zip", ArchiveType::Zip),
-        ("a.jar", ArchiveType::Zip),
-        ("a.7z", ArchiveType::SevenZ),
-    ];
+    let cases = [("a.tar", ArchiveType::Tar), ("a.tar.gz", ArchiveType::TarGz), ("a.TAR.GZ", ArchiveType::TarGz), ("a.tgz", ArchiveType::TarGz), ("a.taz", ArchiveType::TarGz), ("a.tar.bz2", ArchiveType::TarBz2), ("a.tbz2", ArchiveType::TarBz2), ("a.tar.xz", ArchiveType::TarXz), ("a.txz", ArchiveType::TarXz), ("a.tar.zst", ArchiveType::TarZst), ("a.tzst", ArchiveType::TarZst), ("a.tar.lzma", ArchiveType::TarLzma), ("a.tar.lz", ArchiveType::TarLz), ("a.tar.Z", ArchiveType::TarZ), ("a.zip", ArchiveType::Zip), ("a.jar", ArchiveType::Zip), ("a.7z", ArchiveType::SevenZ)];
 
     for (name, want) in cases {
         assert_eq!(ArchiveType::from_extension(Path::new(name)), Some(want), "{name}");
@@ -229,13 +211,7 @@ fn we_read_gzip_written_by_the_gzip_tool() {
 
 #[test]
 fn gzip_round_trips_through_our_own_encoder() {
-    let cases: Vec<(&str, Vec<u8>)> = vec![
-        ("empty", Vec::new()),
-        ("one byte", vec![42]),
-        ("runs", vec![b'z'; 200_000]),
-        ("text", common::compressible(150_000)),
-        ("noise", common::pseudo_random(120_000, 5)),
-    ];
+    let cases: Vec<(&str, Vec<u8>)> = vec![("empty", Vec::new()), ("one byte", vec![42]), ("runs", vec![b'z'; 200_000]), ("text", common::compressible(150_000)), ("noise", common::pseudo_random(120_000, 5))];
 
     for (name, data) in &cases {
         let packed = ttarchive::codecs::gzip::compress(data, ttarchive::Level::Default, &Default::default()).unwrap();
@@ -356,13 +332,7 @@ fn we_read_every_tarball_wrapper_a_tool_can_produce() {
     assert!(out.status.success(), "tar failed: {}", String::from_utf8_lossy(&out.stderr));
     let raw = std::fs::read(&plain).unwrap();
 
-    let wrappers: [(&str, &str, &[&str]); 5] = [
-        ("w.tar.gz", "gzip", &["-c"]),
-        ("w.tar.bz2", "bzip2", &["-c"]),
-        ("w.tar.xz", "xz", &["-c"]),
-        ("w.tar.lzma", "lzma", &["-c", "-q"]),
-        ("w.tar.Z", "compress", &["-c"]),
-    ];
+    let wrappers: [(&str, &str, &[&str]); 5] = [("w.tar.gz", "gzip", &["-c"]), ("w.tar.bz2", "bzip2", &["-c"]), ("w.tar.xz", "xz", &["-c"]), ("w.tar.lzma", "lzma", &["-c", "-q"]), ("w.tar.Z", "compress", &["-c"])];
 
     for (name, tool, args) in wrappers {
         if !have(tool) {
@@ -502,11 +472,7 @@ fn a_password_on_a_tarball_is_refused_rather_than_ignored() {
 
     for (name, kind) in [("p.tar", ArchiveType::Tar), ("p.tar.gz", ArchiveType::TarGz), ("p.tar.xz", ArchiveType::TarXz)] {
         let archive = dir.join(name);
-        let err = Archive::new(&archive)
-            .set_type(kind)
-            .set_password("hunter2")
-            .create_from([&source])
-            .expect_err(&format!("{name}: a password request must not silently produce a readable archive"));
+        let err = Archive::new(&archive).set_type(kind).set_password("hunter2").create_from([&source]).expect_err(&format!("{name}: a password request must not silently produce a readable archive"));
 
         assert!(err.is_unsupported(), "{name}: expected Unsupported, got {err}");
         assert!(!archive.exists() || std::fs::metadata(&archive).unwrap().len() == 0, "{name}: no archive should have been left behind");
@@ -527,10 +493,7 @@ fn a_per_entry_method_on_a_tarball_is_refused() {
     let dir = common::TempDir::new("tar-method");
     let source = sample(&dir);
 
-    let err = Archive::new(dir.join("m.tar.gz"))
-        .set_method(ttarchive::codecs::Method::Bzip2)
-        .create_from([&source])
-        .expect_err("the wrapper compresses the stream, so a per-entry method means nothing");
+    let err = Archive::new(dir.join("m.tar.gz")).set_method(ttarchive::codecs::Method::Bzip2).create_from([&source]).expect_err("the wrapper compresses the stream, so a per-entry method means nothing");
     assert!(err.is_unsupported(), "expected Unsupported, got {err}");
 }
 
@@ -684,12 +647,7 @@ fn the_compression_level_is_honoured_by_every_wrapper() {
         }
 
         let slack = (sizes[0] / 50).max(64);
-        assert!(
-            sizes[2] <= sizes[0] + slack,
-            "{kind:?}: Best ({}) is materially larger than Fast ({}); input this compressible bottoms out at every level, so only a real regression should exceed the {slack} byte slack",
-            sizes[2],
-            sizes[0]
-        );
+        assert!(sizes[2] <= sizes[0] + slack, "{kind:?}: Best ({}) is materially larger than Fast ({}); input this compressible bottoms out at every level, so only a real regression should exceed the {slack} byte slack", sizes[2], sizes[0]);
     }
 }
 

@@ -15,9 +15,7 @@ const HEADER_LEN: usize = 4;
 
 pub fn reader<R: Read>(mut input: R, expected: Option<u64>) -> Result<LzmaDecoder<R>> {
     let mut header = [0u8; HEADER_LEN];
-    input.read_exact(&mut header).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::UnexpectedEof { Error::malformed("lzma entry is too short to hold its header") } else { Error::Io(e) }
-    })?;
+    input.read_exact(&mut header).map_err(|e| if e.kind() == std::io::ErrorKind::UnexpectedEof { Error::malformed("lzma entry is too short to hold its header") } else { Error::Io(e) })?;
 
     let property_len = u16::from_le_bytes([header[2], header[3]]) as usize;
     if property_len != 5 {

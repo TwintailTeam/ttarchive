@@ -159,12 +159,7 @@ fn discover_split(base: &Path) -> Result<Option<VolumeSet>> {
     }
 
     if !base.exists() {
-        return Err(Error::malformed(format!(
-            "split archive is missing its final segment {}; segments {} through {} were found",
-            base.display(),
-            split_volume_name(base, 1).display(),
-            split_volume_name(base, paths.len()).display(),
-        )));
+        return Err(Error::malformed(format!("split archive is missing its final segment {}; segments {} through {} were found", base.display(), split_volume_name(base, 1).display(), split_volume_name(base, paths.len()).display(),)));
     }
     paths.push(base.to_path_buf());
 
@@ -348,8 +343,7 @@ impl VolumeSink {
     pub fn create(base: &Path, volume_size: u64) -> Result<Self> {
         let volume_size = volume_size.clamp(MIN_VOLUME_SIZE, MAX_VOLUME_SIZE);
 
-        let mut sink =
-            VolumeSink { base: base.to_path_buf(), volume_size, files: Vec::new(), paths: Vec::new(), starts: Vec::new(), lengths: Vec::new(), position: 0 };
+        let mut sink = VolumeSink { base: base.to_path_buf(), volume_size, files: Vec::new(), paths: Vec::new(), starts: Vec::new(), lengths: Vec::new(), position: 0 };
         sink.add_volume()?;
 
         sink.write_all(&SPANNING_SIGNATURE.to_le_bytes())?;

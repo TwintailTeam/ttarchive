@@ -133,20 +133,12 @@ impl<S: Source> SevenZReader<S> {
 
 impl<S> std::fmt::Debug for SevenZReader<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SevenZReader")
-            .field("folders", &self.header.streams.folders.len())
-            .field("files", &self.header.files.len())
-            .field("version", &self.signature.version)
-            .finish()
+        f.debug_struct("SevenZReader").field("folders", &self.header.streams.folders.len()).field("files", &self.header.files.len()).field("version", &self.signature.version).finish()
     }
 }
 
 fn packed_offset(streams: &StreamsInfo, index: usize) -> Result<u64> {
-    streams
-        .pack
-        .offset_of(index)?
-        .checked_add(spec::SIGNATURE_HEADER_LEN as u64)
-        .ok_or_else(|| Error::malformed("7z packed stream lies past the end of the file"))
+    streams.pack.offset_of(index)?.checked_add(spec::SIGNATURE_HEADER_LEN as u64).ok_or_else(|| Error::malformed("7z packed stream lies past the end of the file"))
 }
 
 pub fn folder_stream<'a, S: Source>(source: &'a S, streams: &StreamsInfo, index: usize, password: Option<&Password>) -> Result<Stream<'a>> {

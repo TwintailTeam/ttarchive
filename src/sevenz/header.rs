@@ -35,12 +35,7 @@ impl SignatureHeader {
         }
 
         let mut cursor = Cursor::new(start, 12);
-        Ok(SignatureHeader {
-            next_header_offset: cursor.u64("the header offset")?,
-            next_header_size: cursor.u64("the header size")?,
-            next_header_crc: cursor.u32("the header checksum")?,
-            version,
-        })
+        Ok(SignatureHeader { next_header_offset: cursor.u64("the header offset")?, next_header_size: cursor.u64("the header size")?, next_header_crc: cursor.u32("the header checksum")?, version })
     }
 
     pub fn is_empty(&self) -> bool {

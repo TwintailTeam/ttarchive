@@ -90,14 +90,7 @@ fn every_shape_survives_every_7z_coder_encryption_and_volumes() {
         let dir = TempDir::new(&format!("corpus-7z-{}", shape.name));
         let root = write_shape(&dir, "input", &shape);
 
-        let variants: [(&str, Option<Method>, bool, bool); 6] = [
-            ("lzma2", None, false, false),
-            ("copy", Some(Method::Store), false, false),
-            ("deflate", Some(Method::Deflate), false, false),
-            ("bzip2", Some(Method::Bzip2), false, false),
-            ("encrypted", None, true, false),
-            ("volumes", None, false, true),
-        ];
+        let variants: [(&str, Option<Method>, bool, bool); 6] = [("lzma2", None, false, false), ("copy", Some(Method::Store), false, false), ("deflate", Some(Method::Deflate), false, false), ("bzip2", Some(Method::Bzip2), false, false), ("encrypted", None, true, false), ("volumes", None, false, true)];
 
         for (variant, method, encrypted, volumes) in variants {
             let label = format!("{} as 7z {variant}", shape.name);
@@ -167,14 +160,7 @@ fn we_read_every_shape_seven_zip_writes() {
         let dir = TempDir::new(&format!("corpus-from-7z-{}", shape.name));
         write_shape(&dir, "input", &shape);
 
-        for (variant, switches) in [
-            ("lzma2", &["-mhc=on"][..]),
-            ("small-dictionary", &["-md=1m"][..]),
-            ("ppmd", &["-m0=PPMd"][..]),
-            ("bzip2", &["-m0=BZip2"][..]),
-            ("bcj2", &["-m0=BCJ2"][..]),
-            ("non-solid", &["-ms=off"][..]),
-        ] {
+        for (variant, switches) in [("lzma2", &["-mhc=on"][..]), ("small-dictionary", &["-md=1m"][..]), ("ppmd", &["-m0=PPMd"][..]), ("bzip2", &["-m0=BZip2"][..]), ("bcj2", &["-m0=BCJ2"][..]), ("non-solid", &["-ms=off"][..])] {
             let name = format!("{variant}.7z");
             let mut args = vec!["a", "-bso0", "-bsp0"];
             args.extend_from_slice(switches);

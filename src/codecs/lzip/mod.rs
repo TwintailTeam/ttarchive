@@ -194,16 +194,7 @@ impl<W: Write> Writer<W> {
         let props = Properties { lc: LC, lp: LP, pb: PB, dict_size: dict };
         let window = dict as usize;
 
-        Ok(Writer {
-            coder: RangeEncoder::new(out),
-            encoder: Encoder::new(props),
-            finder: Finder::new(usize::MAX, window, depth),
-            window: Sliding::new(window + MATCH_MAX_LEN as usize),
-            crc: crate::utils::crc32::Crc32::new(),
-            props,
-            at: 0,
-            header_len: HEADER_LEN as u64,
-        })
+        Ok(Writer { coder: RangeEncoder::new(out), encoder: Encoder::new(props), finder: Finder::new(usize::MAX, window, depth), window: Sliding::new(window + MATCH_MAX_LEN as usize), crc: crate::utils::crc32::Crc32::new(), props, at: 0, header_len: HEADER_LEN as u64 })
     }
 
     pub fn push(&mut self, bytes: &[u8]) -> Result<()> {

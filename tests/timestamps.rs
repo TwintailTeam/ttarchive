@@ -159,11 +159,7 @@ fn archives_written_by_other_tools_have_their_times_restored() {
     tree(&dir);
 
     let mut checked = 0;
-    for (tool, name, args) in [
-        ("tar", "theirs.tar", vec!["-cf", "theirs.tar", "src"]),
-        ("zip", "theirs.zip", vec!["-q", "-r", "theirs.zip", "src"]),
-        ("7z", "theirs.7z", vec!["a", "-bso0", "-bsp0", "theirs.7z", "src"]),
-    ] {
+    for (tool, name, args) in [("tar", "theirs.tar", vec!["-cf", "theirs.tar", "src"]), ("zip", "theirs.zip", vec!["-q", "-r", "theirs.zip", "src"]), ("7z", "theirs.7z", vec!["a", "-bso0", "-bsp0", "theirs.7z", "src"])] {
         if !have(tool) {
             continue;
         }

@@ -246,12 +246,7 @@ fn large_encrypted_archive_round_trips() {
     let archive = work.join("a.zip");
 
     let start = Instant::now();
-    Archive::new(&archive)
-        .set_type(ArchiveType::Zip)
-        .set_password("a long enough passphrase for a large archive")
-        .set_encryption(EncryptionMethod::Aes256)
-        .create_from([&payload])
-        .expect("create encrypted");
+    Archive::new(&archive).set_type(ArchiveType::Zip).set_password("a long enough passphrase for a large archive").set_encryption(EncryptionMethod::Aes256).create_from([&payload]).expect("create encrypted");
     report("encrypt", bytes, start.elapsed());
 
     let dest = scratch("enc-dest");

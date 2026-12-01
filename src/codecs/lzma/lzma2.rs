@@ -30,20 +30,12 @@ pub struct Lzma2Decoder<R> {
     started: bool,
     after_stored: bool,
     finished: bool,
+    spare: Box<[u8]>,
 }
 
 impl<R: Read> Lzma2Decoder<R> {
     pub fn new(inner: R, dict_size: u32) -> Self {
-        Lzma2Decoder {
-            inner,
-            core: None,
-            window: Window::new(dict_size as usize),
-            props: None,
-            dict_size,
-            started: false,
-            after_stored: false,
-            finished: false,
-        }
+        Lzma2Decoder { inner, core: None, window: Window::new(dict_size as usize), props: None, dict_size, started: false, after_stored: false, finished: false, spare: Vec::new().into_boxed_slice() }
     }
 
     pub fn into_inner(self) -> R {
@@ -130,10 +122,14 @@ impl<R: Read> Lzma2Decoder<R> {
 
         let limit = self.window.total() + unpacked;
         let mut section = (&mut self.inner).take(packed);
-        let mut rc = RangeDecoder::new(&mut section)?;
+        let spare = std::mem::take(&mut self.spare);
+        let mut rc = RangeDecoder::with_buffer(&mut section, spare)?;
         let core = self.core.as_mut().expect("core was just created");
 
-        if core.decode(&mut rc, &mut self.window, limit)? == Stop::Marker {
+        let outcome = core.decode(&mut rc, &mut self.window, limit);
+        self.spare = rc.into_buffer();
+
+        if outcome? == Stop::Marker {
             self.finished = true;
             return Ok(());
         }
@@ -181,17 +177,7 @@ impl<W: Write> Writer<W> {
     pub fn new(out: W, props: Properties, depth: usize, expected: usize) -> Self {
         let dict = props.dict_size as usize;
 
-        Writer {
-            out,
-            encoder: Encoder::new(props),
-            finder: Finder::new(expected, dict, depth),
-            window: Sliding::new(dict + MATCH_MAX_LEN as usize),
-            props,
-            props_byte: properties_byte(props),
-            at: 0,
-            first: true,
-            fresh_state: true,
-        }
+        Writer { out, encoder: Encoder::new(props), finder: Finder::new(expected, dict, depth), window: Sliding::new(dict + MATCH_MAX_LEN as usize), props, props_byte: properties_byte(props), at: 0, first: true, fresh_state: true }
     }
 
     pub fn push(&mut self, bytes: &[u8]) -> Result<()> {
@@ -272,6 +258,19 @@ impl<W: Write> Writer<W> {
         self.at = end;
         Ok(())
     }
+}
+
+/// Decode a raw LZMA2 stream whose dictionary size is named by `prop`.
+///
+/// `prop` is the byte that precedes the stream in formats that store one, the
+/// same value [`dictionary_size`] decodes. `expected` is the decoded size when
+/// the caller knows it, which only sizes the first allocation; pass zero when
+/// it does not.
+pub fn decompress(data: &[u8], prop: u8, expected: usize) -> Result<Vec<u8>> {
+    let dictionary = dictionary_size(prop)?;
+    let mut out = Vec::with_capacity(crate::utils::limits::prealloc(expected as u64));
+    Lzma2Decoder::new(data, dictionary).read_to_end(&mut out)?;
+    Ok(out)
 }
 
 pub fn compress(data: &[u8], props: Properties, depth: usize) -> Result<Vec<u8>> {

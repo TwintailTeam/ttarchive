@@ -18,12 +18,7 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 fn expected() -> BTreeMap<String, Vec<u8>> {
-    BTreeMap::from([
-        ("src/prose.txt".to_string(), compressible(12_000)),
-        ("src/noise.bin".to_string(), pseudo_random(8_000, 9)),
-        ("src/nested/small.txt".to_string(), b"a few bytes".to_vec()),
-        ("src/empty.txt".to_string(), Vec::new()),
-    ])
+    BTreeMap::from([("src/prose.txt".to_string(), compressible(12_000)), ("src/noise.bin".to_string(), pseudo_random(8_000, 9)), ("src/nested/small.txt".to_string(), b"a few bytes".to_vec()), ("src/empty.txt".to_string(), Vec::new())])
 }
 
 fn extract(archive: &Path, dest: &Path, options: &ExtractOptions) -> ExtractSummary {

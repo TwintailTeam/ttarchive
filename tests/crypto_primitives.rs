@@ -69,11 +69,7 @@ fn pbkdf2_known_vectors() {
 fn aes_known_vectors() {
     let plaintext = unhex("00112233445566778899aabbccddeeff");
 
-    for (key_hex, expected) in [
-        ("000102030405060708090a0b0c0d0e0f", "69c4e0d86a7b0430d8cdb78070b4c55a"),
-        ("000102030405060708090a0b0c0d0e0f1011121314151617", "dda97ca4864cdfe06eaf70a0ec0d7191"),
-        ("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "8ea2b7ca516745bfeafc49904b496089"),
-    ] {
+    for (key_hex, expected) in [("000102030405060708090a0b0c0d0e0f", "69c4e0d86a7b0430d8cdb78070b4c55a"), ("000102030405060708090a0b0c0d0e0f1011121314151617", "dda97ca4864cdfe06eaf70a0ec0d7191"), ("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "8ea2b7ca516745bfeafc49904b496089")] {
         let cipher = Aes::new(&unhex(key_hex)).expect("valid key length");
         let mut block = [0u8; 16];
         block.copy_from_slice(&plaintext);
@@ -86,11 +82,7 @@ fn aes_known_vectors() {
 fn aes_inverse_cipher_known_vectors() {
     let plaintext = "00112233445566778899aabbccddeeff";
 
-    for (key_hex, ciphertext) in [
-        ("000102030405060708090a0b0c0d0e0f", "69c4e0d86a7b0430d8cdb78070b4c55a"),
-        ("000102030405060708090a0b0c0d0e0f1011121314151617", "dda97ca4864cdfe06eaf70a0ec0d7191"),
-        ("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "8ea2b7ca516745bfeafc49904b496089"),
-    ] {
+    for (key_hex, ciphertext) in [("000102030405060708090a0b0c0d0e0f", "69c4e0d86a7b0430d8cdb78070b4c55a"), ("000102030405060708090a0b0c0d0e0f1011121314151617", "dda97ca4864cdfe06eaf70a0ec0d7191"), ("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "8ea2b7ca516745bfeafc49904b496089")] {
         let cipher = AesDecrypt::new(&unhex(key_hex)).expect("valid key length");
         let mut block = [0u8; 16];
         block.copy_from_slice(&unhex(ciphertext));

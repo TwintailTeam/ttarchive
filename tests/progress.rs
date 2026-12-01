@@ -76,15 +76,7 @@ fn sample(dir: &common::TempDir) -> std::path::PathBuf {
     dir.join("src")
 }
 
-const WRITABLE: [(&str, ArchiveType); 7] = [
-    ("p.zip", ArchiveType::Zip),
-    ("p.tar", ArchiveType::Tar),
-    ("p.tar.gz", ArchiveType::TarGz),
-    ("p.tar.bz2", ArchiveType::TarBz2),
-    ("p.tar.lzma", ArchiveType::TarLzma),
-    ("p.tar.xz", ArchiveType::TarXz),
-    ("p.tar.zst", ArchiveType::TarZst),
-];
+const WRITABLE: [(&str, ArchiveType); 7] = [("p.zip", ArchiveType::Zip), ("p.tar", ArchiveType::Tar), ("p.tar.gz", ArchiveType::TarGz), ("p.tar.bz2", ArchiveType::TarBz2), ("p.tar.lzma", ArchiveType::TarLzma), ("p.tar.xz", ArchiveType::TarXz), ("p.tar.zst", ArchiveType::TarZst)];
 
 #[test]
 fn create_reports_progress_to_completion_for_every_writable_format() {
@@ -93,11 +85,7 @@ fn create_reports_progress_to_completion_for_every_writable_format() {
         let source = sample(&dir);
 
         let seen = Arc::new(Seen::default());
-        Archive::new(dir.join(name))
-            .set_type(kind)
-            .on_progress(seen.watch(Operation::Create))
-            .create_from([&source])
-            .unwrap_or_else(|e| panic!("{name}: create failed: {e}"));
+        Archive::new(dir.join(name)).set_type(kind).on_progress(seen.watch(Operation::Create)).create_from([&source]).unwrap_or_else(|e| panic!("{name}: create failed: {e}"));
 
         seen.assert_complete(&format!("{name} create"));
     }
@@ -113,11 +101,7 @@ fn extract_reports_progress_to_completion_for_every_writable_format() {
         Archive::new(&archive).set_type(kind).create_from([&source]).unwrap();
 
         let seen = Arc::new(Seen::default());
-        Archive::new(&archive)
-            .set_type(kind)
-            .on_progress(seen.watch(Operation::Extract))
-            .extract_to(dir.join("out"))
-            .unwrap_or_else(|e| panic!("{name}: extract failed: {e}"));
+        Archive::new(&archive).set_type(kind).on_progress(seen.watch(Operation::Extract)).extract_to(dir.join("out")).unwrap_or_else(|e| panic!("{name}: extract failed: {e}"));
 
         seen.assert_complete(&format!("{name} extract"));
     }
@@ -133,11 +117,7 @@ fn an_archive_holding_only_directories_still_completes() {
         Archive::new(&archive).set_type(kind).create_from([dir.join("src")]).unwrap_or_else(|e| panic!("{name}: {e}"));
 
         let seen = Arc::new(Seen::default());
-        Archive::new(&archive)
-            .set_type(kind)
-            .on_progress(seen.watch(Operation::Extract))
-            .extract_to(dir.join(format!("{name}-out")))
-            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        Archive::new(&archive).set_type(kind).on_progress(seen.watch(Operation::Extract)).extract_to(dir.join(format!("{name}-out"))).unwrap_or_else(|e| panic!("{name}: {e}"));
 
         seen.assert_complete(&format!("{name} directories only"));
     }
@@ -153,12 +133,7 @@ fn stripped_entries_do_not_leave_the_entry_count_short() {
         Archive::new(&archive).set_type(kind).create_from([&source]).unwrap();
 
         let seen = Arc::new(Seen::default());
-        Archive::new(&archive)
-            .set_type(kind)
-            .set_strip_root(true)
-            .on_progress(seen.watch(Operation::Extract))
-            .extract_to(dir.join(format!("{name}-strip")))
-            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        Archive::new(&archive).set_type(kind).set_strip_root(true).on_progress(seen.watch(Operation::Extract)).extract_to(dir.join(format!("{name}-strip"))).unwrap_or_else(|e| panic!("{name}: {e}"));
 
         seen.assert_complete(&format!("{name} with strip_root"));
     }
@@ -177,12 +152,7 @@ fn skipped_entries_still_count_towards_completion() {
         Archive::new(&archive).set_type(kind).extract_to(&out).unwrap();
 
         let seen = Arc::new(Seen::default());
-        let summary = Archive::new(&archive)
-            .set_type(kind)
-            .set_overwrite(ttarchive::Overwrite::Never)
-            .on_progress(seen.watch(Operation::Extract))
-            .extract_to(&out)
-            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        let summary = Archive::new(&archive).set_type(kind).set_overwrite(ttarchive::Overwrite::Never).on_progress(seen.watch(Operation::Extract)).extract_to(&out).unwrap_or_else(|e| panic!("{name}: {e}"));
 
         assert!(summary.skipped > 0, "{name}: the second pass should have skipped something");
 

@@ -89,20 +89,7 @@ struct Model {
 
 impl Model {
     fn new(props: Properties) -> Self {
-        Model {
-            literal: probs(0x300 << (props.lc + props.lp)),
-            is_match: probs(STATES << MAX_POS_BITS),
-            is_rep: probs(STATES),
-            is_rep_g0: probs(STATES),
-            is_rep_g1: probs(STATES),
-            is_rep_g2: probs(STATES),
-            is_rep0_long: probs(STATES << MAX_POS_BITS),
-            pos_slot: probs(LEN_TO_POS_STATES * 64),
-            pos_special: probs(1 + FULL_DISTANCES as usize - END_POS_MODEL_INDEX as usize),
-            pos_align: probs(1 << ALIGN_BITS),
-            len: LenDecoder::new(),
-            rep_len: LenDecoder::new(),
-        }
+        Model { literal: probs(0x300 << (props.lc + props.lp)), is_match: probs(STATES << MAX_POS_BITS), is_rep: probs(STATES), is_rep_g0: probs(STATES), is_rep_g1: probs(STATES), is_rep_g2: probs(STATES), is_rep0_long: probs(STATES << MAX_POS_BITS), pos_slot: probs(LEN_TO_POS_STATES * 64), pos_special: probs(1 + FULL_DISTANCES as usize - END_POS_MODEL_INDEX as usize), pos_align: probs(1 << ALIGN_BITS), len: LenDecoder::new(), rep_len: LenDecoder::new() }
     }
 }
 
@@ -110,6 +97,11 @@ impl Model {
 pub enum Stop {
     Limit,
     Marker,
+}
+
+#[cold]
+fn past_dictionary(distance: u32, dictionary: u32) -> Error {
+    Error::malformed(format!("lzma match distance {distance} exceeds the declared {dictionary} byte dictionary"))
 }
 
 pub struct LzmaCore {
@@ -187,11 +179,7 @@ impl LzmaCore {
                     return Ok(Stop::Marker);
                 }
                 if distance >= self.props.dict_size {
-                    return Err(Error::malformed(format!(
-                        "lzma match distance {distance} exceeds the declared \
-                         {} byte dictionary",
-                        self.props.dict_size
-                    )));
+                    return Err(past_dictionary(distance, self.props.dict_size));
                 }
                 self.reps[0] = distance;
             }

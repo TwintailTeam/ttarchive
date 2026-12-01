@@ -414,8 +414,7 @@ fn riscv_encode(data: &mut [u8], start: u32) -> usize {
             let b2 = data[i + 2] as u32;
             let b3 = data[i + 3] as u32;
 
-            let address = (((b1 & 0xF0) << 8) | ((b2 & 0x0F) << 16) | ((b2 & 0x10) << 7) | ((b2 & 0xE0) >> 4) | ((b3 & 0x7F) << 4) | ((b3 & 0x80) << 13))
-                .wrapping_add(start.wrapping_add(i as u32));
+            let address = (((b1 & 0xF0) << 8) | ((b2 & 0x0F) << 16) | ((b2 & 0x10) << 7) | ((b2 & 0xE0) >> 4) | ((b3 & 0x7F) << 4) | ((b3 & 0x80) << 13)).wrapping_add(start.wrapping_add(i as u32));
 
             data[i + 1] = ((b1 & 0x0F) | ((address >> 13) & 0xF0)) as u8;
             data[i + 2] = (address >> 9) as u8;
@@ -432,8 +431,7 @@ fn riscv_encode(data: &mut [u8], start: u32) -> usize {
                     continue;
                 }
 
-                let address =
-                    (first & 0xFFFF_F000).wrapping_add((paired >> 20).wrapping_sub((paired >> 19) & 0x1000)).wrapping_add(start.wrapping_add(i as u32));
+                let address = (first & 0xFFFF_F000).wrapping_add((paired >> 20).wrapping_sub((paired >> 19) & 0x1000)).wrapping_add(start.wrapping_add(i as u32));
 
                 second = address.swap_bytes();
                 first = 0x17 | (2 << 7) | (paired << 12);

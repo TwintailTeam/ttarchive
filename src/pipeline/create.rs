@@ -36,8 +36,7 @@ pub fn create<I: IntoIterator<Item = P>, P: AsRef<Path>>(archive: &Path, inputs:
     let total_bytes: u64 = sources.iter().map(|s| s.size).sum();
     reporter.set_totals(total_bytes, sources.len() as u64);
 
-    let file_indices: Vec<usize> =
-        sources.iter().enumerate().filter(|(_, s)| s.meta.kind == EntryKind::File && s.size <= STREAM_THRESHOLD).map(|(i, _)| i).collect();
+    let file_indices: Vec<usize> = sources.iter().enumerate().filter(|(_, s)| s.meta.kind == EntryKind::File && s.size <= STREAM_THRESHOLD).map(|(i, _)| i).collect();
 
     if options.sparse {
         return Err(Error::Unsupported(Unsupported::Other("storing holes in a ZIP entry, which the format has no way to record")));
@@ -111,14 +110,7 @@ struct Streaming {
     threads: usize,
 }
 
-fn write_entries<S: Sink>(
-    writer: &mut ZipWriter<S>,
-    sources: &[Source],
-    compressed: &mut Batch<'_>,
-    summary: &mut CreateSummary,
-    reporter: &Reporter,
-    large: &Streaming,
-) -> Result<()> {
+fn write_entries<S: Sink>(writer: &mut ZipWriter<S>, sources: &[Source], compressed: &mut Batch<'_>, summary: &mut CreateSummary, reporter: &Reporter, large: &Streaming) -> Result<()> {
     let method = large.method;
     for source in sources {
         reporter.start_entry(&source.name);
@@ -198,8 +190,7 @@ fn write_large_entry<S: Sink>(writer: &mut ZipWriter<S>, source: &Source, large:
             })?;
 
             for slot in slots {
-                let (packed, crc, len) =
-                    slot.into_inner().unwrap_or_else(|p| p.into_inner()).ok_or_else(|| Error::malformed("internal: chunk was not compressed"))?;
+                let (packed, crc, len) = slot.into_inner().unwrap_or_else(|p| p.into_inner()).ok_or_else(|| Error::malformed("internal: chunk was not compressed"))?;
 
                 sink.write_all(&packed)?;
                 crc_total = if bytes_total == 0 { crc } else { crate::utils::crc32::combine(crc_total, crc, len) };
@@ -281,8 +272,7 @@ impl<'a> Batch<'a> {
 
             let (method, data) = compress_best(scratch, method, level)?;
 
-            *slots[slot].lock().unwrap_or_else(|p| p.into_inner()) =
-                Some(PreparedEntry { name: source.name.clone(), meta: source.meta.clone(), method, data, crc32: crc, uncompressed_size: scratch.len() as u64 });
+            *slots[slot].lock().unwrap_or_else(|p| p.into_inner()) = Some(PreparedEntry { name: source.name.clone(), meta: source.meta.clone(), method, data, crc32: crc, uncompressed_size: scratch.len() as u64 });
             Ok(())
         })?;
 

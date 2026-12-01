@@ -43,17 +43,7 @@ impl Lzw {
             *slot = code as u8;
         }
 
-        Ok(Lzw {
-            prefix: vec![0u16; limit],
-            suffix,
-            stack: Vec::with_capacity(limit),
-            next: if block_mode { FIRST_FREE as usize } else { CLEAR as usize },
-            width: INIT_BITS,
-            max_bits,
-            limit,
-            block_mode,
-            previous: None,
-        })
+        Ok(Lzw { prefix: vec![0u16; limit], suffix, stack: Vec::with_capacity(limit), next: if block_mode { FIRST_FREE as usize } else { CLEAR as usize }, width: INIT_BITS, max_bits, limit, block_mode, previous: None })
     }
 
     fn step(&mut self, code: u16, out: &mut Vec<u8>) -> Result<()> {

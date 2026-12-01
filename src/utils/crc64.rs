@@ -67,7 +67,7 @@ pub fn checksum(data: &[u8]) -> u64 {
 }
 
 fn update(crc: u64, data: &[u8]) -> u64 {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
     if data.len() >= super::crc64_ni::MIN_BYTES && super::crc64_ni::available() {
         return super::crc64_ni::update(crc, data);
     }
@@ -108,14 +108,7 @@ pub fn join(states: &[u64; STREAMS], stripe: usize) -> u64 {
 #[inline(always)]
 fn eight(state: u64, word: u64) -> u64 {
     let head = state ^ word;
-    TABLES[7][(head & 0xff) as usize]
-        ^ TABLES[6][((head >> 8) & 0xff) as usize]
-        ^ TABLES[5][((head >> 16) & 0xff) as usize]
-        ^ TABLES[4][((head >> 24) & 0xff) as usize]
-        ^ TABLES[3][((head >> 32) & 0xff) as usize]
-        ^ TABLES[2][((head >> 40) & 0xff) as usize]
-        ^ TABLES[1][((head >> 48) & 0xff) as usize]
-        ^ TABLES[0][((head >> 56) & 0xff) as usize]
+    TABLES[7][(head & 0xff) as usize] ^ TABLES[6][((head >> 8) & 0xff) as usize] ^ TABLES[5][((head >> 16) & 0xff) as usize] ^ TABLES[4][((head >> 24) & 0xff) as usize] ^ TABLES[3][((head >> 32) & 0xff) as usize] ^ TABLES[2][((head >> 40) & 0xff) as usize] ^ TABLES[1][((head >> 48) & 0xff) as usize] ^ TABLES[0][((head >> 56) & 0xff) as usize]
 }
 
 pub fn sliced(mut crc: u64, data: &[u8]) -> u64 {

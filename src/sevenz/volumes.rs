@@ -204,14 +204,7 @@ impl VolumeSink {
             fs::remove_file(base)?;
         }
 
-        let mut sink = VolumeSink {
-            base: base.to_path_buf(),
-            volume_size: volume_size.max(MIN_VOLUME_SIZE),
-            paths: Vec::new(),
-            lengths: Vec::new(),
-            open: None,
-            position: 0,
-        };
+        let mut sink = VolumeSink { base: base.to_path_buf(), volume_size: volume_size.max(MIN_VOLUME_SIZE), paths: Vec::new(), lengths: Vec::new(), open: None, position: 0 };
         sink.add_volume()?;
         Ok(sink)
     }

@@ -94,17 +94,7 @@ impl<W: Write> Bzip2Encoder<W> {
     pub fn new(out: W, level: u8) -> Self {
         let level = level.clamp(1, 9);
         let block_max = level as usize * 100_000 - 19;
-        Bzip2Encoder {
-            out: BitWriter::new(out),
-            level,
-            block_max,
-            block: Vec::with_capacity(block_max),
-            run_byte: 0,
-            run_len: 0,
-            block_crc: Crc::new(),
-            stream_crc: 0,
-            header_written: false,
-        }
+        Bzip2Encoder { out: BitWriter::new(out), level, block_max, block: Vec::with_capacity(block_max), run_byte: 0, run_len: 0, block_crc: Crc::new(), stream_crc: 0, header_written: false }
     }
 
     fn flush_run(&mut self) -> Result<()> {

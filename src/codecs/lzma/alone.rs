@@ -10,9 +10,7 @@ const UNKNOWN_SIZE: u64 = u64::MAX;
 
 pub fn reader<R: Read>(mut input: R) -> Result<LzmaDecoder<R>> {
     let mut header = [0u8; HEADER_LEN];
-    input.read_exact(&mut header).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::UnexpectedEof { Error::malformed("lzma stream is too short to hold its header") } else { Error::Io(e) }
-    })?;
+    input.read_exact(&mut header).map_err(|e| if e.kind() == std::io::ErrorKind::UnexpectedEof { Error::malformed("lzma stream is too short to hold its header") } else { Error::Io(e) })?;
 
     let properties = Properties::from_bytes([header[0], header[1], header[2], header[3], header[4]])?;
 
@@ -65,14 +63,7 @@ impl<W: Write> Writer<W> {
 
         let window = dict as usize;
 
-        Ok(Writer {
-            coder: encode::RangeEncoder::new(out),
-            encoder: encode::Encoder::new(props),
-            finder: encode::Finder::new(usize::MAX, window, depth),
-            window: encode::Sliding::new(window + encode::MATCH_MAX_LEN as usize),
-            props,
-            at: 0,
-        })
+        Ok(Writer { coder: encode::RangeEncoder::new(out), encoder: encode::Encoder::new(props), finder: encode::Finder::new(usize::MAX, window, depth), window: encode::Sliding::new(window + encode::MATCH_MAX_LEN as usize), props, at: 0 })
     }
 
     pub fn push(&mut self, bytes: &[u8]) -> Result<()> {

@@ -98,21 +98,7 @@ impl<W: Write> TarWriter<W> {
             self.emit_metadata(Kind::PaxNext, PAX_NAME, &payload)?;
         }
 
-        let head = Header {
-            name: stored.as_bytes().to_vec(),
-            mode: meta.effective_mode() & mode::PERM_MASK,
-            uid,
-            gid,
-            size: if kind == Kind::Regular { size } else { 0 },
-            mtime: meta.mtime.unwrap_or(0),
-            kind,
-            linkname: linkname.as_bytes().to_vec(),
-            uname,
-            gname,
-            devmajor: 0,
-            devminor: 0,
-            format: self.format,
-        };
+        let head = Header { name: stored.as_bytes().to_vec(), mode: meta.effective_mode() & mode::PERM_MASK, uid, gid, size: if kind == Kind::Regular { size } else { 0 }, mtime: meta.mtime.unwrap_or(0), kind, linkname: linkname.as_bytes().to_vec(), uname, gname, devmajor: 0, devminor: 0, format: self.format };
 
         self.emit(&header::write(&head))
     }
@@ -150,19 +136,7 @@ impl<W: Write> TarWriter<W> {
 
         self.emit_metadata(Kind::PaxNext, PAX_NAME, &pax::encode(&extended))?;
 
-        let header = Header {
-            name: SPARSE_NAME.as_bytes().to_vec(),
-            mode: meta.effective_mode() & mode::PERM_MASK,
-            uid: meta.uid.unwrap_or(0) as u64,
-            gid: meta.gid.unwrap_or(0) as u64,
-            size: stored,
-            mtime: meta.mtime.unwrap_or(0),
-            kind: Kind::Regular,
-            uname,
-            gname,
-            format: self.format,
-            ..Header::default()
-        };
+        let header = Header { name: SPARSE_NAME.as_bytes().to_vec(), mode: meta.effective_mode() & mode::PERM_MASK, uid: meta.uid.unwrap_or(0) as u64, gid: meta.gid.unwrap_or(0) as u64, size: stored, mtime: meta.mtime.unwrap_or(0), kind: Kind::Regular, uname, gname, format: self.format, ..Header::default() };
 
         self.emit(&header::write(&header))?;
         self.emit(&head)?;

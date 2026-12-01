@@ -126,21 +126,7 @@ pub struct Header {
 
 impl Default for Header {
     fn default() -> Self {
-        Header {
-            name: Vec::new(),
-            mode: 0o644,
-            uid: 0,
-            gid: 0,
-            size: 0,
-            mtime: 0,
-            kind: Kind::Regular,
-            linkname: Vec::new(),
-            uname: Vec::new(),
-            gname: Vec::new(),
-            devmajor: 0,
-            devminor: 0,
-            format: Format::Pax,
-        }
+        Header { name: Vec::new(), mode: 0o644, uid: 0, gid: 0, size: 0, mtime: 0, kind: Kind::Regular, linkname: Vec::new(), uname: Vec::new(), gname: Vec::new(), devmajor: 0, devminor: 0, format: Format::Pax }
     }
 }
 
@@ -185,8 +171,7 @@ pub fn parse_numeric(bytes: &[u8], what: &str) -> Result<u64> {
         if !(b'0'..b'8').contains(&byte) {
             return Err(Error::malformed(format!("tar {what} field is not octal")));
         }
-        value =
-            value.checked_mul(8).and_then(|v| v.checked_add((byte - b'0') as u64)).ok_or_else(|| Error::malformed(format!("tar {what} field overflows")))?;
+        value = value.checked_mul(8).and_then(|v| v.checked_add((byte - b'0') as u64)).ok_or_else(|| Error::malformed(format!("tar {what} field overflows")))?;
     }
     Ok(value)
 }
@@ -257,21 +242,7 @@ pub fn parse(block: &[u8]) -> Result<Header> {
         }
     }
 
-    Ok(Header {
-        name,
-        mode: parse_numeric(field(block, MODE), "mode")? as u32,
-        uid: parse_numeric(field(block, UID), "uid")?,
-        gid: parse_numeric(field(block, GID), "gid")?,
-        size: parse_numeric(field(block, SIZE), "size")?,
-        mtime: parse_signed(field(block, MTIME), "mtime")?,
-        kind,
-        linkname: trimmed(field(block, LINKNAME)).to_vec(),
-        uname: trimmed(field(block, UNAME)).to_vec(),
-        gname: trimmed(field(block, GNAME)).to_vec(),
-        devmajor: parse_numeric(field(block, DEVMAJOR), "devmajor").unwrap_or(0) as u32,
-        devminor: parse_numeric(field(block, DEVMINOR), "devminor").unwrap_or(0) as u32,
-        format,
-    })
+    Ok(Header { name, mode: parse_numeric(field(block, MODE), "mode")? as u32, uid: parse_numeric(field(block, UID), "uid")?, gid: parse_numeric(field(block, GID), "gid")?, size: parse_numeric(field(block, SIZE), "size")?, mtime: parse_signed(field(block, MTIME), "mtime")?, kind, linkname: trimmed(field(block, LINKNAME)).to_vec(), uname: trimmed(field(block, UNAME)).to_vec(), gname: trimmed(field(block, GNAME)).to_vec(), devmajor: parse_numeric(field(block, DEVMAJOR), "devmajor").unwrap_or(0) as u32, devminor: parse_numeric(field(block, DEVMINOR), "devminor").unwrap_or(0) as u32, format })
 }
 
 fn put(block: &mut [u8], (at, len): (usize, usize), value: &[u8]) {
@@ -285,8 +256,15 @@ pub fn put_octal(block: &mut [u8], span: (usize, usize), value: u64) {
         put_base256(&mut block[at..at + len], value as i64);
         return;
     }
-    let text = format!("{:0width$o}\0", value, width = len - 1);
-    put(block, span, text.as_bytes());
+
+    let field = &mut block[at..at + len];
+    field[len - 1] = 0;
+
+    let mut left = value;
+    for slot in field[..len - 1].iter_mut().rev() {
+        *slot = b'0' + (left & 7) as u8;
+        left >>= 3;
+    }
 }
 
 pub fn put_signed(block: &mut [u8], span: (usize, usize), value: i64) {
@@ -364,8 +342,13 @@ pub fn write(header: &Header) -> [u8; BLOCK] {
     put_octal(&mut block, DEVMINOR, header.devminor as u64);
 
     let (unsigned, _) = checksum(&block);
-    let text = format!("{unsigned:06o}\0 ");
-    put(&mut block, CHKSUM, text.as_bytes());
+    let mut text = [b'0', b'0', b'0', b'0', b'0', b'0', 0, b' '];
+    let mut left = unsigned;
+    for slot in text[..6].iter_mut().rev() {
+        *slot = b'0' + (left & 7) as u8;
+        left >>= 3;
+    }
+    put(&mut block, CHKSUM, &text);
 
     block
 }

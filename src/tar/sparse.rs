@@ -88,15 +88,7 @@ pub fn from_pax(attributes: &Attributes) -> Result<Option<Map>> {
 }
 
 fn numbers_of(attributes: &Attributes, key: &str) -> Result<Vec<u64>> {
-    attributes
-        .all(key)
-        .map(|raw| {
-            std::str::from_utf8(raw)
-                .ok()
-                .and_then(|text| text.trim().parse::<u64>().ok())
-                .ok_or_else(|| Error::malformed(format!("tar sparse record {key} is not a number")))
-        })
-        .collect()
+    attributes.all(key).map(|raw| std::str::from_utf8(raw).ok().and_then(|text| text.trim().parse::<u64>().ok()).ok_or_else(|| Error::malformed(format!("tar sparse record {key} is not a number")))).collect()
 }
 
 pub fn from_data(data: &[u8], real_size: u64) -> Result<(Map, usize)> {

@@ -47,15 +47,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Options {
-            level: Level::default(),
-            packing: Packing::default(),
-            filter: None,
-            block_size: Some(DEFAULT_BLOCK_SIZE),
-            compress_header: true,
-            password: None,
-            encrypt_header: false,
-        }
+        Options { level: Level::default(), packing: Packing::default(), filter: None, block_size: Some(DEFAULT_BLOCK_SIZE), compress_header: true, password: None, encrypt_header: false }
     }
 }
 
@@ -211,14 +203,7 @@ impl<W: Write + Seek> SevenZWriter<W> {
     }
 
     pub fn add_directory(&mut self, item: &Item) {
-        self.files.push(FileRecord {
-            name: item.name.clone(),
-            has_stream: false,
-            is_empty_file: false,
-            is_anti: false,
-            mtime: item.mtime,
-            attributes: item.attributes,
-        });
+        self.files.push(FileRecord { name: item.name.clone(), has_stream: false, is_empty_file: false, is_anti: false, mtime: item.mtime, attributes: item.attributes });
     }
 
     pub fn add_file(&mut self, item: &Item, data: &[u8]) -> Result<()> {
@@ -270,14 +255,7 @@ impl<W: Write + Seek> SevenZWriter<W> {
     }
 
     pub fn add_anti(&mut self, item: &Item) {
-        self.files.push(FileRecord {
-            name: item.name.clone(),
-            has_stream: false,
-            is_empty_file: true,
-            is_anti: true,
-            mtime: item.mtime,
-            attributes: item.attributes,
-        });
+        self.files.push(FileRecord { name: item.name.clone(), has_stream: false, is_empty_file: true, is_anti: true, mtime: item.mtime, attributes: item.attributes });
     }
 
     fn record(&mut self, item: &Item, has_stream: bool, is_empty_file: bool) {

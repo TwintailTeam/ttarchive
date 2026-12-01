@@ -69,11 +69,7 @@ fn round_trips_at_every_compression_level() {
         let work = TempDir::new("lvl-work");
         let archive = work.join("a.zip");
 
-        Archive::new(&archive)
-            .set_type(ArchiveType::Zip)
-            .set_level(level)
-            .create_from([src.path()])
-            .unwrap_or_else(|e| panic!("{level:?}: create failed: {e}"));
+        Archive::new(&archive).set_type(ArchiveType::Zip).set_level(level).create_from([src.path()]).unwrap_or_else(|e| panic!("{level:?}: create failed: {e}"));
 
         let dest = TempDir::new("lvl-dest");
         Archive::new(&archive).extract_to(dest.path()).unwrap_or_else(|e| panic!("{level:?}: extract failed: {e}"));

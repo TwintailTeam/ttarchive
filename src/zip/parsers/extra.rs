@@ -30,12 +30,7 @@ pub struct Zip64Need {
 
 impl Zip64Need {
     pub fn from_central(uncompressed: u32, compressed: u32, offset: u32, disk: u16) -> Self {
-        Zip64Need {
-            uncompressed_size: uncompressed == U32_MAX,
-            compressed_size: compressed == U32_MAX,
-            local_header_offset: offset == U32_MAX,
-            disk_start: disk == crate::zip::spec::U16_MAX,
-        }
+        Zip64Need { uncompressed_size: uncompressed == U32_MAX, compressed_size: compressed == U32_MAX, local_header_offset: offset == U32_MAX, disk_start: disk == crate::zip::spec::U16_MAX }
     }
 
     pub fn from_local(uncompressed: u32, compressed: u32) -> Self {

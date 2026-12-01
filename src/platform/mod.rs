@@ -62,18 +62,7 @@ pub struct EntryMeta {
 
 impl EntryMeta {
     pub fn file() -> Self {
-        EntryMeta {
-            kind: EntryKind::File,
-            unix_mode: None,
-            dos_attrs: None,
-            mtime: None,
-            atime: None,
-            ctime: None,
-            uid: None,
-            gid: None,
-            user: None,
-            group: None,
-        }
+        EntryMeta { kind: EntryKind::File, unix_mode: None, dos_attrs: None, mtime: None, atime: None, ctime: None, uid: None, gid: None, user: None, group: None }
     }
 
     pub fn directory() -> Self {

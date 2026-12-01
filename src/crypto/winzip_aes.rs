@@ -115,10 +115,7 @@ impl AesDecryptor {
             return Err(Error::WrongPassword);
         }
 
-        Ok(AesDecryptor {
-            ctr: AesCtr::new(&keys.encryption).ok_or_else(|| Error::malformed("invalid AES key length"))?,
-            mac: HmacSha1::new(&keys.authentication),
-        })
+        Ok(AesDecryptor { ctr: AesCtr::new(&keys.encryption).ok_or_else(|| Error::malformed("invalid AES key length"))?, mac: HmacSha1::new(&keys.authentication) })
     }
 
     pub fn decrypt(&mut self, data: &mut [u8]) {
@@ -158,11 +155,7 @@ impl AesEncryptor {
         let mut prefix = salt.to_vec();
         prefix.extend_from_slice(&keys.verifier);
 
-        Ok(AesEncryptor {
-            ctr: AesCtr::new(&keys.encryption).ok_or_else(|| Error::malformed("invalid AES key length"))?,
-            mac: HmacSha1::new(&keys.authentication),
-            prefix,
-        })
+        Ok(AesEncryptor { ctr: AesCtr::new(&keys.encryption).ok_or_else(|| Error::malformed("invalid AES key length"))?, mac: HmacSha1::new(&keys.authentication), prefix })
     }
 
     pub fn prefix(&self) -> &[u8] {

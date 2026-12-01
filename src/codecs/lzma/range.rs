@@ -30,23 +30,27 @@ pub struct RangeDecoder<R> {
 const STARVED_AFTER: usize = 64;
 
 impl<R: Read> RangeDecoder<R> {
-    pub fn new(mut inner: R) -> Result<Self> {
-        let mut header = [0u8; 5];
-        inner
-            .read_exact(&mut header)
-            .map_err(|e| if e.kind() == std::io::ErrorKind::UnexpectedEof { Error::malformed("lzma stream is too short to start") } else { Error::Io(e) })?;
+    pub fn new(inner: R) -> Result<Self> {
+        RangeDecoder::with_buffer(inner, Vec::new().into_boxed_slice())
+    }
 
-        Ok(RangeDecoder {
-            inner,
-            data: vec![0u8; IN_BUF].into_boxed_slice(),
-            pos: 0,
-            filled: 0,
-            total: 0,
-            range: u32::MAX,
-            code: u32::from_be_bytes([header[1], header[2], header[3], header[4]]),
-            exhausted: false,
-            synthetic: 0,
-        })
+    /// Start a decoder that reuses `buffer` instead of allocating one.
+    ///
+    /// LZMA2 opens a decoder per chunk, so handing the previous chunk's buffer
+    /// back through [`RangeDecoder::into_buffer`] keeps a 64 KiB allocation and
+    /// its zeroing out of every chunk.
+    pub fn with_buffer(mut inner: R, buffer: Box<[u8]>) -> Result<Self> {
+        let mut header = [0u8; 5];
+        inner.read_exact(&mut header).map_err(|e| if e.kind() == std::io::ErrorKind::UnexpectedEof { Error::malformed("lzma stream is too short to start") } else { Error::Io(e) })?;
+
+        let data = if buffer.len() == IN_BUF { buffer } else { vec![0u8; IN_BUF].into_boxed_slice() };
+
+        Ok(RangeDecoder { inner, data, pos: 0, filled: 0, total: 0, range: u32::MAX, code: u32::from_be_bytes([header[1], header[2], header[3], header[4]]), exhausted: false, synthetic: 0 })
+    }
+
+    /// Hand the input buffer back so the next decoder can reuse it.
+    pub fn into_buffer(self) -> Box<[u8]> {
+        self.data
     }
 
     pub fn is_finished(&self) -> bool {

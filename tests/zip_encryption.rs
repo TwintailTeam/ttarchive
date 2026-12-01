@@ -20,18 +20,10 @@ fn round_trips_under_every_scheme() {
         let work = TempDir::new("enc-work");
         let archive = work.join("a.zip");
 
-        Archive::new(&archive)
-            .set_type(ArchiveType::Zip)
-            .set_password("correct horse battery staple")
-            .set_encryption(scheme)
-            .create_from([src.path()])
-            .unwrap_or_else(|e| panic!("{scheme:?}: create failed: {e}"));
+        Archive::new(&archive).set_type(ArchiveType::Zip).set_password("correct horse battery staple").set_encryption(scheme).create_from([src.path()]).unwrap_or_else(|e| panic!("{scheme:?}: create failed: {e}"));
 
         let dest = TempDir::new("enc-dest");
-        Archive::new(&archive)
-            .set_password("correct horse battery staple")
-            .extract_to(dest.path())
-            .unwrap_or_else(|e| panic!("{scheme:?}: extract failed: {e}"));
+        Archive::new(&archive).set_password("correct horse battery staple").extract_to(dest.path()).unwrap_or_else(|e| panic!("{scheme:?}: extract failed: {e}"));
 
         let stem = src.path().file_name().unwrap().to_string_lossy().into_owned();
         let base = dest.join(&stem);
@@ -80,13 +72,7 @@ fn archive_bytes_do_not_contain_the_plaintext() {
 
         let work = TempDir::new("leak-work");
         let archive = work.join("a.zip");
-        Archive::new(&archive)
-            .set_type(ArchiveType::Zip)
-            .set_level(Level::None)
-            .set_password("pw")
-            .set_encryption(scheme)
-            .create_from([src.join("a.bin")])
-            .unwrap();
+        Archive::new(&archive).set_type(ArchiveType::Zip).set_level(Level::None).set_password("pw").set_encryption(scheme).create_from([src.join("a.bin")]).unwrap();
 
         let bytes = fs::read(&archive).unwrap();
         let needle = b"TOPSECRETMARKERVALUE";
@@ -108,10 +94,7 @@ fn wrong_password_is_rejected() {
         let dest = TempDir::new("wrong-dest");
         let err = Archive::new(&archive).set_password("definitely not it").extract_to(dest.path()).expect_err("wrong password must fail");
 
-        assert!(
-            matches!(err, Error::WrongPassword | Error::ChecksumMismatch { .. } | Error::SizeMismatch { .. } | Error::Malformed { .. }),
-            "{scheme:?}: unexpected error {err:?}"
-        );
+        assert!(matches!(err, Error::WrongPassword | Error::ChecksumMismatch { .. } | Error::SizeMismatch { .. } | Error::Malformed { .. }), "{scheme:?}: unexpected error {err:?}");
     }
 }
 
@@ -174,13 +157,7 @@ fn each_entry_uses_a_distinct_salt() {
 
     let work = TempDir::new("salt-work");
     let archive = work.join("a.zip");
-    Archive::new(&archive)
-        .set_type(ArchiveType::Zip)
-        .set_level(Level::None)
-        .set_password("pw")
-        .set_encryption(EncryptionMethod::Aes256)
-        .create_from([src.path()])
-        .unwrap();
+    Archive::new(&archive).set_type(ArchiveType::Zip).set_level(Level::None).set_password("pw").set_encryption(EncryptionMethod::Aes256).create_from([src.path()]).unwrap();
 
     let bytes = fs::read(&archive).unwrap();
     let plain = b"the very same bytes every time".repeat(20);
@@ -224,13 +201,7 @@ fn encrypted_multivolume_round_trips() {
     let work = TempDir::new("encmv-work");
     let archive = work.join("a.zip");
 
-    let summary = Archive::new(&archive)
-        .set_type(ArchiveType::Zip)
-        .set_password("pw")
-        .set_encryption(EncryptionMethod::Aes256)
-        .set_volume_size(MIN_VOLUME_SIZE)
-        .create_from([src.path()])
-        .unwrap();
+    let summary = Archive::new(&archive).set_type(ArchiveType::Zip).set_password("pw").set_encryption(EncryptionMethod::Aes256).set_volume_size(MIN_VOLUME_SIZE).create_from([src.path()]).unwrap();
     assert!(summary.volumes > 1, "expected several volumes");
 
     let dest = TempDir::new("encmv-dest");
@@ -290,13 +261,7 @@ fn large_entry_is_actually_encrypted() {
         let work = TempDir::new("bigenc-work");
         let archive = work.join("a.zip");
 
-        Archive::new(&archive)
-            .set_type(ArchiveType::Zip)
-            .set_level(Level::None)
-            .set_password("pw")
-            .set_encryption(scheme)
-            .create_from([src.join("big.bin")])
-            .unwrap_or_else(|e| panic!("{scheme:?}: {e}"));
+        Archive::new(&archive).set_type(ArchiveType::Zip).set_level(Level::None).set_password("pw").set_encryption(scheme).create_from([src.join("big.bin")]).unwrap_or_else(|e| panic!("{scheme:?}: {e}"));
 
         let bytes = fs::read(&archive).unwrap();
         let leaked = bytes.windows(marker.len()).any(|w| w == marker);

@@ -31,15 +31,7 @@ fn pseudo_random(len: usize, seed: u32, alphabet: u8) -> Vec<u8> {
 
 #[test]
 fn the_last_column_matches_a_brute_force_rotation_sort() {
-    let mut cases: Vec<Vec<u8>> = vec![
-        Vec::new(),
-        vec![0],
-        vec![7, 7, 7, 7, 7, 7, 7, 7],
-        b"banana".to_vec(),
-        b"mississippi".to_vec(),
-        b"abababababababab".to_vec(),
-        b"the quick brown fox".to_vec(),
-    ];
+    let mut cases: Vec<Vec<u8>> = vec![Vec::new(), vec![0], vec![7, 7, 7, 7, 7, 7, 7, 7], b"banana".to_vec(), b"mississippi".to_vec(), b"abababababababab".to_vec(), b"the quick brown fox".to_vec()];
 
     for seed in 1..40u32 {
         for alphabet in [2u8, 3, 17, 255] {

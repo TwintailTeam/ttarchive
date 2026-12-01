@@ -181,16 +181,7 @@ fn every_coder_the_cli_writes_produces_a_header_we_can_parse() {
     let dir = TempDir::new("sz-coders");
     source(&dir);
 
-    let cases: [(&str, &[&str]); 8] = [
-        ("copy.7z", &["-m0=Copy"]),
-        ("lzma.7z", &["-m0=LZMA"]),
-        ("lzma2.7z", &["-m0=LZMA2"]),
-        ("ppmd.7z", &["-m0=PPMd"]),
-        ("bzip2.7z", &["-m0=BZip2"]),
-        ("deflate.7z", &["-m0=Deflate"]),
-        ("delta.7z", &["-m0=Delta:4", "-m1=LZMA"]),
-        ("bcj.7z", &["-m0=BCJ", "-m1=LZMA"]),
-    ];
+    let cases: [(&str, &[&str]); 8] = [("copy.7z", &["-m0=Copy"]), ("lzma.7z", &["-m0=LZMA"]), ("lzma2.7z", &["-m0=LZMA2"]), ("ppmd.7z", &["-m0=PPMd"]), ("bzip2.7z", &["-m0=BZip2"]), ("deflate.7z", &["-m0=Deflate"]), ("delta.7z", &["-m0=Delta:4", "-m1=LZMA"]), ("bcj.7z", &["-m0=BCJ", "-m1=LZMA"])];
 
     for (name, coder) in cases {
         let mut switches = vec!["-mhc=off"];

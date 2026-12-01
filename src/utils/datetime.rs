@@ -70,14 +70,7 @@ pub fn to_dos(unix_secs: i64) -> DosDateTime {
 }
 
 pub fn from_dos(dt: DosDateTime) -> i64 {
-    let c = Civil {
-        year: 1980 + (dt.date >> 9) as i32,
-        month: ((dt.date >> 5) & 0x0f).clamp(1, 12) as u32,
-        day: (dt.date & 0x1f).clamp(1, 31) as u32,
-        hour: ((dt.time >> 11) & 0x1f).min(23) as u32,
-        minute: ((dt.time >> 5) & 0x3f).min(59) as u32,
-        second: ((dt.time & 0x1f) * 2).min(58) as u32,
-    };
+    let c = Civil { year: 1980 + (dt.date >> 9) as i32, month: ((dt.date >> 5) & 0x0f).clamp(1, 12) as u32, day: (dt.date & 0x1f).clamp(1, 31) as u32, hour: ((dt.time >> 11) & 0x1f).min(23) as u32, minute: ((dt.time >> 5) & 0x3f).min(59) as u32, second: ((dt.time & 0x1f) * 2).min(58) as u32 };
     unix_from_civil(c)
 }
 

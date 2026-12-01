@@ -12,9 +12,7 @@ use crate::utils::error::{Error, Result};
 use crate::utils::io::CountingWriter;
 use crate::zip::attributes;
 use crate::zip::parsers::extra::{self, Zip64Need};
-use crate::zip::spec::{
-    CENTRAL_HEADER_SIG, EOCD_SIG, LOCAL_HEADER_SIG, U16_MAX, U32_MAX, ZIP64_EOCD_SIG, ZIP64_LOCATOR_SIG, flags, host, make_version_made_by, version,
-};
+use crate::zip::spec::{CENTRAL_HEADER_SIG, EOCD_SIG, LOCAL_HEADER_SIG, U16_MAX, U32_MAX, ZIP64_EOCD_SIG, ZIP64_LOCATOR_SIG, flags, host, make_version_made_by, version};
 use crate::zip::volumes::Sink;
 
 const AES_METHOD_MARKER: u16 = 99;
@@ -70,14 +68,7 @@ struct Directory {
 impl<S: Sink> ZipWriter<S> {
     pub fn new(mut sink: S) -> Result<Self> {
         let start = sink.stream_position()?;
-        Ok(ZipWriter {
-            sink: CountingWriter::new(sink, start),
-            records: Vec::new(),
-            comment: Vec::new(),
-            level: Level::default(),
-            method: None,
-            encryption: None,
-        })
+        Ok(ZipWriter { sink: CountingWriter::new(sink, start), records: Vec::new(), comment: Vec::new(), level: Level::default(), method: None, encryption: None })
     }
 
     pub fn set_level(&mut self, level: Level) {
@@ -125,8 +116,7 @@ impl<S: Sink> ZipWriter<S> {
         let dos = datetime::to_dos(meta.mtime.unwrap_or(0));
         let encrypt = self.encryption.clone();
 
-        let aes =
-            encrypt.as_ref().and_then(|(_, scheme)| scheme.strength().map(|strength| AesExtra { version: AE_VERSION, strength, actual_method: method.code() }));
+        let aes = encrypt.as_ref().and_then(|(_, scheme)| scheme.strength().map(|strength| AesExtra { version: AE_VERSION, strength, actual_method: method.code() }));
 
         let mut entry_flags = base_flags(utf8, self.level);
         if encrypt.is_some() {
@@ -142,17 +132,7 @@ impl<S: Sink> ZipWriter<S> {
 
         let zip64 = needs_zip64(expected_size, expected_size, local_offset);
 
-        let values = LocalHeaderValues {
-            method,
-            method_code: if aes.is_some() { AES_METHOD_MARKER } else { method.code() },
-            flags: entry_flags,
-            dos,
-            crc32: 0,
-            compressed_size: 0,
-            uncompressed_size: 0,
-            zip64,
-            aes,
-        };
+        let values = LocalHeaderValues { method, method_code: if aes.is_some() { AES_METHOD_MARKER } else { method.code() }, flags: entry_flags, dos, crc32: 0, compressed_size: 0, uncompressed_size: 0, zip64, aes };
         self.write_local_header(&raw_name, &values, meta)?;
 
         let data_start = self.sink.offset();
@@ -198,37 +178,17 @@ impl<S: Sink> ZipWriter<S> {
             self.sink.get_mut().seek(SeekFrom::Start(end))?;
         }
 
-        self.records.push(CentralRecord {
-            raw_name,
-            method,
-            flags: entry_flags,
-            dos_time: dos.time,
-            dos_date: dos.date,
-            crc32: stored_crc,
-            compressed_size: compressed,
-            uncompressed_size: uncompressed,
-            local_header_offset: local_offset,
-            external_attributes: attributes::encode(meta, host_system()),
-            mtime: meta.mtime.unwrap_or(0),
-            uid: meta.uid,
-            gid: meta.gid,
-            disk_start: disk,
-            aes: values.aes,
-        });
+        self.records.push(CentralRecord { raw_name, method, flags: entry_flags, dos_time: dos.time, dos_date: dos.date, crc32: stored_crc, compressed_size: compressed, uncompressed_size: uncompressed, local_header_offset: local_offset, external_attributes: attributes::encode(meta, host_system()), mtime: meta.mtime.unwrap_or(0), uid: meta.uid, gid: meta.gid, disk_start: disk, aes: values.aes });
 
         Ok(())
     }
 
-    pub fn add_produced<F>(&mut self, name: &str, meta: &EntryMeta, method: Method, expected_size: u64, produce: F) -> Result<()>
-    where
-        F: FnOnce(&mut dyn Write) -> Result<(u32, u64)>,
-    {
+    pub fn add_produced(&mut self, name: &str, meta: &EntryMeta, method: Method, expected_size: u64, produce: impl FnOnce(&mut dyn Write) -> Result<(u32, u64)>) -> Result<()> {
         let (raw_name, utf8) = encode_name(name, false);
         let dos = datetime::to_dos(meta.mtime.unwrap_or(0));
         let encrypt = self.encryption.clone();
 
-        let aes =
-            encrypt.as_ref().and_then(|(_, scheme)| scheme.strength().map(|strength| AesExtra { version: AE_VERSION, strength, actual_method: method.code() }));
+        let aes = encrypt.as_ref().and_then(|(_, scheme)| scheme.strength().map(|strength| AesExtra { version: AE_VERSION, strength, actual_method: method.code() }));
 
         let mut entry_flags = base_flags(utf8, self.level);
         if encrypt.is_some() {
@@ -242,17 +202,7 @@ impl<S: Sink> ZipWriter<S> {
         let (disk, local_offset) = self.sink.get_mut().locate(offset);
         let zip64 = needs_zip64(expected_size, expected_size, local_offset);
 
-        let values = LocalHeaderValues {
-            method,
-            method_code: if aes.is_some() { AES_METHOD_MARKER } else { method.code() },
-            flags: entry_flags,
-            dos,
-            crc32: 0,
-            compressed_size: 0,
-            uncompressed_size: 0,
-            zip64,
-            aes,
-        };
+        let values = LocalHeaderValues { method, method_code: if aes.is_some() { AES_METHOD_MARKER } else { method.code() }, flags: entry_flags, dos, crc32: 0, compressed_size: 0, uncompressed_size: 0, zip64, aes };
         self.write_local_header(&raw_name, &values, meta)?;
 
         let data_start = self.sink.offset();
@@ -286,23 +236,7 @@ impl<S: Sink> ZipWriter<S> {
             self.sink.get_mut().seek(SeekFrom::Start(end))?;
         }
 
-        self.records.push(CentralRecord {
-            raw_name,
-            method,
-            flags: entry_flags,
-            dos_time: dos.time,
-            dos_date: dos.date,
-            crc32: stored_crc,
-            compressed_size: compressed,
-            uncompressed_size: uncompressed,
-            local_header_offset: local_offset,
-            external_attributes: attributes::encode(meta, host_system()),
-            mtime: meta.mtime.unwrap_or(0),
-            uid: meta.uid,
-            gid: meta.gid,
-            disk_start: disk,
-            aes: values.aes,
-        });
+        self.records.push(CentralRecord { raw_name, method, flags: entry_flags, dos_time: dos.time, dos_date: dos.date, crc32: stored_crc, compressed_size: compressed, uncompressed_size: uncompressed, local_header_offset: local_offset, external_attributes: attributes::encode(meta, host_system()), mtime: meta.mtime.unwrap_or(0), uid: meta.uid, gid: meta.gid, disk_start: disk, aes: values.aes });
 
         Ok(())
     }
@@ -356,38 +290,12 @@ impl<S: Sink> ZipWriter<S> {
         let offset = self.sink.offset();
         let (disk, local_offset) = self.sink.get_mut().locate(offset);
 
-        let values = LocalHeaderValues {
-            method,
-            method_code: stored_method_code,
-            flags: entry_flags,
-            dos,
-            crc32: stored_crc,
-            compressed_size: payload.len() as u64,
-            uncompressed_size,
-            zip64: needs_zip64(payload.len() as u64, uncompressed_size, local_offset),
-            aes,
-        };
+        let values = LocalHeaderValues { method, method_code: stored_method_code, flags: entry_flags, dos, crc32: stored_crc, compressed_size: payload.len() as u64, uncompressed_size, zip64: needs_zip64(payload.len() as u64, uncompressed_size, local_offset), aes };
 
         self.write_local_header(&raw_name, &values, meta)?;
         self.sink.write_all(&payload)?;
 
-        self.records.push(CentralRecord {
-            raw_name,
-            method,
-            flags: values.flags,
-            dos_time: dos.time,
-            dos_date: dos.date,
-            crc32: stored_crc,
-            compressed_size: payload.len() as u64,
-            uncompressed_size,
-            local_header_offset: local_offset,
-            external_attributes: attributes::encode(meta, host_system()),
-            mtime: meta.mtime.unwrap_or(0),
-            uid: meta.uid,
-            gid: meta.gid,
-            disk_start: disk,
-            aes,
-        });
+        self.records.push(CentralRecord { raw_name, method, flags: values.flags, dos_time: dos.time, dos_date: dos.date, crc32: stored_crc, compressed_size: payload.len() as u64, uncompressed_size, local_header_offset: local_offset, external_attributes: attributes::encode(meta, host_system()), mtime: meta.mtime.unwrap_or(0), uid: meta.uid, gid: meta.gid, disk_start: disk, aes });
 
         Ok(())
     }
@@ -477,12 +385,7 @@ impl<S: Sink> ZipWriter<S> {
         let mut entries_on_last_disk = 0u64;
 
         for record in &records {
-            let need = Zip64Need {
-                uncompressed_size: record.uncompressed_size >= U32_MAX as u64,
-                compressed_size: record.compressed_size >= U32_MAX as u64,
-                local_header_offset: record.local_header_offset >= U32_MAX as u64,
-                disk_start: false,
-            };
+            let need = Zip64Need { uncompressed_size: record.uncompressed_size >= U32_MAX as u64, compressed_size: record.compressed_size >= U32_MAX as u64, local_header_offset: record.local_header_offset >= U32_MAX as u64, disk_start: false };
 
             let mut extra_field = Vec::new();
             extra::write_zip64(&mut extra_field, need, record.uncompressed_size, record.compressed_size, record.local_header_offset, 0);
@@ -539,8 +442,7 @@ impl<S: Sink> ZipWriter<S> {
         let needs_zip64 = count > U16_MAX as u64 || directory_size >= U32_MAX as u64 || directory_local >= U32_MAX as u64 || last_disk >= U16_MAX as u32;
 
         if needs_zip64 {
-            let directory =
-                Directory { offset: directory_local, size: directory_size, count, count_this_disk: entries_on_last_disk, directory_disk, last_disk };
+            let directory = Directory { offset: directory_local, size: directory_size, count, count_this_disk: entries_on_last_disk, directory_disk, last_disk };
             self.write_zip64_end(&directory)?;
         }
 

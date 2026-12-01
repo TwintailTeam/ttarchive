@@ -65,9 +65,7 @@ impl<R: Read> DecryptReader<R> {
 
         if let ReadMode::Aes(decryptor) = mode {
             let mut tag = [0u8; AUTH_CODE_LEN];
-            self.inner.read_exact(&mut tag).map_err(|e| {
-                if e.kind() == io::ErrorKind::UnexpectedEof { io::Error::from(Error::malformed("AES entry is missing its authentication code")) } else { e }
-            })?;
+            self.inner.read_exact(&mut tag).map_err(|e| if e.kind() == io::ErrorKind::UnexpectedEof { io::Error::from(Error::malformed("AES entry is missing its authentication code")) } else { e })?;
             decryptor.verify(&tag)?;
         }
 

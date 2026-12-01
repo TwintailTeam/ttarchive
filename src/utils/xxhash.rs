@@ -20,13 +20,7 @@ impl Default for XxHash64 {
 
 impl XxHash64 {
     pub fn new(seed: u64) -> Self {
-        XxHash64 {
-            lanes: [seed.wrapping_add(PRIME1).wrapping_add(PRIME2), seed.wrapping_add(PRIME2), seed, seed.wrapping_sub(PRIME1)],
-            buffer: [0u8; 32],
-            buffered: 0,
-            total: 0,
-            seed,
-        }
+        XxHash64 { lanes: [seed.wrapping_add(PRIME1).wrapping_add(PRIME2), seed.wrapping_add(PRIME2), seed, seed.wrapping_sub(PRIME1)], buffer: [0u8; 32], buffered: 0, total: 0, seed }
     }
 
     pub fn hash(data: &[u8]) -> u64 {
@@ -51,21 +45,26 @@ impl XxHash64 {
             self.buffered = 0;
         }
 
-        while data.len() >= 32 {
-            let (block, rest) = data.split_at(32);
-            self.absorb(block.try_into().expect("split at 32"));
-            data = rest;
+        let mut lanes = self.lanes;
+        let mut blocks = data.chunks_exact(32);
+        for block in &mut blocks {
+            lanes[0] = round(lanes[0], word(block, 0));
+            lanes[1] = round(lanes[1], word(block, 8));
+            lanes[2] = round(lanes[2], word(block, 16));
+            lanes[3] = round(lanes[3], word(block, 24));
         }
+        self.lanes = lanes;
+        data = blocks.remainder();
 
         self.buffer[..data.len()].copy_from_slice(data);
         self.buffered = data.len();
     }
 
     fn absorb(&mut self, block: &[u8; 32]) {
-        for (lane, chunk) in self.lanes.iter_mut().zip(block.chunks_exact(8)) {
-            let value = u64::from_le_bytes(chunk.try_into().expect("eight bytes"));
-            *lane = round(*lane, value);
-        }
+        self.lanes[0] = round(self.lanes[0], word(block, 0));
+        self.lanes[1] = round(self.lanes[1], word(block, 8));
+        self.lanes[2] = round(self.lanes[2], word(block, 16));
+        self.lanes[3] = round(self.lanes[3], word(block, 24));
     }
 
     pub fn finish(&self) -> u64 {
@@ -109,10 +108,17 @@ impl XxHash64 {
     }
 }
 
+#[inline(always)]
+fn word(block: &[u8], at: usize) -> u64 {
+    u64::from_le_bytes(block[at..at + 8].try_into().unwrap_or([0; 8]))
+}
+
+#[inline(always)]
 fn round(lane: u64, value: u64) -> u64 {
     lane.wrapping_add(value.wrapping_mul(PRIME2)).rotate_left(31).wrapping_mul(PRIME1)
 }
 
+#[inline(always)]
 fn merge(hash: u64, lane: u64) -> u64 {
     (hash ^ round(0, lane)).wrapping_mul(PRIME1).wrapping_add(PRIME4)
 }

@@ -10,9 +10,7 @@ const MIN_ORDER: u32 = 2;
 
 fn start<R: Read>(mut inner: R) -> Result<Ppmd8<R>> {
     let mut head = [0u8; 2];
-    inner
-        .read_exact(&mut head)
-        .map_err(|e| if e.kind() == std::io::ErrorKind::UnexpectedEof { Error::malformed("ppmd entry has no parameter word") } else { Error::Io(e) })?;
+    inner.read_exact(&mut head).map_err(|e| if e.kind() == std::io::ErrorKind::UnexpectedEof { Error::malformed("ppmd entry has no parameter word") } else { Error::Io(e) })?;
 
     let word = u16::from_le_bytes(head) as u32;
     let order = (word & 0x0f) + 1;

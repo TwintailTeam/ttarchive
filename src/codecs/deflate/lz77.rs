@@ -5,7 +5,6 @@ pub const MAX_MATCH: usize = 258;
 pub const MAX_DISTANCE: usize = 32_768;
 
 const HASH_BITS: u32 = 16;
-const HASH_SIZE: usize = 1 << HASH_BITS;
 
 const HASH_BYTES: usize = 4;
 const NIL: i32 = i32::MIN;
@@ -42,11 +41,30 @@ pub struct MatchFinder {
     config: Config,
     base: i32,
     span: i32,
+    hash_bits: u32,
 }
 
 impl MatchFinder {
     pub fn new(level: Level) -> Self {
-        MatchFinder { head: vec![NIL; HASH_SIZE], prev: vec![NIL; MAX_DISTANCE], config: Config::for_level(level), base: 0, span: 0 }
+        MatchFinder::sized(level, HASH_BITS, MAX_DISTANCE)
+    }
+
+    /// A finder with tables no larger than `len` bytes of input can use.
+    ///
+    /// One archive entry is often a few kilobytes, where the full tables cost
+    /// far more to clear than the search saves.
+    pub fn for_input(level: Level, len: usize) -> Self {
+        let wanted = len.max(256).next_power_of_two().trailing_zeros().min(HASH_BITS);
+        MatchFinder::sized(level, wanted.max(10), MAX_DISTANCE.min(len.max(256).next_power_of_two()))
+    }
+
+    /// Tables of nothing, to stand in while the real finder is borrowed out.
+    pub fn sized_placeholder() -> Self {
+        MatchFinder { head: Vec::new(), prev: Vec::new(), config: Config::for_level(Level::None), base: 0, span: 0, hash_bits: 0 }
+    }
+
+    fn sized(level: Level, hash_bits: u32, chain: usize) -> Self {
+        MatchFinder { head: vec![NIL; 1usize << hash_bits], prev: vec![NIL; chain], config: Config::for_level(level), base: 0, span: 0, hash_bits }
     }
 
     fn begin_block(&mut self, len: usize) {
@@ -62,9 +80,9 @@ impl MatchFinder {
     }
 
     #[inline]
-    fn hash(data: &[u8], pos: usize) -> usize {
+    fn hash(&self, data: &[u8], pos: usize) -> usize {
         let key = u32::from_le_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]);
-        ((key.wrapping_mul(0x9E37_79B1)) >> (32 - HASH_BITS)) as usize
+        ((key.wrapping_mul(0x9E37_79B1)) >> (32 - self.hash_bits)) as usize
     }
 
     #[inline]
@@ -134,7 +152,7 @@ impl MatchFinder {
 
     #[inline]
     fn insert(&mut self, data: &[u8], pos: usize) -> i32 {
-        let h = Self::hash(data, pos);
+        let h = self.hash(data, pos);
         let previous = self.head[h];
         self.prev[pos % MAX_DISTANCE] = previous;
         self.head[h] = self.base + pos as i32;

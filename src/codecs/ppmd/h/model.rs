@@ -124,36 +124,7 @@ impl<R: Read> Ppmd7<R> {
         let mut hb2flag = [0u8; 256];
         hb2flag[0x40..].fill(8);
 
-        let mut model = Ppmd7 {
-            rc: RangeDecoder::new(inner)?,
-            base: crate::utils::limits::zeroed((align_offset + mem_size) as usize + UNIT_SIZE as usize)?,
-            size: mem_size,
-            align_offset,
-            min_context: 0,
-            max_context: 0,
-            found_state: 0,
-            order_fall: 0,
-            init_esc: 0,
-            prev_success: 0,
-            max_order,
-            hi_bits_flag: 0,
-            run_length: 0,
-            init_rl: 0,
-            glue_count: 0,
-            lo_unit: 0,
-            hi_unit: 0,
-            text: 0,
-            units_start: 0,
-            indx2units,
-            units2indx,
-            free_list: [0; INDEXES],
-            ns2bs_indx,
-            ns2indx,
-            hb2flag,
-            dummy_see: See::default(),
-            see: [[See::default(); 16]; 25],
-            bin_summ: [[0u16; 64]; 128],
-        };
+        let mut model = Ppmd7 { rc: RangeDecoder::new(inner)?, base: crate::utils::limits::zeroed((align_offset + mem_size) as usize + UNIT_SIZE as usize)?, size: mem_size, align_offset, min_context: 0, max_context: 0, found_state: 0, order_fall: 0, init_esc: 0, prev_success: 0, max_order, hi_bits_flag: 0, run_length: 0, init_rl: 0, glue_count: 0, lo_unit: 0, hi_unit: 0, text: 0, units_start: 0, indx2units, units2indx, free_list: [0; INDEXES], ns2bs_indx, ns2indx, hb2flag, dummy_see: See::default(), see: [[See::default(); 16]; 25], bin_summ: [[0u16; 64]; 128] };
 
         model.restart();
         Ok(model)
@@ -847,10 +818,7 @@ impl<R: Read> Ppmd7<R> {
 
         if num_stats != 256 {
             let row = self.ns2indx[(non_masked as usize - 1).min(self.ns2indx.len() - 1)] as usize;
-            let column = u32::from(non_masked < self.num_stats(self.suffix(mc)).wrapping_sub(num_stats))
-                + 2 * u32::from(self.summ_freq(mc) < 11 * num_stats)
-                + 4 * u32::from(num_masked > non_masked)
-                + self.hi_bits_flag;
+            let column = u32::from(non_masked < self.num_stats(self.suffix(mc)).wrapping_sub(num_stats)) + 2 * u32::from(self.summ_freq(mc) < 11 * num_stats) + 4 * u32::from(num_masked > non_masked) + self.hi_bits_flag;
             let column = column as usize;
             let esc = self.see[row][column].mean();
             (row, column, esc)
@@ -935,11 +903,7 @@ impl<R: Read> Ppmd7<R> {
         self.hi_bits_flag = self.hb2flag[self.sym(self.found_state) as usize] as u32;
 
         let row = self.freq(one) as usize - 1;
-        let column = self.prev_success as usize
-            + self.ns2bs_indx[self.num_stats(self.suffix(mc)) as usize - 1] as usize
-            + self.hi_bits_flag as usize
-            + 2 * self.hb2flag[self.sym(one) as usize] as usize
-            + ((self.run_length >> 26) & 0x20) as usize;
+        let column = self.prev_success as usize + self.ns2bs_indx[self.num_stats(self.suffix(mc)) as usize - 1] as usize + self.hi_bits_flag as usize + 2 * self.hb2flag[self.sym(one) as usize] as usize + ((self.run_length >> 26) & 0x20) as usize;
         (row, column)
     }
 

@@ -58,18 +58,7 @@ pub fn read_meta(path: &Path) -> Result<EntryMeta> {
         EntryKind::File => mode::S_IFREG | if readonly { 0o444 } else { mode::DEFAULT_FILE },
     };
 
-    Ok(EntryMeta {
-        kind,
-        unix_mode: Some(unix_mode),
-        dos_attrs: Some(dos_attrs),
-        mtime: unix_time(md.last_write_time()),
-        atime: unix_time(md.last_access_time()),
-        ctime: unix_time(md.creation_time()),
-        uid: None,
-        gid: None,
-        user: None,
-        group: None,
-    })
+    Ok(EntryMeta { kind, unix_mode: Some(unix_mode), dos_attrs: Some(dos_attrs), mtime: unix_time(md.last_write_time()), atime: unix_time(md.last_access_time()), ctime: unix_time(md.creation_time()), uid: None, gid: None, user: None, group: None })
 }
 
 pub fn link_identity(_path: &Path) -> Option<(u64, u64)> {

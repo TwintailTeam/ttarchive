@@ -137,6 +137,7 @@ pub fn extract(archive: &Path, dest: &Path, options: &ExtractOptions, reporter: 
     }
 
     summary.owners_not_restored = restore.refused();
+    summary.volumes = volumes.paths().to_vec();
     reporter.finish();
     Ok(summary)
 }

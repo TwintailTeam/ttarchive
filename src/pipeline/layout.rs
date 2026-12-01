@@ -114,9 +114,7 @@ impl Claims {
             return match overwrite {
                 Overwrite::Always => Ok(Claim::Replaces(earlier)),
                 Overwrite::Never => Ok(Claim::Drop),
-                Overwrite::Error => {
-                    Err(Error::Io(std::io::Error::new(std::io::ErrorKind::AlreadyExists, format!("{} appears twice after stripping", path.display()))))
-                }
+                Overwrite::Error => Err(Error::Io(std::io::Error::new(std::io::ErrorKind::AlreadyExists, format!("{} appears twice after stripping", path.display())))),
             };
         }
 

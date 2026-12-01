@@ -42,12 +42,7 @@ pub fn find<R: Read + Seek>(reader: &mut R) -> Result<Directory> {
 
     let (eocd, eocd_offset) = locate_eocd(&tail, search_start, file_len)?;
 
-    let needs_zip64 = eocd.entries_total == U16_MAX
-        || eocd.entries_this_disk == U16_MAX
-        || eocd.size == U32_MAX
-        || eocd.offset == U32_MAX
-        || eocd.disk == U16_MAX
-        || eocd.directory_disk == U16_MAX;
+    let needs_zip64 = eocd.entries_total == U16_MAX || eocd.entries_this_disk == U16_MAX || eocd.size == U32_MAX || eocd.offset == U32_MAX || eocd.disk == U16_MAX || eocd.directory_disk == U16_MAX;
 
     let comment_start = (eocd_offset - search_start) as usize + EOCD_LEN;
     let comment = tail.get(comment_start..comment_start + eocd.comment_len as usize).unwrap_or(&[]).to_vec();
@@ -56,17 +51,7 @@ pub fn find<R: Read + Seek>(reader: &mut R) -> Result<Directory> {
         return Ok(dir);
     }
 
-    Ok(Directory {
-        offset: eocd.offset as u64,
-        size: eocd.size as u64,
-        entries: eocd.entries_total as u64,
-        comment,
-        zip64: false,
-        eocd_offset,
-        this_disk: eocd.disk as u32,
-        directory_disk: eocd.directory_disk as u32,
-        total_disks: eocd.disk as u32 + 1,
-    })
+    Ok(Directory { offset: eocd.offset as u64, size: eocd.size as u64, entries: eocd.entries_total as u64, comment, zip64: false, eocd_offset, this_disk: eocd.disk as u32, directory_disk: eocd.directory_disk as u32, total_disks: eocd.disk as u32 + 1 })
 }
 
 fn locate_eocd(tail: &[u8], tail_base: u64, file_len: u64) -> Result<(Eocd, u64)> {
@@ -102,15 +87,7 @@ fn parse_eocd(buf: &[u8]) -> Result<Eocd> {
     if sig != EOCD_SIG {
         return Err(Error::malformed("bad eocd signature"));
     }
-    Ok(Eocd {
-        disk: c.u16("number of this disk")?,
-        directory_disk: c.u16("disk with central directory")?,
-        entries_this_disk: c.u16("entries on this disk")?,
-        entries_total: c.u16("total entries")?,
-        size: c.u32("central directory size")?,
-        offset: c.u32("central directory offset")?,
-        comment_len: c.u16("comment length")?,
-    })
+    Ok(Eocd { disk: c.u16("number of this disk")?, directory_disk: c.u16("disk with central directory")?, entries_this_disk: c.u16("entries on this disk")?, entries_total: c.u16("total entries")?, size: c.u32("central directory size")?, offset: c.u32("central directory offset")?, comment_len: c.u16("comment length")? })
 }
 
 fn read_zip64<R: Read + Seek>(reader: &mut R, eocd_offset: u64, comment: Vec<u8>, file_len: u64) -> Result<Option<Directory>> {

@@ -15,14 +15,7 @@ fn run(tool: &str, args: &[&str], input: &[u8], dir: &common::TempDir) -> Vec<u8
 }
 
 fn payloads() -> Vec<(&'static str, Vec<u8>)> {
-    vec![
-        ("empty", Vec::new()),
-        ("one byte", vec![7]),
-        ("runs", vec![b'q'; 300_000]),
-        ("text", common::compressible(200_000)),
-        ("noise", common::pseudo_random(150_000, 17)),
-        ("all bytes", (0..=255u8).cycle().take(100_000).collect()),
-    ]
+    vec![("empty", Vec::new()), ("one byte", vec![7]), ("runs", vec![b'q'; 300_000]), ("text", common::compressible(200_000)), ("noise", common::pseudo_random(150_000, 17)), ("all bytes", (0..=255u8).cycle().take(100_000).collect())]
 }
 
 #[test]
@@ -559,12 +552,7 @@ fn our_zstd_matches_across_block_boundaries() {
     let packed = ttarchive::codecs::zstd::encode::compress(&data, true).unwrap();
     let single = ttarchive::codecs::zstd::encode::compress(&unit, true).unwrap();
 
-    assert!(
-        packed.len() < single.len() * 3 / 2,
-        "the repeat should have cost almost nothing: {} for two copies against {} for one",
-        packed.len(),
-        single.len()
-    );
+    assert!(packed.len() < single.len() * 3 / 2, "the repeat should have cost almost nothing: {} for two copies against {} for one", packed.len(), single.len());
 
     let dir = common::TempDir::new("zstd-cross");
     let path = dir.join("cross.zst");

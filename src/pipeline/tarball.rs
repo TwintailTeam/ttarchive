@@ -558,6 +558,8 @@ where
         let mut tar = TarWriter::with_format(sink, Format::Pax);
         let accounts = Accounts::load();
 
+        let mut buffer = vec![0u8; COPY_BUF];
+
         for (index, source) in sources.iter().enumerate() {
             let named = with_owner_names(&source.meta, &accounts);
             let (name, path, meta, size) = (&source.name, &source.path, &named, &source.size);
@@ -591,7 +593,6 @@ where
                     tar.start_entry(name, meta, *size, "")?;
 
                     let mut file = crate::utils::io::open(path)?;
-                    let mut buffer = vec![0u8; COPY_BUF];
                     let mut written = 0u64;
 
                     while written < *size {
@@ -628,9 +629,7 @@ where
 
 fn refuse_options_a_tarball_cannot_keep(options: &CreateOptions) -> Result<()> {
     if options.password.is_some() {
-        return Err(Error::Unsupported(Unsupported::Other(
-            "encrypting a tarball; tar has no entry encryption, and writing it unencrypted would not be what was asked for",
-        )));
+        return Err(Error::Unsupported(Unsupported::Other("encrypting a tarball; tar has no entry encryption, and writing it unencrypted would not be what was asked for")));
     }
     if options.volume_size.is_some() {
         return Err(Error::Unsupported(Unsupported::Other("splitting a tarball across volumes")));
@@ -677,15 +676,7 @@ struct Body {
     target: std::path::PathBuf,
 }
 
-fn write_bodies(
-    source: &Source,
-    found: &[Scanned],
-    bodies: &[Body],
-    options: &ExtractOptions,
-    restore: &Restore,
-    stopper: &Stopper,
-    reporter: &Reporter,
-) -> Result<u64> {
+fn write_bodies(source: &Source, found: &[Scanned], bodies: &[Body], options: &ExtractOptions, restore: &Restore, stopper: &Stopper, reporter: &Reporter) -> Result<u64> {
     if bodies.is_empty() {
         return Ok(0);
     }
@@ -927,16 +918,13 @@ pub fn extract(archive: &Path, dest: &Path, wrapper: Wrapper, options: &ExtractO
 
     summary.skipped += rejected.skipped();
     summary.owners_not_restored = restore.refused();
+    summary.volumes = vec![archive.to_path_buf()];
     reporter.finish();
     Ok(summary)
 }
 
 fn with_owner_names(meta: &EntryMeta, accounts: &Accounts) -> EntryMeta {
-    EntryMeta {
-        user: meta.user.clone().or_else(|| meta.uid.and_then(|id| accounts.user_name(id)).map(str::to_owned)),
-        group: meta.group.clone().or_else(|| meta.gid.and_then(|id| accounts.group_name(id)).map(str::to_owned)),
-        ..meta.clone()
-    }
+    EntryMeta { user: meta.user.clone().or_else(|| meta.uid.and_then(|id| accounts.user_name(id)).map(str::to_owned)), group: meta.group.clone().or_else(|| meta.gid.and_then(|id| accounts.group_name(id)).map(str::to_owned)), ..meta.clone() }
 }
 
 pub fn entries(archive: &Path, wrapper: Wrapper) -> Result<Vec<crate::pipeline::entry::Entry>> {
@@ -946,20 +934,7 @@ pub fn entries(archive: &Path, wrapper: Wrapper) -> Result<Vec<crate::pipeline::
     let mut out = Vec::new();
 
     while let Some(entry) = reader.next_entry()? {
-        out.push(crate::pipeline::entry::Entry {
-            name: entry.name.clone(),
-            size: entry.size,
-            meta: entry.meta.clone(),
-            detail: crate::pipeline::entry::EntryDetail::Tar(crate::pipeline::entry::TarDetail {
-                typeflag: entry.kind.to_byte(),
-                linkname: entry.linkname.clone(),
-                uname: entry.uname.clone(),
-                gname: entry.gname.clone(),
-                devmajor: entry.devmajor,
-                devminor: entry.devminor,
-                sparse: entry.sparse.is_some(),
-            }),
-        });
+        out.push(crate::pipeline::entry::Entry { name: entry.name.clone(), size: entry.size, meta: entry.meta.clone(), detail: crate::pipeline::entry::EntryDetail::Tar(crate::pipeline::entry::TarDetail { typeflag: entry.kind.to_byte(), linkname: entry.linkname.clone(), uname: entry.uname.clone(), gname: entry.gname.clone(), devmajor: entry.devmajor, devminor: entry.devminor, sparse: entry.sparse.is_some() }) });
         reader.skip_data(&entry)?;
     }
 
@@ -991,16 +966,7 @@ fn scan<R: Read>(plain: R) -> Result<Vec<Scanned>> {
             name.push('/');
         }
 
-        found.push(Scanned {
-            name,
-            size: if entry.kind.carries_data() { entry.size } else { 0 },
-            stored: if entry.kind.carries_data() { entry.stored_size() } else { 0 },
-            offset: entry.data_offset,
-            kind: entry.kind,
-            linkname: entry.linkname.clone(),
-            meta: entry.meta.clone(),
-            sparse: entry.sparse.clone(),
-        });
+        found.push(Scanned { name, size: if entry.kind.carries_data() { entry.size } else { 0 }, stored: if entry.kind.carries_data() { entry.stored_size() } else { 0 }, offset: entry.data_offset, kind: entry.kind, linkname: entry.linkname.clone(), meta: entry.meta.clone(), sparse: entry.sparse.clone() });
 
         reader.skip_data(&entry)?;
     }

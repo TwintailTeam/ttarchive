@@ -34,9 +34,7 @@ impl<R: Read + Seek> ZipReader<R> {
 
         let mut buf = vec![0u8; directory.size as usize];
         source.seek(std::io::SeekFrom::Start(directory_offset))?;
-        source.read_exact(&mut buf).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::UnexpectedEof { Error::malformed_at("central directory is truncated", directory_offset) } else { Error::Io(e) }
-        })?;
+        source.read_exact(&mut buf).map_err(|e| if e.kind() == std::io::ErrorKind::UnexpectedEof { Error::malformed_at("central directory is truncated", directory_offset) } else { Error::Io(e) })?;
 
         let entries = central::parse_all(&buf, directory_offset, directory.entries)?;
 
@@ -115,17 +113,7 @@ impl<R: Read + Seek> ZipReader<R> {
 
         let verify_crc = zip.aes.as_ref().is_none_or(|aes| aes.crc_is_meaningful());
 
-        Ok(EntryRange {
-            offset: header.data_offset,
-            compressed_size,
-            uncompressed_size: entry.size,
-            crc32: zip.crc32,
-            method_code: zip.effective_method_code(),
-            encryption: Self::encryption_of(entry),
-            check_byte,
-            verify_crc,
-            flags: zip.flags,
-        })
+        Ok(EntryRange { offset: header.data_offset, compressed_size, uncompressed_size: entry.size, crc32: zip.crc32, method_code: zip.effective_method_code(), encryption: Self::encryption_of(entry), check_byte, verify_crc, flags: zip.flags })
     }
 
     pub fn entry_reader(&mut self, index: usize) -> Result<EntryReader<'_>> {
@@ -142,14 +130,7 @@ impl<R: Read + Seek> ZipReader<R> {
         let plain = open_decrypted(section, &range, password)?;
         let decoded = codecs::decoder(method, plain, entry.size, range.flags)?;
 
-        Ok(EntryReader {
-            inner: CrcReader::new(decoded),
-            expected_crc: range.crc32,
-            expected_size: entry.size,
-            name: entry.name,
-            verify_crc: range.verify_crc,
-            finished: false,
-        })
+        Ok(EntryReader { inner: CrcReader::new(decoded), expected_crc: range.crc32, expected_size: entry.size, name: entry.name, verify_crc: range.verify_crc, finished: false })
     }
 
     pub fn read_entry(&mut self, index: usize) -> Result<Vec<u8>> {
@@ -224,15 +205,7 @@ impl Read for EntryReader<'_> {
     }
 }
 
-pub fn read_range<R: Read + Seek>(
-    source: R,
-    range: &EntryRange,
-    name: &str,
-    out: &mut impl std::io::Write,
-    reporter: &Reporter,
-    buffer: &mut [u8],
-    password: Option<&Password>,
-) -> Result<()> {
+pub fn read_range<R: Read + Seek>(source: R, range: &EntryRange, name: &str, out: &mut impl std::io::Write, reporter: &Reporter, buffer: &mut [u8], password: Option<&Password>) -> Result<()> {
     let method = Method::from_code(range.method_code)?;
     let section = SectionReader::new(source, range.offset, range.compressed_size)?;
     let plain = open_decrypted(section, range, password)?;

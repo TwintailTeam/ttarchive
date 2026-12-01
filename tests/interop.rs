@@ -301,11 +301,7 @@ fn we_extract_libarchive_archives() {
     let src = build_source("rla-src");
     let work = TempDir::new("rla-work");
 
-    must_run(
-        work.path(),
-        "bsdtar",
-        &["-a", "-c", "-f", "a.zip", "-C", src.path().parent().unwrap().to_str().unwrap(), src.path().file_name().unwrap().to_str().unwrap()],
-    );
+    must_run(work.path(), "bsdtar", &["-a", "-c", "-f", "a.zip", "-C", src.path().parent().unwrap().to_str().unwrap(), src.path().file_name().unwrap().to_str().unwrap()]);
 
     let dest = TempDir::new("rla-dest");
     Archive::new(work.join("a.zip")).extract_to(dest.path()).expect("extract libarchive archive");

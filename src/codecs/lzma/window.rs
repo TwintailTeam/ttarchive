@@ -158,8 +158,9 @@ impl Window {
         let len = len as usize;
         self.room(len);
 
+        let at = self.filled;
+
         if distance >= WILD && len <= WILD {
-            let at = self.filled;
             self.buf.copy_within(at - distance..at - distance + WILD, at);
             self.filled = at + len;
             self.total += len as u64;

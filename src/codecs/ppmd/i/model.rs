@@ -126,36 +126,7 @@ impl<R: Read> Ppmd8<R> {
             }
         }
 
-        let mut model = Ppmd8 {
-            rc: RangeDecoder::new(inner)?,
-            base: crate::utils::limits::zeroed((align_offset + mem_size) as usize + UNIT_SIZE as usize)?,
-            size: mem_size,
-            align_offset,
-            min_context: 0,
-            max_context: 0,
-            found_state: 0,
-            order_fall: 0,
-            init_esc: 0,
-            prev_success: 0,
-            max_order,
-            restore_method,
-            run_length: 0,
-            init_rl: 0,
-            glue_count: 0,
-            lo_unit: 0,
-            hi_unit: 0,
-            text: 0,
-            units_start: 0,
-            indx2units,
-            units2indx,
-            free_list: [0; INDEXES],
-            stamps: [0; INDEXES],
-            ns2bs_indx,
-            ns2indx,
-            dummy_see: See::default(),
-            see: [[See::default(); 32]; 24],
-            bin_summ: [[0u16; 64]; 25],
-        };
+        let mut model = Ppmd8 { rc: RangeDecoder::new(inner)?, base: crate::utils::limits::zeroed((align_offset + mem_size) as usize + UNIT_SIZE as usize)?, size: mem_size, align_offset, min_context: 0, max_context: 0, found_state: 0, order_fall: 0, init_esc: 0, prev_success: 0, max_order, restore_method, run_length: 0, init_rl: 0, glue_count: 0, lo_unit: 0, hi_unit: 0, text: 0, units_start: 0, indx2units, units2indx, free_list: [0; INDEXES], stamps: [0; INDEXES], ns2bs_indx, ns2indx, dummy_see: See::default(), see: [[See::default(); 32]; 24], bin_summ: [[0u16; 64]; 25] };
 
         model.restart();
         Ok(model)
@@ -1158,9 +1129,7 @@ impl<R: Read> Ppmd8<R> {
 
         if num_stats != 0xFF {
             let row = self.ns2indx[num_stats as usize + 2] as usize - 3;
-            let column = u32::from(self.summ_freq(mc) > 11 * (num_stats + 1))
-                + 2 * u32::from(2 * num_stats < self.num_stats(self.suffix(mc)) + num_masked)
-                + self.flags(mc) as u32;
+            let column = u32::from(self.summ_freq(mc) > 11 * (num_stats + 1)) + 2 * u32::from(2 * num_stats < self.num_stats(self.suffix(mc)) + num_masked) + self.flags(mc) as u32;
             let column = column as usize;
             let esc = self.see[row][column].mean();
             (row, column, esc)
@@ -1238,10 +1207,7 @@ impl<R: Read> Ppmd8<R> {
     fn bin_summ_index(&self) -> (usize, usize) {
         let one = self.one_state(self.min_context);
         let row = self.ns2indx[self.freq(one) as usize - 1] as usize;
-        let column = self.prev_success as usize
-            + ((self.run_length >> 26) & 0x20) as usize
-            + self.ns2bs_indx[self.num_stats(self.suffix(self.min_context)) as usize] as usize
-            + self.flags(self.min_context) as usize;
+        let column = self.prev_success as usize + ((self.run_length >> 26) & 0x20) as usize + self.ns2bs_indx[self.num_stats(self.suffix(self.min_context)) as usize] as usize + self.flags(self.min_context) as usize;
         (row, column)
     }
 

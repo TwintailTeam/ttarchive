@@ -19,9 +19,7 @@ pub struct LocalHeader {
 pub fn read_at<R: Read + Seek>(reader: &mut R, offset: u64) -> Result<LocalHeader> {
     let mut fixed = [0u8; LOCAL_HEADER_LEN];
     reader.seek(SeekFrom::Start(offset))?;
-    reader.read_exact(&mut fixed).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::UnexpectedEof { Error::malformed_at("local header runs past end of file", offset) } else { Error::Io(e) }
-    })?;
+    reader.read_exact(&mut fixed).map_err(|e| if e.kind() == std::io::ErrorKind::UnexpectedEof { Error::malformed_at("local header runs past end of file", offset) } else { Error::Io(e) })?;
 
     let mut c = Cursor::new(&fixed, offset);
     let signature = c.u32("local header signature")?;
@@ -95,9 +93,5 @@ pub fn read_data_descriptor<R: Read>(reader: &mut R, zip64: bool) -> Result<Data
 }
 
 fn read_sizes(c: &mut Cursor<'_>, zip64: bool) -> Result<(u64, u64)> {
-    if zip64 {
-        Ok((c.u64("compressed size")?, c.u64("uncompressed size")?))
-    } else {
-        Ok((c.u32("compressed size")? as u64, c.u32("uncompressed size")? as u64))
-    }
+    if zip64 { Ok((c.u64("compressed size")?, c.u64("uncompressed size")?)) } else { Ok((c.u32("compressed size")? as u64, c.u32("uncompressed size")? as u64)) }
 }

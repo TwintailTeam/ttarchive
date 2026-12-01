@@ -69,27 +69,7 @@ pub fn parse_one(cursor: &mut Cursor<'_>) -> Result<Entry> {
     let name_is_dir = policy::has_directory_suffix(&name);
     let meta = attributes::decode(external_attributes, version_made_by, name_is_dir, &extra_fields, dos_mtime);
 
-    Ok(Entry {
-        name,
-        size: uncompressed_size,
-        meta,
-        detail: EntryDetail::Zip(ZipDetail {
-            raw_name,
-            comment,
-            method_code,
-            crc32,
-            compressed_size,
-            local_header_offset,
-            disk_start,
-            flags: flag_bits,
-            version_made_by,
-            version_needed,
-            external_attributes,
-            internal_attributes,
-            dos_mtime,
-            aes: extra_fields.aes,
-        }),
-    })
+    Ok(Entry { name, size: uncompressed_size, meta, detail: EntryDetail::Zip(ZipDetail { raw_name, comment, method_code, crc32, compressed_size, local_header_offset, disk_start, flags: flag_bits, version_made_by, version_needed, external_attributes, internal_attributes, dos_mtime, aes: extra_fields.aes }) })
 }
 
 fn resolve(base: u32, zip64: Option<u64>) -> u64 {

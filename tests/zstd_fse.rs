@@ -80,10 +80,7 @@ fn the_predefined_literal_length_distribution_round_trips() {
 
 #[test]
 fn the_predefined_match_length_distribution_round_trips() {
-    let counts = [
-        1, 4, 3, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1,
-        -1, -1, -1, -1,
-    ];
+    let counts = [1, 4, 3, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1, -1, -1];
     let symbols: Vec<u8> = (0..600u32).map(|i| (i * 11 % 53) as u8).collect();
 
     assert_eq!(round_trip(&counts, 6, &symbols), symbols);

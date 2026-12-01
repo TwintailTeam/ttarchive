@@ -269,21 +269,19 @@ struct BlockWriter {
 }
 
 impl BlockWriter {
+    fn for_input(level: Level, len: usize) -> Self {
+        let mut writer = BlockWriter::new(level);
+        writer.finder = MatchFinder::for_input(level, len);
+        writer
+    }
+
     fn new(level: Level) -> Self {
         let fixed_lit_lengths = crate::codecs::deflate::huffman::fixed_literal_lengths().to_vec();
         let fixed_dist_lengths = crate::codecs::deflate::huffman::fixed_distance_lengths().to_vec();
         let fixed_lit_codes = canonical_codes(&fixed_lit_lengths);
         let fixed_dist_codes = canonical_codes(&fixed_dist_lengths);
 
-        BlockWriter {
-            bits: BitWriter::with_capacity(BLOCK_SIZE / 2),
-            finder: MatchFinder::new(level),
-            tokens: Vec::new(),
-            fixed_lit_lengths,
-            fixed_dist_lengths,
-            fixed_lit_codes,
-            fixed_dist_codes,
-        }
+        BlockWriter { bits: BitWriter::with_capacity(BLOCK_SIZE / 2), finder: MatchFinder::new(level), tokens: Vec::new(), fixed_lit_lengths, fixed_dist_lengths, fixed_lit_codes, fixed_dist_codes }
     }
 
     fn write_block(&mut self, data: &[u8], is_final: bool, level: Level) {
@@ -299,8 +297,9 @@ impl BlockWriter {
             return;
         }
 
-        let mut finder = std::mem::replace(&mut self.finder, MatchFinder::new(level));
-        let mut tokens = std::mem::take(&mut self.tokens);
+        let BlockWriter { finder, tokens, .. } = self;
+        let mut finder = std::mem::replace(finder, MatchFinder::sized_placeholder());
+        let mut tokens = std::mem::take(tokens);
 
         if data.len() >= PROBE_SIZE * 2 {
             finder.tokenize(&data[..PROBE_SIZE], &mut tokens);
@@ -510,7 +509,7 @@ impl<W: Write> Encoder for DeflateEncoder<W> {
 }
 
 pub fn compress_chunk(data: &[u8], level: Level, is_final: bool) -> Vec<u8> {
-    let mut blocks = BlockWriter::new(level);
+    let mut blocks = BlockWriter::for_input(level, data.len());
     let mut out = Vec::new();
 
     let mut offset = 0;
@@ -535,7 +534,7 @@ pub fn compress_chunk(data: &[u8], level: Level, is_final: bool) -> Vec<u8> {
 }
 
 pub fn compress(data: &[u8], level: Level) -> Vec<u8> {
-    let mut blocks = BlockWriter::new(level);
+    let mut blocks = BlockWriter::for_input(level, data.len());
     let mut out = Vec::new();
 
     let mut offset = 0;

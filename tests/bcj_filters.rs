@@ -2,17 +2,7 @@ mod common;
 
 use ttarchive::codecs::bcj;
 
-const FILTERS: [(u64, &[u8]); 9] = [
-    (bcj::X86, &[]),
-    (bcj::POWERPC, &[]),
-    (bcj::IA64, &[]),
-    (bcj::ARM, &[]),
-    (bcj::ARM_THUMB, &[]),
-    (bcj::SPARC, &[]),
-    (bcj::ARM64, &[]),
-    (bcj::RISCV, &[]),
-    (bcj::DELTA, &[3]),
-];
+const FILTERS: [(u64, &[u8]); 9] = [(bcj::X86, &[]), (bcj::POWERPC, &[]), (bcj::IA64, &[]), (bcj::ARM, &[]), (bcj::ARM_THUMB, &[]), (bcj::SPARC, &[]), (bcj::ARM64, &[]), (bcj::RISCV, &[]), (bcj::DELTA, &[3])];
 
 fn name(id: u64) -> &'static str {
     match id {

@@ -70,13 +70,7 @@ fn bzip2_reads_info_zip_output_too() {
 fn bzip2_round_trips_through_our_own_reader() {
     let dir = common::TempDir::new("bzip2-roundtrip");
 
-    let cases: Vec<(&str, Vec<u8>)> = vec![
-        ("runs.bin", vec![b'x'; 300_000]),
-        ("text.txt", "the quick brown fox. ".repeat(20_000).into_bytes()),
-        ("noise.bin", (0..200_000u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect()),
-        ("empty.bin", Vec::new()),
-        ("one.bin", vec![7u8]),
-    ];
+    let cases: Vec<(&str, Vec<u8>)> = vec![("runs.bin", vec![b'x'; 300_000]), ("text.txt", "the quick brown fox. ".repeat(20_000).into_bytes()), ("noise.bin", (0..200_000u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect()), ("empty.bin", Vec::new()), ("one.bin", vec![7u8])];
 
     let source = dir.join("src");
     std::fs::create_dir_all(&source).unwrap();

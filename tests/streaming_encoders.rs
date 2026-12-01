@@ -239,11 +239,7 @@ fn a_tarball_past_the_streaming_threshold_still_round_trips() {
     let (dir, source) = large_tree("stream-tar");
     let expected = tree_digest(&source);
 
-    let cases = [
-        (ttarchive::ArchiveType::TarXz, "big.tar.xz", "xz"),
-        (ttarchive::ArchiveType::TarZst, "big.tar.zst", "zstd"),
-        (ttarchive::ArchiveType::TarLzma, "big.tar.lzma", "lzma"),
-    ];
+    let cases = [(ttarchive::ArchiveType::TarXz, "big.tar.xz", "xz"), (ttarchive::ArchiveType::TarZst, "big.tar.zst", "zstd"), (ttarchive::ArchiveType::TarLzma, "big.tar.lzma", "lzma")];
 
     for (kind, name, tool) in cases {
         let archive = dir.join(name);

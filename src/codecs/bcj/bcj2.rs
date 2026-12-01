@@ -40,20 +40,7 @@ pub struct Bcj2Decoder<S: Read> {
 
 impl<S: Read> Bcj2Decoder<S> {
     pub fn new(main: S, call: S, jump: S, range: S, limit: u64) -> Result<Self> {
-        Ok(Bcj2Decoder {
-            main: BufReader::new(main),
-            call: BufReader::new(call),
-            jump: BufReader::new(jump),
-            range: RangeDecoder::new(range)?,
-            probs: probs(PROB_COUNT),
-            previous: 0,
-            position: 0,
-            pending: [0; 4],
-            pending_at: 4,
-            limit,
-            produced: 0,
-            drained: false,
-        })
+        Ok(Bcj2Decoder { main: BufReader::new(main), call: BufReader::new(call), jump: BufReader::new(jump), range: RangeDecoder::new(range)?, probs: probs(PROB_COUNT), previous: 0, position: 0, pending: [0; 4], pending_at: 4, limit, produced: 0, drained: false })
     }
 
     fn emit(&mut self, byte: u8, buf: &mut [u8], written: &mut usize) {

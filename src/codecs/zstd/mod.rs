@@ -125,6 +125,17 @@ pub fn decompress(data: &[u8], size_hint: usize) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// Decode `data`, refusing any frame that declares a window larger than
+/// `window`.
+///
+/// The same as [`decompress`] otherwise. See [`Reader::limit_window`] for what
+/// the limit means and why a stream you did not write deserves one.
+pub fn decompress_within(data: &[u8], size_hint: usize, window: u64) -> Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(crate::utils::limits::prealloc(size_hint as u64));
+    Reader::new(data, size_hint as u64).limit_window(window).read_to_end(&mut out)?;
+    Ok(out)
+}
+
 /// Decode `input` into `output`, returning how many bytes were written.
 ///
 /// The whole stream is decoded, however many frames it holds. Memory is
@@ -132,18 +143,16 @@ pub fn decompress(data: &[u8], size_hint: usize) -> Result<Vec<u8>> {
 /// [`Reader::limit_window`] when the stream comes from somewhere you do not
 /// trust.
 pub fn decompress_to<R: Read, W: std::io::Write>(input: R, output: &mut W) -> Result<u64> {
-    let mut reader = Reader::new(input, 0);
-    let mut buffer = vec![0u8; crate::utils::io::COPY_BUF];
-    let mut written = 0u64;
+    Reader::new(input, 0).drain_to(output)
+}
 
-    loop {
-        let read = reader.read(&mut buffer)?;
-        if read == 0 {
-            return Ok(written);
-        }
-        output.write_all(&buffer[..read])?;
-        written += read as u64;
-    }
+/// Decode the whole stream into `output`, refusing any frame that declares a
+/// window larger than `window`.
+///
+/// The same as [`decompress_to`] otherwise. Build a [`Reader`] and call
+/// [`Reader::drain_to`] instead when you want to set more than the limit.
+pub fn decompress_to_within<R: Read, W: std::io::Write>(input: R, output: &mut W, window: u64) -> Result<u64> {
+    Reader::new(input, 0).limit_window(window).drain_to(output)
 }
 
 struct Open {
@@ -187,6 +196,25 @@ impl<R: Read> Reader<R> {
     /// How many bytes this reader has produced so far.
     pub fn produced(&self) -> u64 {
         self.produced
+    }
+
+    /// Decode the rest of the stream into `output`, returning how many bytes
+    /// were written.
+    ///
+    /// Reads whatever this reader was configured with, so a window limit set by
+    /// [`Reader::limit_window`] still holds. This is the pair to
+    /// [`decompress_to`] for a reader you have set up yourself.
+    pub fn drain_to<W: std::io::Write>(&mut self, output: &mut W) -> Result<u64> {
+        let mut buffer = vec![0u8; crate::utils::io::COPY_BUF];
+        let start = self.produced;
+
+        loop {
+            let read = self.read(&mut buffer)?;
+            if read == 0 {
+                return Ok(self.produced - start);
+            }
+            output.write_all(&buffer[..read])?;
+        }
     }
 
     fn exactly(&mut self, buf: &mut [u8]) -> Result<bool> {
@@ -244,25 +272,14 @@ impl<R: Read> Reader<R> {
 
         let parsed = FrameHeader::parse(&header)?;
         if parsed.window_size > self.allowed_window {
-            return Err(Error::malformed(format!(
-                "zstd frame declares a {} byte window, past the {} this reader allows",
-                parsed.window_size, self.allowed_window
-            )));
+            return Err(Error::malformed(format!("zstd frame declares a {} byte window, past the {} this reader allows", parsed.window_size, self.allowed_window)));
         }
         let window_size = if parsed.window_size == 0 { 1 << 20 } else { parsed.window_size };
 
         self.window.reset_dictionary();
         self.window.set_dictionary_size(window_size.min(MAX_WINDOW) as usize);
 
-        self.open = Some(Open {
-            window_size: parsed.window_size,
-            content_size: parsed.content_size,
-            has_checksum: parsed.has_checksum,
-            start: self.window.total(),
-            hashed: self.window.total(),
-            digest: XxHash64::new(0),
-            frame: Frame { repeats: [1, 4, 8], ..Default::default() },
-        });
+        self.open = Some(Open { window_size: parsed.window_size, content_size: parsed.content_size, has_checksum: parsed.has_checksum, start: self.window.total(), hashed: self.window.total(), digest: XxHash64::new(0), frame: Frame { repeats: [1, 4, 8], ..Default::default() } });
         Ok(())
     }
 
@@ -471,8 +488,7 @@ fn decode_four_literal_streams(data: &[u8], table: &huffman::Table, out: &mut [u
         offset += size;
     }
 
-    let mut readers =
-        [bits::BackwardBits::new(slices[0])?, bits::BackwardBits::new(slices[1])?, bits::BackwardBits::new(slices[2])?, bits::BackwardBits::new(slices[3])?];
+    let mut readers = [bits::BackwardBits::new(slices[0])?, bits::BackwardBits::new(slices[1])?, bits::BackwardBits::new(slices[2])?, bits::BackwardBits::new(slices[3])?];
 
     let last = count - per_stream * 3;
     let decoder = table.decoder();

@@ -21,13 +21,7 @@ fn directory(name: &str) -> Item {
 }
 
 fn sample() -> Vec<(Item, Vec<u8>)> {
-    vec![
-        (file("readme.txt"), b"hello world".to_vec()),
-        (file("prose.txt"), compressible(40_000)),
-        (file("nested/noise.bin"), pseudo_random(30_000, 9)),
-        (file("empty.txt"), Vec::new()),
-        (file("unicode-\u{00e9}\u{672c}.txt"), b"non-ascii name".to_vec()),
-    ]
+    vec![(file("readme.txt"), b"hello world".to_vec()), (file("prose.txt"), compressible(40_000)), (file("nested/noise.bin"), pseudo_random(30_000, 9)), (file("empty.txt"), Vec::new()), (file("unicode-\u{00e9}\u{672c}.txt"), b"non-ascii name".to_vec())]
 }
 
 fn write(path: &Path, options: Options) -> Vec<(Item, Vec<u8>)> {
@@ -259,19 +253,7 @@ fn a_filtered_folder_round_trips_through_our_own_reader() {
     let dir = TempDir::new("sz-w-filter");
     let code = common::machine_code();
 
-    let filters = [
-        Filter::Branch(Branch::X86),
-        Filter::Branch(Branch::Ppc),
-        Filter::Branch(Branch::Ia64),
-        Filter::Branch(Branch::Arm),
-        Filter::Branch(Branch::ArmThumb),
-        Filter::Branch(Branch::Sparc),
-        Filter::Branch(Branch::Arm64),
-        Filter::Branch(Branch::RiscV),
-        Filter::Delta(1),
-        Filter::Delta(4),
-        Filter::Delta(256),
-    ];
+    let filters = [Filter::Branch(Branch::X86), Filter::Branch(Branch::Ppc), Filter::Branch(Branch::Ia64), Filter::Branch(Branch::Arm), Filter::Branch(Branch::ArmThumb), Filter::Branch(Branch::Sparc), Filter::Branch(Branch::Arm64), Filter::Branch(Branch::RiscV), Filter::Delta(1), Filter::Delta(4), Filter::Delta(256)];
 
     for (index, filter) in filters.into_iter().enumerate() {
         let path = dir.join(format!("filtered-{index}.7z"));
@@ -322,16 +304,7 @@ fn the_cli_accepts_a_filtered_folder() {
     let dir = TempDir::new("sz-w-filter-cli");
     let code = common::machine_code();
 
-    for (index, (filter, expected)) in [
-        (Filter::Branch(Branch::X86), "BCJ"),
-        (Filter::Branch(Branch::Arm64), "ARM64"),
-        (Filter::Branch(Branch::RiscV), "RISCV"),
-        (Filter::Branch(Branch::Sparc), "SPARC"),
-        (Filter::Delta(4), "Delta"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    for (index, (filter, expected)) in [(Filter::Branch(Branch::X86), "BCJ"), (Filter::Branch(Branch::Arm64), "ARM64"), (Filter::Branch(Branch::RiscV), "RISCV"), (Filter::Branch(Branch::Sparc), "SPARC"), (Filter::Delta(4), "Delta")].into_iter().enumerate() {
         let name = format!("filtered-{index}.7z");
         write_one(&dir.join(&name), "code.bin", &code, Options { filter: Some(filter), ..Options::default() });
 
@@ -358,8 +331,7 @@ fn the_cli_accepts_a_filtered_and_encrypted_folder() {
     let dir = TempDir::new("sz-w-filter-aes-cli");
     let code = common::machine_code();
 
-    let options =
-        Options { filter: Some(Filter::Branch(Branch::X86)), password: Some(Password::from("correct horse")), encrypt_header: true, ..Options::default() };
+    let options = Options { filter: Some(Filter::Branch(Branch::X86)), password: Some(Password::from("correct horse")), encrypt_header: true, ..Options::default() };
     write_one(&dir.join("secret.7z"), "code.bin", &code, options);
 
     let (ok, text) = run_7z(dir.path(), &["t", "-pcorrect horse", "secret.7z"]);

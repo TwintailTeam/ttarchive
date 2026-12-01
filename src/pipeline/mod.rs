@@ -165,21 +165,7 @@ pub struct ExtractOptions {
 
 impl Default for ExtractOptions {
     fn default() -> Self {
-        ExtractOptions {
-            name_policy: NamePolicy::default(),
-            overwrite: Overwrite::default(),
-            preserve_permissions: true,
-            preserve_timestamps: true,
-            ownership: Ownership::default(),
-            restore_symlinks: true,
-            threads: None,
-            unsafe_entries: UnsafeEntries::default(),
-            strip_components: 0,
-            strip_root: false,
-            selection: Vec::new(),
-            password: None,
-            cancel: None,
-        }
+        ExtractOptions { name_policy: NamePolicy::default(), overwrite: Overwrite::default(), preserve_permissions: true, preserve_timestamps: true, ownership: Ownership::default(), restore_symlinks: true, threads: None, unsafe_entries: UnsafeEntries::default(), strip_components: 0, strip_root: false, selection: Vec::new(), password: None, cancel: None }
     }
 }
 
@@ -234,18 +220,7 @@ pub struct CreateOptions {
 
 impl Default for CreateOptions {
     fn default() -> Self {
-        CreateOptions {
-            level: Level::default(),
-            method: None,
-            store_symlinks: true,
-            recursive: true,
-            threads: None,
-            comment: Vec::new(),
-            sparse: false,
-            volume_size: None,
-            password: None,
-            encryption: Encryption::default(),
-        }
+        CreateOptions { level: Level::default(), method: None, store_symlinks: true, recursive: true, threads: None, comment: Vec::new(), sparse: false, volume_size: None, password: None, encryption: Encryption::default() }
     }
 }
 
@@ -295,6 +270,14 @@ pub struct ExtractSummary {
 
     /// Uncompressed bytes written.
     pub bytes: u64,
+
+    /// Every file the extraction read, in order.
+    ///
+    /// One path for an ordinary archive. A split set lists each piece it
+    /// actually opened, so the caller can clean them up without scanning the
+    /// directory for siblings. [`crate::Archive::volumes`] answers the same
+    /// question before extracting.
+    pub volumes: Vec<std::path::PathBuf>,
 }
 
 /// What writing an archive did.
@@ -340,13 +323,7 @@ pub(crate) struct Restore {
 
 impl Restore {
     pub(crate) fn new(options: &ExtractOptions) -> Self {
-        Restore {
-            permissions: options.preserve_permissions,
-            timestamps: options.preserve_timestamps,
-            ownership: options.ownership,
-            accounts: if options.ownership == Ownership::Names { Accounts::load() } else { Accounts::default() },
-            refused: AtomicU64::new(0),
-        }
+        Restore { permissions: options.preserve_permissions, timestamps: options.preserve_timestamps, ownership: options.ownership, accounts: if options.ownership == Ownership::Names { Accounts::load() } else { Accounts::default() }, refused: AtomicU64::new(0) }
     }
 
     pub(crate) fn anything(&self) -> bool {
@@ -377,10 +354,7 @@ impl Restore {
         match self.ownership {
             Ownership::Ignore => (None, None),
             Ownership::Ids => (meta.uid, meta.gid),
-            Ownership::Names => (
-                meta.user.as_deref().and_then(|name| self.accounts.user_id(name)).or(meta.uid),
-                meta.group.as_deref().and_then(|name| self.accounts.group_id(name)).or(meta.gid),
-            ),
+            Ownership::Names => (meta.user.as_deref().and_then(|name| self.accounts.user_id(name)).or(meta.uid), meta.group.as_deref().and_then(|name| self.accounts.group_id(name)).or(meta.gid)),
         }
     }
 }

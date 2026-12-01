@@ -9,8 +9,7 @@ use model::{Ppmd7, SYM_END, SYM_ERROR};
 pub const MIN_MEM_SIZE: u32 = 2048;
 
 pub fn from_properties<R: Read>(inner: R, properties: &[u8], expected: u64) -> Result<Reader<R>> {
-    let props: [u8; 5] =
-        properties.try_into().map_err(|_| Error::malformed(format!("7z PPMd coder carries {} property bytes; the format has 5", properties.len())))?;
+    let props: [u8; 5] = properties.try_into().map_err(|_| Error::malformed(format!("7z PPMd coder carries {} property bytes; the format has 5", properties.len())))?;
 
     let order = props[0] as u32;
     let mem_size = u32::from_le_bytes([props[1], props[2], props[3], props[4]]);

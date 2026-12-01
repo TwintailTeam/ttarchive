@@ -154,12 +154,7 @@ fn no_mutation_of_an_archive_panics_or_runs_away() {
     dir.write("src/nested/b.bin", common::pseudo_random(300, 3));
     dir.write("src/nested/deep/an-entry-name-long-enough-to-need-an-extended-header-of-its-own.txt", b"three");
 
-    for (name, kind) in [
-        ("plain.tar", ttarchive::ArchiveType::Tar),
-        ("plain.zip", ttarchive::ArchiveType::Zip),
-        ("plain.7z", ttarchive::ArchiveType::SevenZ),
-        ("wrapped.tar.gz", ttarchive::ArchiveType::TarGz),
-    ] {
+    for (name, kind) in [("plain.tar", ttarchive::ArchiveType::Tar), ("plain.zip", ttarchive::ArchiveType::Zip), ("plain.7z", ttarchive::ArchiveType::SevenZ), ("wrapped.tar.gz", ttarchive::ArchiveType::TarGz)] {
         let archive = dir.join(name);
         ttarchive::Archive::new(&archive).set_type(kind).create_from([dir.join("src")]).unwrap();
         let bytes = std::fs::read(&archive).unwrap();

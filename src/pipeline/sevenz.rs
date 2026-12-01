@@ -31,17 +31,7 @@ pub fn entries(archive: &Path, password: Option<&Password>) -> Result<Vec<Entry>
         sized[location.file] = (location.size, location.crc);
     }
 
-    Ok(header
-        .files
-        .iter()
-        .zip(sized)
-        .map(|(file, (size, crc))| Entry {
-            name: file.name.clone(),
-            size,
-            meta: meta_of(file),
-            detail: EntryDetail::SevenZ(SevenZDetail { crc, attributes: file.attributes, is_anti: file.is_anti }),
-        })
-        .collect())
+    Ok(header.files.iter().zip(sized).map(|(file, (size, crc))| Entry { name: file.name.clone(), size, meta: meta_of(file), detail: EntryDetail::SevenZ(SevenZDetail { crc, attributes: file.attributes, is_anti: file.is_anti }) }).collect())
 }
 
 fn meta_of(file: &FileEntry) -> EntryMeta {
@@ -56,18 +46,7 @@ fn meta_of(file: &FileEntry) -> EntryMeta {
         EntryKind::File
     };
 
-    EntryMeta {
-        kind,
-        unix_mode,
-        dos_attrs: file.attributes.map(|a| a as u8),
-        mtime: file.mtime.map(unix_from_filetime),
-        atime: file.atime.map(unix_from_filetime),
-        ctime: file.ctime.map(unix_from_filetime),
-        uid: None,
-        gid: None,
-        user: None,
-        group: None,
-    }
+    EntryMeta { kind, unix_mode, dos_attrs: file.attributes.map(|a| a as u8), mtime: file.mtime.map(unix_from_filetime), atime: file.atime.map(unix_from_filetime), ctime: file.ctime.map(unix_from_filetime), uid: None, gid: None, user: None, group: None }
 }
 
 struct Planned {
@@ -230,6 +209,7 @@ pub fn extract(archive: &Path, dest: &Path, options: &ExtractOptions, reporter: 
     }
 
     summary.owners_not_restored = restore.refused();
+    summary.volumes = reader.volumes();
     reporter.finish();
     Ok(summary)
 }
@@ -488,15 +468,7 @@ fn packing_for(options: &CreateOptions) -> Result<Packing> {
 }
 
 fn write_options(options: &CreateOptions, packing: Packing) -> Options {
-    Options {
-        level: options.level,
-        packing,
-        filter: None,
-        block_size: Some(DEFAULT_BLOCK_SIZE),
-        compress_header: true,
-        encrypt_header: options.password.is_some(),
-        password: options.password.clone(),
-    }
+    Options { level: options.level, packing, filter: None, block_size: Some(DEFAULT_BLOCK_SIZE), compress_header: true, encrypt_header: options.password.is_some(), password: options.password.clone() }
 }
 
 fn item(source: &create::Source, attributes: u32) -> Item {

@@ -55,13 +55,7 @@ fn every_reader_installed_accepts_what_we_write() {
     let dir = TempDir::new("mx-read-ours");
     let source = tree(&dir);
 
-    let cases = [
-        (Level::Default, None, &READERS[..]),
-        (Level::None, None, &READERS[..]),
-        (Level::Best, None, &READERS[..]),
-        (Level::Default, Some(Method::Bzip2), &LZMA_ONLY[..]),
-        (Level::Default, Some(Method::Deflate), &LZMA_ONLY[..]),
-    ];
+    let cases = [(Level::Default, None, &READERS[..]), (Level::None, None, &READERS[..]), (Level::Best, None, &READERS[..]), (Level::Default, Some(Method::Bzip2), &LZMA_ONLY[..]), (Level::Default, Some(Method::Deflate), &LZMA_ONLY[..])];
 
     for (level, method, readers) in cases {
         let name = format!("ours-{level:?}-{}.7z", method.map(|m| m.code()).unwrap_or(0));
@@ -91,17 +85,7 @@ fn we_accept_what_every_writer_installed_produces() {
 
     let mut made = 0usize;
 
-    for (tool, args) in [
-        ("7z", vec!["a", "theirs-7z.7z", "src"]),
-        ("7za", vec!["a", "theirs-7za.7z", "src"]),
-        ("7zr", vec!["a", "theirs-7zr.7z", "src"]),
-        ("7z", vec!["a", "-m0=PPMd", "theirs-ppmd.7z", "src"]),
-        ("7z", vec!["a", "-m0=BCJ2", "theirs-bcj2.7z", "src"]),
-        ("7z", vec!["a", "-m0=BZip2", "theirs-bzip2.7z", "src"]),
-        ("7z", vec!["a", "-m0=Deflate", "theirs-deflate.7z", "src"]),
-        ("7z", vec!["a", "-mhe=on", "-psecret", "theirs-hidden.7z", "src"]),
-        ("bsdtar", vec!["-a", "-cf", "theirs-bsdtar.7z", "src"]),
-    ] {
+    for (tool, args) in [("7z", vec!["a", "theirs-7z.7z", "src"]), ("7za", vec!["a", "theirs-7za.7z", "src"]), ("7zr", vec!["a", "theirs-7zr.7z", "src"]), ("7z", vec!["a", "-m0=PPMd", "theirs-ppmd.7z", "src"]), ("7z", vec!["a", "-m0=BCJ2", "theirs-bcj2.7z", "src"]), ("7z", vec!["a", "-m0=BZip2", "theirs-bzip2.7z", "src"]), ("7z", vec!["a", "-m0=Deflate", "theirs-deflate.7z", "src"]), ("7z", vec!["a", "-mhe=on", "-psecret", "theirs-hidden.7z", "src"]), ("bsdtar", vec!["-a", "-cf", "theirs-bsdtar.7z", "src"])] {
         if !have(tool) {
             continue;
         }
@@ -202,18 +186,7 @@ fn every_filter_we_can_write_is_read_back_by_the_cli() {
     let dir = TempDir::new("mx-filters");
     let code = common::machine_code();
 
-    let filters = [
-        Filter::Branch(Branch::X86),
-        Filter::Branch(Branch::Ppc),
-        Filter::Branch(Branch::Ia64),
-        Filter::Branch(Branch::Arm),
-        Filter::Branch(Branch::ArmThumb),
-        Filter::Branch(Branch::Sparc),
-        Filter::Branch(Branch::Arm64),
-        Filter::Branch(Branch::RiscV),
-        Filter::Delta(1),
-        Filter::Delta(16),
-    ];
+    let filters = [Filter::Branch(Branch::X86), Filter::Branch(Branch::Ppc), Filter::Branch(Branch::Ia64), Filter::Branch(Branch::Arm), Filter::Branch(Branch::ArmThumb), Filter::Branch(Branch::Sparc), Filter::Branch(Branch::Arm64), Filter::Branch(Branch::RiscV), Filter::Delta(1), Filter::Delta(16)];
 
     for (index, filter) in filters.into_iter().enumerate() {
         let name = format!("filter-{index}.7z");

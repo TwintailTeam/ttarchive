@@ -100,12 +100,7 @@ unsafe fn sha256_rounds(state: &mut [u32; 8], w: &[u32; 64]) {
 
         for quartet in 0..16 {
             let at = quartet * 4;
-            let packed = _mm_set_epi32(
-                w[at + 3].wrapping_add(k[at + 3]) as i32,
-                w[at + 2].wrapping_add(k[at + 2]) as i32,
-                w[at + 1].wrapping_add(k[at + 1]) as i32,
-                w[at].wrapping_add(k[at]) as i32,
-            );
+            let packed = _mm_set_epi32(w[at + 3].wrapping_add(k[at + 3]) as i32, w[at + 2].wrapping_add(k[at + 2]) as i32, w[at + 1].wrapping_add(k[at + 1]) as i32, w[at].wrapping_add(k[at]) as i32);
 
             cdgh = _mm_sha256rnds2_epu32(cdgh, abef, packed);
             abef = _mm_sha256rnds2_epu32(abef, cdgh, _mm_shuffle_epi32(packed, 0x0e));

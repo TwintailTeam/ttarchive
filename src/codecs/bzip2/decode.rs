@@ -47,6 +47,16 @@ impl<R: Read> BitReader<R> {
 
     #[inline]
     fn bits(&mut self, n: u32) -> Result<u32> {
+        if self.count < n && self.count <= 56 && self.filled - self.pos >= 8 {
+            let window = self.data[self.pos..self.pos + 8].try_into().unwrap_or([0; 8]);
+            let whole = ((64 - self.count) / 8) as usize;
+            let group = u64::from_be_bytes(window) >> ((8 - whole) * 8);
+
+            self.buf = self.buf.checked_shl(8 * whole as u32).unwrap_or(0) | group;
+            self.count += 8 * whole as u32;
+            self.pos += whole;
+        }
+
         while self.count < n {
             if self.pos == self.filled && !self.refill()? {
                 return Err(Error::malformed("truncated bzip2 stream"));
@@ -186,16 +196,7 @@ pub struct Bzip2Reader<R> {
 
 impl<R: Read> Bzip2Reader<R> {
     pub fn new(inner: R) -> Self {
-        Bzip2Reader {
-            reader: BitReader::new(inner),
-            block_limit: MAX_BLOCK,
-            out: Vec::new(),
-            out_read: 0,
-            stream_crc: 0,
-            started: false,
-            done: false,
-            tt: Vec::new(),
-        }
+        Bzip2Reader { reader: BitReader::new(inner), block_limit: MAX_BLOCK, out: Vec::new(), out_read: 0, stream_crc: 0, started: false, done: false, tt: Vec::new() }
     }
 
     fn read_stream_header(&mut self, first: u8) -> Result<()> {

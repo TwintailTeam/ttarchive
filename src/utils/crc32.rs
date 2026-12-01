@@ -51,14 +51,7 @@ impl Crc32 {
 
         for c in &mut chunks {
             let head = crc ^ u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
-            crc = TABLES[7][(head & 0xff) as usize]
-                ^ TABLES[6][((head >> 8) & 0xff) as usize]
-                ^ TABLES[5][((head >> 16) & 0xff) as usize]
-                ^ TABLES[4][((head >> 24) & 0xff) as usize]
-                ^ TABLES[3][c[4] as usize]
-                ^ TABLES[2][c[5] as usize]
-                ^ TABLES[1][c[6] as usize]
-                ^ TABLES[0][c[7] as usize];
+            crc = TABLES[7][(head & 0xff) as usize] ^ TABLES[6][((head >> 8) & 0xff) as usize] ^ TABLES[5][((head >> 16) & 0xff) as usize] ^ TABLES[4][((head >> 24) & 0xff) as usize] ^ TABLES[3][c[4] as usize] ^ TABLES[2][c[5] as usize] ^ TABLES[1][c[6] as usize] ^ TABLES[0][c[7] as usize];
         }
 
         for &b in chunks.remainder() {

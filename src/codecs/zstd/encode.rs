@@ -4,10 +4,7 @@ use crate::codecs::sliding::{Feed, Sliding};
 use crate::codecs::zstd::bits::BitWriter;
 use crate::codecs::zstd::fse::{EncTable, Table};
 use crate::codecs::zstd::huffman;
-use crate::codecs::zstd::sequences::{
-    DEFAULT_LITERAL_LENGTH, DEFAULT_LITERAL_LENGTH_LOG, DEFAULT_MATCH_LENGTH, DEFAULT_MATCH_LENGTH_LOG, DEFAULT_OFFSET, DEFAULT_OFFSET_LOG,
-    LITERAL_LENGTH_BASE, LITERAL_LENGTH_EXTRA, MATCH_LENGTH_BASE, MATCH_LENGTH_EXTRA,
-};
+use crate::codecs::zstd::sequences::{DEFAULT_LITERAL_LENGTH, DEFAULT_LITERAL_LENGTH_LOG, DEFAULT_MATCH_LENGTH, DEFAULT_MATCH_LENGTH_LOG, DEFAULT_OFFSET, DEFAULT_OFFSET_LOG, LITERAL_LENGTH_BASE, LITERAL_LENGTH_EXTRA, MATCH_LENGTH_BASE, MATCH_LENGTH_EXTRA};
 use crate::utils::error::{Error, Result};
 use crate::utils::xxhash::XxHash64;
 
@@ -150,11 +147,7 @@ struct Predefined {
 
 impl Predefined {
     fn new() -> Result<Self> {
-        Ok(Predefined {
-            literal: EncTable::new(Table::from_counts(&DEFAULT_LITERAL_LENGTH, DEFAULT_LITERAL_LENGTH_LOG)?)?,
-            match_length: EncTable::new(Table::from_counts(&DEFAULT_MATCH_LENGTH, DEFAULT_MATCH_LENGTH_LOG)?)?,
-            offset: EncTable::new(Table::from_counts(&DEFAULT_OFFSET, DEFAULT_OFFSET_LOG)?)?,
-        })
+        Ok(Predefined { literal: EncTable::new(Table::from_counts(&DEFAULT_LITERAL_LENGTH, DEFAULT_LITERAL_LENGTH_LOG)?)?, match_length: EncTable::new(Table::from_counts(&DEFAULT_MATCH_LENGTH, DEFAULT_MATCH_LENGTH_LOG)?)?, offset: EncTable::new(Table::from_counts(&DEFAULT_OFFSET, DEFAULT_OFFSET_LOG)?)? })
     }
 }
 
@@ -394,17 +387,7 @@ impl<W: Write> Writer<W> {
         header.push(((WINDOW_LOG - 10) << 3) as u8);
         out.write_all(&header)?;
 
-        Ok(Writer {
-            out,
-            tables: Predefined::new()?,
-            finder: Finder::new(usize::MAX, depth),
-            window: Sliding::new(WINDOW_SIZE + BLOCK_MAX),
-            literals: Vec::with_capacity(BLOCK_MAX),
-            sequences: Vec::new(),
-            digest: XxHash64::new(0),
-            at: 0,
-            checksum,
-        })
+        Ok(Writer { out, tables: Predefined::new()?, finder: Finder::new(usize::MAX, depth), window: Sliding::new(WINDOW_SIZE + BLOCK_MAX), literals: Vec::with_capacity(BLOCK_MAX), sequences: Vec::new(), digest: XxHash64::new(0), at: 0, checksum })
     }
 
     pub fn push(&mut self, bytes: &[u8]) -> Result<()> {

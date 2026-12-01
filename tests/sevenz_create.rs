@@ -150,12 +150,7 @@ fn zipcrypto_is_refused_for_7z() {
     let dir = TempDir::new("sz-api-zipcrypto");
     let source = tree(&dir);
 
-    let err = Archive::new(dir.join("bad.7z"))
-        .set_password("pw")
-        .set_encryption(ttarchive::EncryptionMethod::ZipCrypto)
-        .create_from([&source])
-        .err()
-        .expect("7z has no ZipCrypto");
+    let err = Archive::new(dir.join("bad.7z")).set_password("pw").set_encryption(ttarchive::EncryptionMethod::ZipCrypto).create_from([&source]).err().expect("7z has no ZipCrypto");
     assert!(err.is_unsupported(), "{err}");
 }
 
@@ -248,12 +243,7 @@ fn the_cli_accepts_what_the_pipeline_writes() {
     let dir = TempDir::new("sz-api-cli");
     let source = tree(&dir);
 
-    for (name, level, method) in [
-        ("lzma2.7z", Level::Default, None),
-        ("store.7z", Level::None, None),
-        ("deflate.7z", Level::Default, Some(Method::Deflate)),
-        ("bzip2.7z", Level::Default, Some(Method::Bzip2)),
-    ] {
+    for (name, level, method) in [("lzma2.7z", Level::Default, None), ("store.7z", Level::None, None), ("deflate.7z", Level::Default, Some(Method::Deflate)), ("bzip2.7z", Level::Default, Some(Method::Bzip2))] {
         let mut archive = Archive::new(dir.join(name)).set_level(level);
         if let Some(method) = method {
             archive = archive.set_method(method);

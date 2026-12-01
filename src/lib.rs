@@ -80,47 +80,13 @@ pub enum ArchiveType {
     SevenZ,
 }
 
-const ZIP_SUFFIXES: [&str; 18] =
-    [".zip", ".zipx", ".krzip", ".gf", ".jar", ".war", ".ear", ".apk", ".epub", ".odt", ".ods", ".odp", ".docx", ".xlsx", ".pptx", ".whl", ".crx", ".xpi"];
+const ZIP_SUFFIXES: [&str; 18] = [".zip", ".zipx", ".krzip", ".gf", ".jar", ".war", ".ear", ".apk", ".epub", ".odt", ".ods", ".odp", ".docx", ".xlsx", ".pptx", ".whl", ".crx", ".xpi"];
 
-const TARBALL_SUFFIXES: [(&str, ArchiveType); 21] = [
-    (".tar.gz", ArchiveType::TarGz),
-    (".tar.gzip", ArchiveType::TarGz),
-    (".tar.bz2", ArchiveType::TarBz2),
-    (".tar.bz", ArchiveType::TarBz2),
-    (".tar.xz", ArchiveType::TarXz),
-    (".tar.zst", ArchiveType::TarZst),
-    (".tar.zstd", ArchiveType::TarZst),
-    (".tar.lzma", ArchiveType::TarLzma),
-    (".tar.lz", ArchiveType::TarLz),
-    (".tar.z", ArchiveType::TarZ),
-    (".tgz", ArchiveType::TarGz),
-    (".taz", ArchiveType::TarGz),
-    (".tbz2", ArchiveType::TarBz2),
-    (".tbz", ArchiveType::TarBz2),
-    (".tb2", ArchiveType::TarBz2),
-    (".txz", ArchiveType::TarXz),
-    (".tzst", ArchiveType::TarZst),
-    (".tlz", ArchiveType::TarLzma),
-    (".tz", ArchiveType::TarZ),
-    (".tarz", ArchiveType::TarZ),
-    (".tar", ArchiveType::Tar),
-];
+const TARBALL_SUFFIXES: [(&str, ArchiveType); 21] = [(".tar.gz", ArchiveType::TarGz), (".tar.gzip", ArchiveType::TarGz), (".tar.bz2", ArchiveType::TarBz2), (".tar.bz", ArchiveType::TarBz2), (".tar.xz", ArchiveType::TarXz), (".tar.zst", ArchiveType::TarZst), (".tar.zstd", ArchiveType::TarZst), (".tar.lzma", ArchiveType::TarLzma), (".tar.lz", ArchiveType::TarLz), (".tar.z", ArchiveType::TarZ), (".tgz", ArchiveType::TarGz), (".taz", ArchiveType::TarGz), (".tbz2", ArchiveType::TarBz2), (".tbz", ArchiveType::TarBz2), (".tb2", ArchiveType::TarBz2), (".txz", ArchiveType::TarXz), (".tzst", ArchiveType::TarZst), (".tlz", ArchiveType::TarLzma), (".tz", ArchiveType::TarZ), (".tarz", ArchiveType::TarZ), (".tar", ArchiveType::Tar)];
 
 impl ArchiveType {
     /// Every format this build knows, whether or not it can write it.
-    pub const ALL: [ArchiveType; 10] = [
-        ArchiveType::Zip,
-        ArchiveType::Tar,
-        ArchiveType::TarGz,
-        ArchiveType::TarBz2,
-        ArchiveType::TarXz,
-        ArchiveType::TarZst,
-        ArchiveType::TarLzma,
-        ArchiveType::TarZ,
-        ArchiveType::TarLz,
-        ArchiveType::SevenZ,
-    ];
+    pub const ALL: [ArchiveType; 10] = [ArchiveType::Zip, ArchiveType::Tar, ArchiveType::TarGz, ArchiveType::TarBz2, ArchiveType::TarXz, ArchiveType::TarZst, ArchiveType::TarLzma, ArchiveType::TarZ, ArchiveType::TarLz, ArchiveType::SevenZ];
 
     /// The usual extension for this format, dot included.
     pub fn extension(self) -> &'static str {
@@ -490,10 +456,7 @@ impl Archive {
     /// The callback runs on worker threads, so it must be `Send + Sync`. It is
     /// throttled by both bytes and time, so it will not be called once per
     /// file on a large archive.
-    pub fn on_progress<F>(mut self, callback: F) -> Self
-    where
-        F: Fn(&ProgressUpdate<'_>) + Send + Sync + 'static,
-    {
+    pub fn on_progress(mut self, callback: impl Fn(&ProgressUpdate<'_>) + Send + Sync + 'static) -> Self {
         self.callback = Some(Arc::new(callback));
         self
     }
@@ -549,7 +512,7 @@ impl Archive {
 
         match kind.dispatch() {
             Dispatch::Zip => Ok(zip::VolumeSet::discover(&self.path)?.paths().to_vec()),
-            Dispatch::SevenZ => Ok(sevenz::SevenZReader::open(&self.path)?.volumes()),
+            Dispatch::SevenZ => Ok(sevenz::SevenZReader::open_with(&self.path, self.extract_options.password.clone())?.volumes()),
             Dispatch::Tarball(_) => Ok(vec![self.path.clone()]),
         }
     }

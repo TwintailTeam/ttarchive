@@ -38,14 +38,10 @@ impl Sha1 {
             self.buffered = 0;
         }
 
-        let mut chunks = data.chunks_exact(BLOCK_LEN);
-        for chunk in &mut chunks {
-            let mut block = [0u8; BLOCK_LEN];
-            block.copy_from_slice(chunk);
-            self.compress(&block);
-        }
+        let whole = data.len() - data.len() % BLOCK_LEN;
+        self.compress_all(&data[..whole]);
 
-        let rest = chunks.remainder();
+        let rest = &data[whole..];
         self.buffer[..rest.len()].copy_from_slice(rest);
         self.buffered = rest.len();
     }
@@ -79,13 +75,21 @@ impl Sha1 {
     }
 
     fn compress(&mut self, block: &[u8; BLOCK_LEN]) {
+        self.compress_all(block)
+    }
+
+    fn compress_all(&mut self, data: &[u8]) {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
         if crate::crypto::sha_ni::sha1_available() {
-            crate::crypto::sha_ni::sha1_block(&mut self.state, block);
+            for block in data.chunks_exact(BLOCK_LEN) {
+                crate::crypto::sha_ni::sha1_block(&mut self.state, block.try_into().expect("whole block"));
+            }
             return;
         }
 
-        software_block(&mut self.state, block);
+        for block in data.chunks_exact(BLOCK_LEN) {
+            software_block(&mut self.state, block.try_into().expect("whole block"));
+        }
     }
 }
 

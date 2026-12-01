@@ -193,27 +193,13 @@ impl<R: Read> TarReader<R> {
         Ok(map)
     }
 
-    fn assemble(
-        &mut self,
-        head: Header,
-        pending: Attributes,
-        long_name: Option<Vec<u8>>,
-        long_link: Option<Vec<u8>>,
-        gnu_map: Option<Map>,
-    ) -> Result<TarEntry> {
+    fn assemble(&mut self, head: Header, pending: Attributes, long_name: Option<Vec<u8>>, long_link: Option<Vec<u8>>, gnu_map: Option<Map>) -> Result<TarEntry> {
         let mut attributes = self.global.clone();
         attributes.merge(&pending);
 
-        let name = attributes
-            .text("GNU.sparse.name")
-            .or_else(|| attributes.text("path"))
-            .or_else(|| long_name.map(|raw| String::from_utf8_lossy(&raw).into_owned()))
-            .unwrap_or_else(|| String::from_utf8_lossy(&head.name).into_owned());
+        let name = attributes.text("GNU.sparse.name").or_else(|| attributes.text("path")).or_else(|| long_name.map(|raw| String::from_utf8_lossy(&raw).into_owned())).unwrap_or_else(|| String::from_utf8_lossy(&head.name).into_owned());
 
-        let linkname = attributes
-            .text("linkpath")
-            .or_else(|| long_link.map(|raw| String::from_utf8_lossy(&raw).into_owned()))
-            .unwrap_or_else(|| String::from_utf8_lossy(&head.linkname).into_owned());
+        let linkname = attributes.text("linkpath").or_else(|| long_link.map(|raw| String::from_utf8_lossy(&raw).into_owned())).unwrap_or_else(|| String::from_utf8_lossy(&head.linkname).into_owned());
 
         let size = attributes.number("size").unwrap_or(head.size);
         let mtime = attributes.seconds("mtime").unwrap_or(head.mtime);
@@ -247,33 +233,9 @@ impl<R: Read> TarReader<R> {
         let uname = attributes.text("uname").unwrap_or_else(|| String::from_utf8_lossy(&head.uname).into_owned());
         let gname = attributes.text("gname").unwrap_or_else(|| String::from_utf8_lossy(&head.gname).into_owned());
 
-        let meta = EntryMeta {
-            kind: entry_kind,
-            unix_mode: Some(head.mode),
-            dos_attrs: None,
-            mtime: Some(mtime),
-            atime: attributes.seconds("atime"),
-            ctime: attributes.seconds("ctime"),
-            uid: Some(uid),
-            gid: Some(gid),
-            user: Some(uname.clone()).filter(|name| !name.is_empty()),
-            group: Some(gname.clone()).filter(|name| !name.is_empty()),
-        };
+        let meta = EntryMeta { kind: entry_kind, unix_mode: Some(head.mode), dos_attrs: None, mtime: Some(mtime), atime: attributes.seconds("atime"), ctime: attributes.seconds("ctime"), uid: Some(uid), gid: Some(gid), user: Some(uname.clone()).filter(|name| !name.is_empty()), group: Some(gname.clone()).filter(|name| !name.is_empty()) };
 
-        Ok(TarEntry {
-            name,
-            size,
-            meta,
-            kind,
-            linkname,
-            uname,
-            gname,
-            devmajor: head.devmajor,
-            devminor: head.devminor,
-            format: head.format,
-            sparse,
-            data_offset: self.position,
-        })
+        Ok(TarEntry { name, size, meta, kind, linkname, uname, gname, devmajor: head.devmajor, devminor: head.devminor, format: head.format, sparse, data_offset: self.position })
     }
 
     pub fn copy_data<W: Write>(&mut self, entry: &TarEntry, out: &mut W, buffer: &mut [u8], mut on_bytes: impl FnMut(u64)) -> Result<u64> {
