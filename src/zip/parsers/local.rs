@@ -3,10 +3,10 @@ use std::io::{Read, Seek, SeekFrom};
 use crate::utils::bytes::Cursor;
 use crate::utils::error::{Error, Result};
 use crate::zip::parsers::extra::{self, Zip64Need};
-use crate::zip::spec::{DATA_DESCRIPTOR_SIG, LOCAL_HEADER_LEN, LOCAL_HEADER_SIG};
+use crate::zip::spec::{LOCAL_HEADER_LEN, LOCAL_HEADER_SIG};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LocalHeader {
+pub(crate) struct LocalHeader {
     pub data_offset: u64,
     pub method_code: u16,
     pub flags: u16,
@@ -16,7 +16,7 @@ pub struct LocalHeader {
     pub mod_time: u16,
 }
 
-pub fn read_at<R: Read + Seek>(reader: &mut R, offset: u64) -> Result<LocalHeader> {
+pub(crate) fn read_at<R: Read + Seek>(reader: &mut R, offset: u64) -> Result<LocalHeader> {
     let mut fixed = [0u8; LOCAL_HEADER_LEN];
     reader.seek(SeekFrom::Start(offset))?;
     reader.read_exact(&mut fixed).map_err(|e| if e.kind() == std::io::ErrorKind::UnexpectedEof { Error::malformed_at("local header runs past end of file", offset) } else { Error::Io(e) })?;
@@ -59,39 +59,4 @@ pub fn read_at<R: Read + Seek>(reader: &mut R, offset: u64) -> Result<LocalHeade
     let data_offset = offset + LOCAL_HEADER_LEN as u64 + name_len as u64 + extra_len as u64;
 
     Ok(LocalHeader { data_offset, method_code, flags, compressed_size, uncompressed_size, crc32, mod_time })
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DataDescriptor {
-    pub crc32: u32,
-    pub compressed_size: u64,
-    pub uncompressed_size: u64,
-}
-
-pub fn read_data_descriptor<R: Read>(reader: &mut R, zip64: bool) -> Result<DataDescriptor> {
-    let size_width = if zip64 { 8 } else { 4 };
-    let mut buf = vec![0u8; 4 + 2 * size_width];
-    reader.read_exact(&mut buf)?;
-
-    let mut c = Cursor::new(&buf, 0);
-    let first = c.u32("data descriptor field")?;
-
-    if first == DATA_DESCRIPTOR_SIG {
-        let mut rest = vec![0u8; 4];
-        reader.read_exact(&mut rest)?;
-        let mut all = buf[4..].to_vec();
-        all.extend_from_slice(&rest);
-
-        let mut c = Cursor::new(&all, 0);
-        let crc32 = c.u32("crc-32")?;
-        let (compressed, uncompressed) = read_sizes(&mut c, zip64)?;
-        return Ok(DataDescriptor { crc32, compressed_size: compressed, uncompressed_size: uncompressed });
-    }
-
-    let (compressed, uncompressed) = read_sizes(&mut c, zip64)?;
-    Ok(DataDescriptor { crc32: first, compressed_size: compressed, uncompressed_size: uncompressed })
-}
-
-fn read_sizes(c: &mut Cursor<'_>, zip64: bool) -> Result<(u64, u64)> {
-    if zip64 { Ok((c.u64("compressed size")?, c.u64("uncompressed size")?)) } else { Ok((c.u32("compressed size")? as u64, c.u32("uncompressed size")? as u64)) }
 }

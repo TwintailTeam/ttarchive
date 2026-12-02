@@ -17,14 +17,16 @@ const STREAM_THRESHOLD: u64 = 8 * 1024 * 1024;
 
 const PARALLEL_CHUNK: u64 = 2 * 1024 * 1024;
 
-pub struct Source {
-    pub path: PathBuf,
-    pub name: String,
-    pub meta: EntryMeta,
-    pub size: u64,
+pub(crate) struct Source {
+    pub(crate) path: PathBuf,
+    pub(crate) name: String,
+    pub(crate) meta: EntryMeta,
+    pub(crate) size: u64,
+
+    pub(crate) identity: Option<(u64, u64)>,
 }
 
-pub fn create<I: IntoIterator<Item = P>, P: AsRef<Path>>(archive: &Path, inputs: I, options: &CreateOptions, reporter: &Reporter) -> Result<CreateSummary> {
+pub(crate) fn create<I: IntoIterator<Item = P>, P: AsRef<Path>>(archive: &Path, inputs: I, options: &CreateOptions, reporter: &Reporter) -> Result<CreateSummary> {
     let mut sources = Vec::new();
     let mut specials = 0u64;
     for input in inputs {
@@ -298,56 +300,82 @@ fn compress_best(data: &[u8], method: Method, level: Level) -> Result<(Method, V
 
     if packed.len() < data.len() { Ok((method, packed)) } else { Ok((Method::Store, data.to_vec())) }
 }
-
-pub fn collect(path: &Path, base: &Path, out: &mut Vec<Source>, options: &CreateOptions, specials: &mut u64) -> Result<()> {
-    let meta = match sys::read_meta(path) {
-        Ok(m) => m,
-        Err(e) if e.is_unsupported() => {
-            *specials += 1;
-            return Ok(());
-        }
-        Err(Error::Io(e)) => return Err(Error::Io(std::io::Error::new(e.kind(), format!("{}: {e}", path.display())))),
-        Err(e) => return Err(e),
-    };
-
+pub(crate) fn collect(path: &Path, base: &Path, out: &mut Vec<Source>, options: &CreateOptions, specials: &mut u64) -> Result<()> {
     let relative = match base.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => path.strip_prefix(parent).unwrap_or(path),
         _ => path,
     };
 
-    let is_dir = meta.kind == EntryKind::Directory;
-    let Some(name) = policy::to_entry_name(relative, is_dir) else {
-        return Err(Error::malformed(format!("cannot store {} under a portable entry name", path.display())));
+    let Some(name) = policy::to_entry_name(relative, false) else {
+        return Err(unportable(path));
+    };
+
+    walk(path, name, out, options, specials)
+}
+
+fn walk(path: &Path, name: String, out: &mut Vec<Source>, options: &CreateOptions, specials: &mut u64) -> Result<()> {
+    let md = match fs::symlink_metadata(path) {
+        Ok(md) => md,
+        Err(e) => return Err(Error::Io(std::io::Error::new(e.kind(), format!("{}: {e}", path.display())))),
+    };
+
+    let meta = match sys::describe(&md) {
+        Ok(m) => m,
+        Err(e) if e.is_unsupported() => {
+            *specials += 1;
+            return Ok(());
+        }
+        Err(e) => return Err(e),
     };
 
     match meta.kind {
         EntryKind::Symlink if !options.store_symlinks => {
             let resolved = fs::metadata(path)?;
             if resolved.is_file() {
-                out.push(Source { path: path.to_path_buf(), name, meta: EntryMeta::file(), size: resolved.len() });
+                out.push(Source { path: path.to_path_buf(), name, meta: EntryMeta::file(), size: resolved.len(), identity: None });
             }
-            return Ok(());
+            Ok(())
         }
         EntryKind::Symlink => {
-            out.push(Source { path: path.to_path_buf(), name, meta, size: 0 });
-            return Ok(());
+            out.push(Source { path: path.to_path_buf(), name, meta, size: 0, identity: None });
+            Ok(())
         }
         EntryKind::Directory => {
-            out.push(Source { path: path.to_path_buf(), name, meta, size: 0 });
+            let mut stored = String::with_capacity(name.len() + 1);
+            stored.push_str(&name);
+            stored.push('/');
+            out.push(Source { path: path.to_path_buf(), name: stored, meta, size: 0, identity: None });
 
-            if options.recursive {
-                let mut children: Vec<PathBuf> = fs::read_dir(path)?.filter_map(|e| e.ok()).map(|e| e.path()).collect();
-                children.sort();
-                for child in children {
-                    collect(&child, base, out, options, specials)?;
-                }
+            if !options.recursive {
+                return Ok(());
             }
+
+            let mut children: Vec<(std::ffi::OsString, PathBuf)> = fs::read_dir(path)?.filter_map(|e| e.ok()).map(|e| (e.file_name(), e.path())).collect();
+            children.sort_by(|a, b| a.0.cmp(&b.0));
+
+            for (file_name, child) in children {
+                let Some(text) = file_name.to_str() else {
+                    return Err(unportable(&child));
+                };
+
+                let mut below = String::with_capacity(name.len() + 1 + text.len());
+                below.push_str(&name);
+                below.push('/');
+                below.push_str(text);
+
+                walk(&child, below, out, options, specials)?;
+            }
+
+            Ok(())
         }
         EntryKind::File => {
-            let size = fs::symlink_metadata(path)?.len();
-            out.push(Source { path: path.to_path_buf(), name, meta, size });
+            out.push(Source { path: path.to_path_buf(), name, meta, size: md.len(), identity: sys::identity(&md) });
+            Ok(())
         }
     }
+}
 
-    Ok(())
+#[cold]
+fn unportable(path: &Path) -> Error {
+    Error::malformed(format!("cannot store {} under a portable entry name", path.display()))
 }

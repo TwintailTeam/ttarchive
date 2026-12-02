@@ -1,4 +1,4 @@
-use crate::crypto::winzip_aes::AesExtra;
+use crate::crypto::AesExtra;
 use crate::platform::{EntryKind, EntryMeta};
 use crate::zip::spec::flags;
 

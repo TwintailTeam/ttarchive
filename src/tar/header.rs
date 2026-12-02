@@ -195,15 +195,21 @@ fn parse_base256(bytes: &[u8], what: &str) -> Result<i64> {
 }
 
 pub fn checksum(block: &[u8]) -> (u32, i32) {
-    let mut unsigned = 0u32;
-    let mut signed = 0i32;
+    let head = &block[..CHKSUM.0];
+    let tail = &block[CHKSUM.0 + CHKSUM.1..];
 
-    for (index, &byte) in block.iter().enumerate() {
-        let byte = if (CHKSUM.0..CHKSUM.0 + CHKSUM.1).contains(&index) { b' ' } else { byte };
-        unsigned += byte as u32;
-        signed += byte as i8 as i32;
-    }
-    (unsigned, signed)
+    let total = unsigned_checksum(block);
+    let negative = head.iter().filter(|&&b| b >= 0x80).count() + tail.iter().filter(|&&b| b >= 0x80).count();
+
+    (total, total as i32 - 256 * negative as i32)
+}
+
+pub fn unsigned_checksum(block: &[u8]) -> u32 {
+    let head = &block[..CHKSUM.0];
+    let tail = &block[CHKSUM.0 + CHKSUM.1..];
+    let field = b' ' as u32 * CHKSUM.1 as u32;
+
+    head.iter().map(|&b| b as u32).sum::<u32>() + field + tail.iter().map(|&b| b as u32).sum::<u32>()
 }
 
 pub fn parse(block: &[u8]) -> Result<Header> {
@@ -341,7 +347,7 @@ pub fn write(header: &Header) -> [u8; BLOCK] {
     put_octal(&mut block, DEVMAJOR, header.devmajor as u64);
     put_octal(&mut block, DEVMINOR, header.devminor as u64);
 
-    let (unsigned, _) = checksum(&block);
+    let unsigned = unsigned_checksum(&block);
     let mut text = [b'0', b'0', b'0', b'0', b'0', b'0', 0, b' '];
     let mut left = unsigned;
     for slot in text[..6].iter_mut().rev() {

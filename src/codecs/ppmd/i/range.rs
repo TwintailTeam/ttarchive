@@ -5,9 +5,9 @@ use crate::utils::error::{Error, Result};
 const TOP: u32 = 1 << 24;
 const BOT: u32 = 1 << 15;
 
-pub const BIN_SCALE: u32 = 1 << 14;
+pub(crate) const BIN_SCALE: u32 = 1 << 14;
 
-pub struct RangeDecoder<R> {
+pub(crate) struct RangeDecoder<R> {
     inner: R,
     range: u32,
     code: u32,
@@ -16,7 +16,7 @@ pub struct RangeDecoder<R> {
 }
 
 impl<R: Read> RangeDecoder<R> {
-    pub fn new(mut inner: R) -> Result<Self> {
+    pub(crate) fn new(mut inner: R) -> Result<Self> {
         let mut header = [0u8; 4];
         inner.read_exact(&mut header).map_err(|_| Error::malformed("ppmd stream is too short to start"))?;
 
@@ -28,20 +28,16 @@ impl<R: Read> RangeDecoder<R> {
         Ok(RangeDecoder { inner, range: u32::MAX, code, low: 0, exhausted: false })
     }
 
-    pub fn is_finished(&self) -> bool {
-        self.code == 0
-    }
-
     #[inline]
-    pub fn range(&self) -> u32 {
+    pub(crate) fn range(&self) -> u32 {
         self.range
     }
     #[inline]
-    pub fn code(&self) -> u32 {
+    pub(crate) fn code(&self) -> u32 {
         self.code
     }
     #[inline]
-    pub fn set_range(&mut self, range: u32) {
+    pub(crate) fn set_range(&mut self, range: u32) {
         self.range = range;
     }
 
@@ -59,7 +55,7 @@ impl<R: Read> RangeDecoder<R> {
         }
     }
 
-    pub fn normalize(&mut self) {
+    pub(crate) fn normalize(&mut self) {
         loop {
             if (self.low ^ self.low.wrapping_add(self.range)) >= TOP {
                 if self.range >= BOT {
@@ -74,18 +70,18 @@ impl<R: Read> RangeDecoder<R> {
     }
 
     #[inline]
-    pub fn normalize_remote(&mut self) {
+    pub(crate) fn normalize_remote(&mut self) {
         self.normalize();
     }
 
     #[inline]
-    pub fn threshold(&mut self, total: u32) -> u32 {
+    pub(crate) fn threshold(&mut self, total: u32) -> u32 {
         self.range /= total;
         self.code / self.range
     }
 
     #[inline]
-    pub fn decode(&mut self, start: u32, size: u32) {
+    pub(crate) fn decode(&mut self, start: u32, size: u32) {
         let start = start.wrapping_mul(self.range);
         self.low = self.low.wrapping_add(start);
         self.code = self.code.wrapping_sub(start);
@@ -93,14 +89,14 @@ impl<R: Read> RangeDecoder<R> {
     }
 
     #[inline]
-    pub fn decode_bit1(&mut self, size0: u32) {
+    pub(crate) fn decode_bit1(&mut self, size0: u32) {
         self.low = self.low.wrapping_add(size0);
         self.code = self.code.wrapping_sub(size0);
         self.range = (self.range & !(BIN_SCALE - 1)).wrapping_sub(size0);
     }
 
     #[inline]
-    pub fn correct_sum_range(&self, sum: &mut u32) {
+    pub(crate) fn correct_sum_range(&self, sum: &mut u32) {
         if *sum > self.range {
             *sum = self.range;
         }

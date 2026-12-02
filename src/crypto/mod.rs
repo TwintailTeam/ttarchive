@@ -1,20 +1,20 @@
 pub mod aes;
-pub mod aes_ni;
+pub(crate) mod aes_ni;
 pub mod hmac;
 pub mod md5;
-pub mod random;
+pub(crate) mod random;
 pub mod sevenz_aes;
 pub mod sha1;
 pub mod sha256;
 pub mod sha512;
 pub mod sha_ni;
-pub mod stream;
-pub mod winzip_aes;
+pub(crate) mod stream;
+pub(crate) mod winzip_aes;
 pub mod zipcrypto;
 
 use std::fmt;
 
-use winzip_aes::Strength;
+pub use winzip_aes::{AesExtra, Strength};
 
 /// Which encryption scheme to use when writing with a password.
 ///

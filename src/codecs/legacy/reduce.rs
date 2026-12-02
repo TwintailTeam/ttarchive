@@ -105,7 +105,7 @@ fn expand_pairs(data: &[u8], factor: usize, expected: usize) -> Result<Vec<u8>> 
     Ok(out)
 }
 
-pub fn decompress(data: &[u8], method: u16, size_hint: usize) -> Result<Vec<u8>> {
+pub(crate) fn decompress(data: &[u8], method: u16, size_hint: usize) -> Result<Vec<u8>> {
     let factor = match method {
         2..=5 => (method - 1) as usize,
         other => return Err(Error::malformed(format!("method {other} is not one of the reduce methods"))),

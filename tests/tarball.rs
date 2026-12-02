@@ -609,7 +609,7 @@ fn creating_a_large_archive_does_not_grow_with_the_tree() {
 
     for kind in ArchiveType::ALL.into_iter().filter(|k| k.can_write()) {
         let archive = dir.join(format!("bounded{}", kind.extension()));
-        let made = Archive::new(&archive).set_type(kind.clone()).create_from([dir.join("src")]).unwrap_or_else(|e| panic!("{kind:?}: {e}"));
+        let made = Archive::new(&archive).set_type(kind).create_from([dir.join("src")]).unwrap_or_else(|e| panic!("{kind:?}: {e}"));
         let kk = kind;
 
         assert_eq!(made.files, 6, "{kk:?}: expected six files");

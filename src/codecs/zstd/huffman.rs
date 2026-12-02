@@ -5,7 +5,7 @@ use crate::utils::error::{Error, Result};
 const MAX_BITS: u32 = 11;
 const SYMBOLS: usize = 256;
 
-pub struct Table {
+pub(crate) struct Table {
     entries: Vec<u16>,
     max_bits: u32,
 }
@@ -72,7 +72,7 @@ impl Table {
         Ok(Table { entries, max_bits })
     }
 
-    pub fn parse(data: &[u8]) -> Result<(Self, usize)> {
+    pub(crate) fn parse(data: &[u8]) -> Result<(Self, usize)> {
         let header = *data.first().ok_or_else(|| Error::malformed("zstd huffman description is empty"))?;
 
         if header >= 128 {
@@ -125,11 +125,11 @@ impl Table {
         Ok((Table::from_weights(&weights)?, 1 + size))
     }
 
-    pub fn decoder(&self) -> Decoder<'_> {
+    pub(crate) fn decoder(&self) -> Decoder<'_> {
         Decoder { entries: &self.entries[..1usize << self.max_bits], max_bits: self.max_bits }
     }
 
-    pub fn decode_into(&self, bits: &mut BackwardBits<'_>, out: &mut [u8]) {
+    pub(crate) fn decode_into(&self, bits: &mut BackwardBits<'_>, out: &mut [u8]) {
         let decoder = self.decoder();
         for slot in out.iter_mut() {
             *slot = decoder.next(bits);
@@ -149,24 +149,24 @@ impl Table {
     }
 }
 
-pub struct Decoder<'a> {
+pub(crate) struct Decoder<'a> {
     entries: &'a [u16],
     max_bits: u32,
 }
 
 impl Decoder<'_> {
     #[inline(always)]
-    pub fn next(&self, bits: &mut BackwardBits<'_>) -> u8 {
+    pub(crate) fn next(&self, bits: &mut BackwardBits<'_>) -> u8 {
         let entry = self.entries[bits.peek(self.max_bits) as usize];
         bits.consume((entry >> 8) as u32);
         entry as u8
     }
 }
 
-pub const MAX_DIRECT_SYMBOLS: usize = 129;
+pub(crate) const MAX_DIRECT_SYMBOLS: usize = 129;
 
 impl Table {
-    pub fn build(freqs: &[u32; SYMBOLS]) -> Option<Vec<u8>> {
+    pub(crate) fn build(freqs: &[u32; SYMBOLS]) -> Option<Vec<u8>> {
         let highest = freqs.iter().rposition(|&f| f > 0)?;
         if highest >= MAX_DIRECT_SYMBOLS {
             return None;
@@ -185,7 +185,7 @@ impl Table {
         Some(weights)
     }
 
-    pub fn codes(weights: &[u8]) -> Result<Vec<(u16, u8)>> {
+    pub(crate) fn codes(weights: &[u8]) -> Result<Vec<(u16, u8)>> {
         let table = Table::from_complete(weights)?;
 
         let mut codes = vec![(0u16, 0u8); SYMBOLS];
@@ -219,7 +219,7 @@ impl Table {
         Ok(codes)
     }
 
-    pub fn describe(weights: &[u8]) -> Vec<u8> {
+    pub(crate) fn describe(weights: &[u8]) -> Vec<u8> {
         let count = weights.len() - 1;
         let mut out = Vec::with_capacity(2 + count / 2);
         out.push((127 + count) as u8);

@@ -412,7 +412,7 @@ fn an_encrypted_archive_opened_without_a_password_asks_for_one() {
     let error = reader.entry_reader(&location).err().expect("an encrypted folder without a password");
     assert!(error.needs_password(), "{error}");
 
-    let error = SevenZReader::open(&dir.join("hidden.7z")).unwrap_err();
+    let error = SevenZReader::open(dir.join("hidden.7z")).unwrap_err();
     assert!(error.needs_password(), "{error}");
 }
 
@@ -427,7 +427,7 @@ fn a_wrong_password_never_passes_for_the_right_one() {
     build(&dir, "data.7z", &["-mhc=off", "-m0=LZMA2", "-pcorrect horse battery"]);
     build(&dir, "hidden.7z", &["-mhe=on", "-m0=LZMA2", "-pcorrect horse battery"]);
 
-    assert!(SevenZReader::open_with(&dir.join("hidden.7z"), Some(Password::from("wrong"))).is_err());
+    assert!(SevenZReader::open_with(dir.join("hidden.7z"), Some(Password::from("wrong"))).is_err());
 
     let reader = open_with(&dir.join("data.7z"), "wrong");
     let location = reader.locations().unwrap().remove(0);

@@ -20,7 +20,7 @@ pub struct TarEntry {
     pub devmajor: u32,
     pub devminor: u32,
     pub format: Format,
-    pub sparse: Option<Map>,
+    pub(crate) sparse: Option<Map>,
     pub data_offset: u64,
 }
 
@@ -233,7 +233,7 @@ impl<R: Read> TarReader<R> {
         let uname = attributes.text("uname").unwrap_or_else(|| String::from_utf8_lossy(&head.uname).into_owned());
         let gname = attributes.text("gname").unwrap_or_else(|| String::from_utf8_lossy(&head.gname).into_owned());
 
-        let meta = EntryMeta { kind: entry_kind, unix_mode: Some(head.mode), dos_attrs: None, mtime: Some(mtime), atime: attributes.seconds("atime"), ctime: attributes.seconds("ctime"), uid: Some(uid), gid: Some(gid), user: Some(uname.clone()).filter(|name| !name.is_empty()), group: Some(gname.clone()).filter(|name| !name.is_empty()) };
+        let meta = EntryMeta { kind: entry_kind, unix_mode: Some(head.mode), dos_attrs: None, mtime: Some(mtime), atime: attributes.seconds("atime"), ctime: attributes.seconds("ctime"), uid: Some(uid), gid: Some(gid), user: (!uname.is_empty()).then(|| std::sync::Arc::from(uname.as_str())), group: (!gname.is_empty()).then(|| std::sync::Arc::from(gname.as_str())) };
 
         Ok(TarEntry { name, size, meta, kind, linkname, uname, gname, devmajor: head.devmajor, devminor: head.devminor, format: head.format, sparse, data_offset: self.position })
     }

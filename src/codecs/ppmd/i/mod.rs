@@ -1,5 +1,5 @@
-pub mod model;
-pub mod range;
+pub(crate) mod model;
+pub(crate) mod range;
 
 use std::io::Read;
 

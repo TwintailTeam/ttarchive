@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::utils::error::{Error, Result};
 
-pub fn for_each<S: Send, I: Fn() -> Result<S> + Sync, F: Fn(&mut S, usize) -> Result<()> + Sync>(count: usize, threads: usize, init: I, task: F) -> Result<()> {
+pub(crate) fn for_each<S: Send, I: Fn() -> Result<S> + Sync, F: Fn(&mut S, usize) -> Result<()> + Sync>(count: usize, threads: usize, init: I, task: F) -> Result<()> {
     if count == 0 {
         return Ok(());
     }

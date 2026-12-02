@@ -3,7 +3,7 @@ pub mod folder;
 pub mod header;
 pub mod number;
 pub mod reader;
-pub mod source;
+pub(crate) mod source;
 pub mod spec;
 pub mod volumes;
 pub mod writer;

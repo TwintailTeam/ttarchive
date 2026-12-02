@@ -14,15 +14,16 @@ pub struct TarWriter<W: Write> {
     inner: W,
     written: u64,
     format: Format,
+    head: Header,
 }
 
 impl<W: Write> TarWriter<W> {
     pub fn new(inner: W) -> Self {
-        TarWriter { inner, written: 0, format: Format::Pax }
+        TarWriter { inner, written: 0, format: Format::Pax, head: Header::default() }
     }
 
     pub fn with_format(inner: W, format: Format) -> Self {
-        TarWriter { inner, written: 0, format }
+        TarWriter { inner, written: 0, format, head: Header::default() }
     }
 
     pub fn written(&self) -> u64 {
@@ -66,10 +67,8 @@ impl<W: Write> TarWriter<W> {
     }
 
     fn write_header(&mut self, name: &str, meta: &EntryMeta, size: u64, linkname: &str, kind: Kind) -> Result<()> {
-        let mut stored = name.to_owned();
-        if kind == Kind::Directory && !stored.ends_with('/') {
-            stored.push('/');
-        }
+        let slashed = if kind == Kind::Directory && !name.ends_with('/') { Some(format!("{name}/")) } else { None };
+        let stored: &str = slashed.as_deref().unwrap_or(name);
 
         let mut extended = Attributes::default();
 
@@ -88,30 +87,48 @@ impl<W: Write> TarWriter<W> {
             }
         }
 
-        let uid = meta.uid.unwrap_or(0) as u64;
-        let gid = meta.gid.unwrap_or(0) as u64;
-        let uname = self.owner_name("uname", meta.user.as_deref(), header::UNAME.1, &mut extended);
-        let gname = self.owner_name("gname", meta.group.as_deref(), header::GNAME.1, &mut extended);
+        let mut head = std::mem::take(&mut self.head);
+
+        head.name.clear();
+        head.name.extend_from_slice(stored.as_bytes());
+        head.linkname.clear();
+        head.linkname.extend_from_slice(linkname.as_bytes());
+
+        head.uid = meta.uid.unwrap_or(0) as u64;
+        head.gid = meta.gid.unwrap_or(0) as u64;
+        head.mode = meta.effective_mode() & mode::PERM_MASK;
+        head.size = if kind == Kind::Regular { size } else { 0 };
+        head.mtime = meta.mtime.unwrap_or(0);
+        head.kind = kind;
+        head.devmajor = 0;
+        head.devminor = 0;
+        head.format = self.format;
+
+        self.owner_name("uname", meta.user.as_deref(), header::UNAME.1, &mut extended, &mut head.uname);
+        self.owner_name("gname", meta.group.as_deref(), header::GNAME.1, &mut extended, &mut head.gname);
 
         if !extended.is_empty() {
             let payload = pax::encode(&extended);
             self.emit_metadata(Kind::PaxNext, PAX_NAME, &payload)?;
         }
 
-        let head = Header { name: stored.as_bytes().to_vec(), mode: meta.effective_mode() & mode::PERM_MASK, uid, gid, size: if kind == Kind::Regular { size } else { 0 }, mtime: meta.mtime.unwrap_or(0), kind, linkname: linkname.as_bytes().to_vec(), uname, gname, devmajor: 0, devminor: 0, format: self.format };
+        let block = header::write(&head);
+        self.head = head;
 
-        self.emit(&header::write(&head))
+        self.emit(&block)
     }
 
-    fn owner_name(&self, key: &str, name: Option<&str>, width: usize, extended: &mut Attributes) -> Vec<u8> {
-        let Some(name) = name.filter(|name| !name.is_empty()) else { return Vec::new() };
+    fn owner_name(&self, key: &str, name: Option<&str>, width: usize, extended: &mut Attributes, out: &mut Vec<u8>) {
+        out.clear();
+
+        let Some(name) = name.filter(|name| !name.is_empty()) else { return };
         if name.len() <= width {
-            return name.as_bytes().to_vec();
+            out.extend_from_slice(name.as_bytes());
+            return;
         }
         if self.format != Format::Gnu {
             extended.set(key, name.as_bytes().to_vec());
         }
-        Vec::new()
     }
 
     pub fn add_sparse(&mut self, name: &str, meta: &EntryMeta, data: &[u8]) -> Result<bool> {
@@ -131,8 +148,10 @@ impl<W: Write> TarWriter<W> {
         extended.set("GNU.sparse.name", name.as_bytes().to_vec());
         extended.set("GNU.sparse.realsize", data.len().to_string().into_bytes());
         extended.set("size", stored.to_string().into_bytes());
-        let uname = self.owner_name("uname", meta.user.as_deref(), header::UNAME.1, &mut extended);
-        let gname = self.owner_name("gname", meta.group.as_deref(), header::GNAME.1, &mut extended);
+        let mut uname = Vec::new();
+        let mut gname = Vec::new();
+        self.owner_name("uname", meta.user.as_deref(), header::UNAME.1, &mut extended, &mut uname);
+        self.owner_name("gname", meta.group.as_deref(), header::GNAME.1, &mut extended, &mut gname);
 
         self.emit_metadata(Kind::PaxNext, PAX_NAME, &pax::encode(&extended))?;
 

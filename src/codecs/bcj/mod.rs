@@ -1,4 +1,4 @@
-pub mod bcj2;
+pub(crate) mod bcj2;
 
 use crate::utils::error::{Error, Result, Unsupported};
 

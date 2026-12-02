@@ -1,8 +1,8 @@
 use crate::codecs::legacy::bits::BitReader;
 use crate::utils::error::{Error, Result};
 
-pub const FLAG_LARGE_DICTIONARY: u16 = 1 << 1;
-pub const FLAG_LITERAL_TREE: u16 = 1 << 2;
+pub(crate) const FLAG_LARGE_DICTIONARY: u16 = 1 << 1;
+pub(crate) const FLAG_LITERAL_TREE: u16 = 1 << 2;
 
 const MAX_CODE_BITS: u32 = 16;
 
@@ -76,7 +76,7 @@ impl Tree {
     }
 }
 
-pub fn decompress(data: &[u8], flags: u16, size_hint: usize) -> Result<Vec<u8>> {
+pub(crate) fn decompress(data: &[u8], flags: u16, size_hint: usize) -> Result<Vec<u8>> {
     let large = flags & FLAG_LARGE_DICTIONARY != 0;
     let literal_tree = flags & FLAG_LITERAL_TREE != 0;
 

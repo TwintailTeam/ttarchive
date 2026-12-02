@@ -1,8 +1,8 @@
 use crate::utils::error::{Error, Result};
 
-pub const FAST_BITS: u32 = 10;
+pub(crate) const FAST_BITS: u32 = 10;
 
-pub const MAX_BITS: usize = 15;
+pub(crate) const MAX_BITS: usize = 15;
 
 type Entry = u16;
 
@@ -24,14 +24,14 @@ const fn entry_symbol(e: Entry) -> u16 {
 }
 
 #[derive(Debug, Clone)]
-pub struct Decoder {
+pub(crate) struct Decoder {
     fast: Box<[Entry]>,
     counts: [u16; MAX_BITS + 1],
     symbols: Box<[u16]>,
 }
 
 impl Decoder {
-    pub fn new(lengths: &[u8]) -> Result<Self> {
+    pub(crate) fn new(lengths: &[u8]) -> Result<Self> {
         let mut counts = [0u16; MAX_BITS + 1];
         for &l in lengths {
             if l as usize > MAX_BITS {
@@ -96,7 +96,7 @@ impl Decoder {
     }
 
     #[inline]
-    pub fn decode(&self, bits: u64) -> Result<(u16, u32)> {
+    pub(crate) fn decode(&self, bits: u64) -> Result<(u16, u32)> {
         let e = self.fast[(bits & ((1 << FAST_BITS) - 1)) as usize];
         if e != 0 {
             return Ok((entry_symbol(e), entry_len(e)));
@@ -131,7 +131,7 @@ fn reverse_bits(v: u32, n: u32) -> u32 {
     v.reverse_bits() >> (32 - n)
 }
 
-pub fn fixed_literal_lengths() -> [u8; 288] {
+pub(crate) fn fixed_literal_lengths() -> [u8; 288] {
     let mut l = [0u8; 288];
     l[0..144].fill(8);
     l[144..256].fill(9);
@@ -140,6 +140,6 @@ pub fn fixed_literal_lengths() -> [u8; 288] {
     l
 }
 
-pub fn fixed_distance_lengths() -> [u8; 32] {
+pub(crate) fn fixed_distance_lengths() -> [u8; 32] {
     [5u8; 32]
 }

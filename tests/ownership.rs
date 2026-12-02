@@ -13,8 +13,8 @@ use ttarchive::{Archive, ExtractOptions, Ownership};
 fn owned(mut meta: EntryMeta, uid: u32, gid: u32, user: Option<&str>, group: Option<&str>) -> EntryMeta {
     meta.uid = Some(uid);
     meta.gid = Some(gid);
-    meta.user = user.map(str::to_owned);
-    meta.group = group.map(str::to_owned);
+    meta.user = user.map(std::sync::Arc::from);
+    meta.group = group.map(std::sync::Arc::from);
     meta
 }
 

@@ -10,7 +10,7 @@ enum ReadMode {
     Aes(Box<AesDecryptor>),
 }
 
-pub struct DecryptReader<R> {
+pub(crate) struct DecryptReader<R> {
     inner: R,
     mode: ReadMode,
     remaining: u64,
@@ -18,7 +18,7 @@ pub struct DecryptReader<R> {
 }
 
 impl<R: Read> DecryptReader<R> {
-    pub fn zipcrypto(mut inner: R, password: &Password, stored_size: u64, check_byte: u8) -> Result<Self> {
+    pub(crate) fn zipcrypto(mut inner: R, password: &Password, stored_size: u64, check_byte: u8) -> Result<Self> {
         if stored_size < HEADER_LEN as u64 {
             return Err(Error::malformed("encrypted entry is too short to contain its 12-byte encryption header"));
         }
@@ -35,7 +35,7 @@ impl<R: Read> DecryptReader<R> {
         Ok(DecryptReader { inner, mode: ReadMode::ZipCrypto(cipher), remaining: stored_size - HEADER_LEN as u64, verified: false })
     }
 
-    pub fn winzip_aes(mut inner: R, password: &Password, stored_size: u64, strength: Strength) -> Result<Self> {
+    pub(crate) fn winzip_aes(mut inner: R, password: &Password, stored_size: u64, strength: Strength) -> Result<Self> {
         let overhead = crate::crypto::winzip_aes::overhead(strength);
         if stored_size < overhead {
             return Err(Error::malformed(format!(
@@ -105,14 +105,14 @@ enum WriteMode {
     Aes(Option<Box<AesEncryptor>>),
 }
 
-pub struct EncryptWriter<W> {
+pub(crate) struct EncryptWriter<W> {
     inner: W,
     mode: WriteMode,
     written: u64,
 }
 
 impl<W: Write> EncryptWriter<W> {
-    pub fn new(mut inner: W, password: &Password, encryption: Encryption, check_byte: u8) -> Result<Self> {
+    pub(crate) fn new(mut inner: W, password: &Password, encryption: Encryption, check_byte: u8) -> Result<Self> {
         match encryption.strength() {
             Some(strength) => {
                 let encryptor = AesEncryptor::new(password.as_bytes(), strength)?;
@@ -134,11 +134,7 @@ impl<W: Write> EncryptWriter<W> {
         }
     }
 
-    pub fn written(&self) -> u64 {
-        self.written
-    }
-
-    pub fn finish(mut self) -> Result<u64> {
+    pub(crate) fn finish(mut self) -> Result<u64> {
         if let WriteMode::Aes(slot) = &mut self.mode
             && let Some(encryptor) = slot.take()
         {
@@ -173,7 +169,7 @@ impl<W: Write> Write for EncryptWriter<W> {
     }
 }
 
-pub fn encrypt_buffer(data: &[u8], password: &Password, encryption: Encryption, check_byte: u8) -> Result<Vec<u8>> {
+pub(crate) fn encrypt_buffer(data: &[u8], password: &Password, encryption: Encryption, check_byte: u8) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(data.len() + encryption.overhead() as usize);
     let mut writer = EncryptWriter::new(&mut out, password, encryption, check_byte)?;
     writer.write_all(data)?;

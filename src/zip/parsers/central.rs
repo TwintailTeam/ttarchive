@@ -7,7 +7,7 @@ use crate::zip::attributes;
 use crate::zip::parsers::extra::{self, Zip64Need};
 use crate::zip::spec::{CENTRAL_HEADER_SIG, U32_MAX, flags};
 
-pub fn parse_all(buf: &[u8], base: u64, expected: u64) -> Result<Vec<Entry>> {
+pub(crate) fn parse_all(buf: &[u8], base: u64, expected: u64) -> Result<Vec<Entry>> {
     let mut entries = Vec::with_capacity(expected.min(64 * 1024) as usize);
     let mut cursor = Cursor::new(buf, base);
 
@@ -23,7 +23,7 @@ pub fn parse_all(buf: &[u8], base: u64, expected: u64) -> Result<Vec<Entry>> {
     Ok(entries)
 }
 
-pub fn parse_one(cursor: &mut Cursor<'_>) -> Result<Entry> {
+pub(crate) fn parse_one(cursor: &mut Cursor<'_>) -> Result<Entry> {
     let header_offset = cursor.offset();
 
     let signature = cursor.u32("central header signature")?;

@@ -11,7 +11,7 @@ const SLACK: usize = 32;
 
 const WILD: usize = 16;
 
-pub struct Window {
+pub(crate) struct Window {
     buf: Vec<u8>,
     filled: usize,
     read: usize,
@@ -21,48 +21,48 @@ pub struct Window {
 }
 
 impl Window {
-    pub fn new(dict_size: usize) -> Self {
+    pub(crate) fn new(dict_size: usize) -> Self {
         Window { buf: vec![0u8; SLACK], filled: 0, read: 0, total: 0, dict_size, floor: 0 }
     }
 
-    pub fn total(&self) -> u64 {
+    pub(crate) fn total(&self) -> u64 {
         self.total
     }
 
-    pub fn pending(&self) -> usize {
+    pub(crate) fn pending(&self) -> usize {
         self.filled - self.read
     }
 
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.history() == 0
     }
 
-    pub fn reset_dictionary(&mut self) {
+    pub(crate) fn reset_dictionary(&mut self) {
         self.floor = self.filled;
     }
 
     #[inline]
-    pub fn history(&self) -> usize {
+    pub(crate) fn history(&self) -> usize {
         self.filled - self.floor
     }
 
-    pub fn set_dictionary_size(&mut self, size: usize) {
+    pub(crate) fn set_dictionary_size(&mut self, size: usize) {
         self.dict_size = size;
     }
 
-    pub fn since(&self, from: u64) -> &[u8] {
+    pub(crate) fn since(&self, from: u64) -> &[u8] {
         let behind = (self.total - from) as usize;
         &self.buf[self.filled - behind..self.filled]
     }
 
-    pub fn take(&mut self, buf: &mut [u8]) -> usize {
+    pub(crate) fn take(&mut self, buf: &mut [u8]) -> usize {
         let n = self.pending().min(buf.len());
         buf[..n].copy_from_slice(&self.buf[self.read..self.read + n]);
         self.read += n;
         n
     }
 
-    pub fn drain(&mut self) {
+    pub(crate) fn drain(&mut self) {
         let keep = self.dict_size.min(self.history());
         let droppable = self.filled - keep;
         let removable = self.read.min(droppable);
@@ -85,25 +85,25 @@ impl Window {
     }
 
     #[inline]
-    pub fn push(&mut self, byte: u8) {
+    pub(crate) fn push(&mut self, byte: u8) {
         self.room(1);
         self.buf[self.filled] = byte;
         self.filled += 1;
         self.total += 1;
     }
 
-    pub fn reserve(&mut self, extra: usize) {
+    pub(crate) fn reserve(&mut self, extra: usize) {
         self.buf.reserve(extra + SLACK);
     }
 
-    pub fn repeat(&mut self, byte: u8, count: usize) {
+    pub(crate) fn repeat(&mut self, byte: u8, count: usize) {
         self.room(count);
         self.buf[self.filled..self.filled + count].fill(byte);
         self.filled += count;
         self.total += count as u64;
     }
 
-    pub fn extend(&mut self, data: &[u8]) {
+    pub(crate) fn extend(&mut self, data: &[u8]) {
         self.room(data.len());
         self.buf[self.filled..self.filled + data.len()].copy_from_slice(data);
         self.filled += data.len();
@@ -111,7 +111,7 @@ impl Window {
     }
 
     #[inline]
-    pub fn extend_padded(&mut self, data: &[u8], len: usize) {
+    pub(crate) fn extend_padded(&mut self, data: &[u8], len: usize) {
         debug_assert!(data.len() >= len);
         self.room(len.max(WILD));
 
@@ -126,7 +126,7 @@ impl Window {
         self.total += len as u64;
     }
 
-    pub fn extend_from_reader(&mut self, reader: &mut impl std::io::Read, len: usize) -> std::io::Result<()> {
+    pub(crate) fn extend_from_reader(&mut self, reader: &mut impl std::io::Read, len: usize) -> std::io::Result<()> {
         self.room(len);
         reader.read_exact(&mut self.buf[self.filled..self.filled + len])?;
         self.filled += len;
@@ -135,7 +135,7 @@ impl Window {
     }
 
     #[inline]
-    pub fn back(&self, distance: u32) -> Result<u8> {
+    pub(crate) fn back(&self, distance: u32) -> Result<u8> {
         let distance = distance as usize;
         if distance == 0 || distance > self.history() {
             return Err(too_far(distance, self.history(), "reference"));
@@ -144,12 +144,12 @@ impl Window {
     }
 
     #[inline]
-    pub fn last(&self) -> u8 {
+    pub(crate) fn last(&self) -> u8 {
         if self.history() == 0 { 0 } else { self.buf[self.filled - 1] }
     }
 
     #[inline(always)]
-    pub fn copy_match(&mut self, distance: u32, len: u32) -> Result<()> {
+    pub(crate) fn copy_match(&mut self, distance: u32, len: u32) -> Result<()> {
         let distance = distance as usize;
         if distance == 0 || distance > self.history() {
             return Err(too_far(distance, self.history(), "match"));

@@ -150,7 +150,7 @@ fn zipcrypto_is_refused_for_7z() {
     let dir = TempDir::new("sz-api-zipcrypto");
     let source = tree(&dir);
 
-    let err = Archive::new(dir.join("bad.7z")).set_password("pw").set_encryption(ttarchive::EncryptionMethod::ZipCrypto).create_from([&source]).err().expect("7z has no ZipCrypto");
+    let err = Archive::new(dir.join("bad.7z")).set_password("pw").set_encryption(ttarchive::EncryptionMethod::ZipCrypto).create_from([&source]).expect_err("7z has no ZipCrypto");
     assert!(err.is_unsupported(), "{err}");
 }
 
@@ -159,7 +159,7 @@ fn sparse_is_refused_with_a_reason_and_volumes_are_written() {
     let dir = TempDir::new("sz-api-refusals");
     let source = tree(&dir);
 
-    let sparse = Archive::new(dir.join("s.7z")).set_sparse(true).create_from([&source]).err().expect("7z has no sparse entry");
+    let sparse = Archive::new(dir.join("s.7z")).set_sparse(true).create_from([&source]).expect_err("7z has no sparse entry");
     assert!(sparse.is_unsupported(), "{sparse}");
 
     let split = Archive::new(dir.join("v.7z")).set_volume_size(64 * 1024).create_from([&source]).expect("7z writes volumes");

@@ -1,8 +1,8 @@
 use crate::codecs::Level;
 
-pub const MIN_MATCH: usize = 3;
-pub const MAX_MATCH: usize = 258;
-pub const MAX_DISTANCE: usize = 32_768;
+pub(crate) const MIN_MATCH: usize = 3;
+pub(crate) const MAX_MATCH: usize = 258;
+pub(crate) const MAX_DISTANCE: usize = 32_768;
 
 const HASH_BITS: u32 = 16;
 
@@ -10,7 +10,7 @@ const HASH_BYTES: usize = 4;
 const NIL: i32 = i32::MIN;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Token {
+pub(crate) enum Token {
     Literal(u8),
     Match { len: u16, dist: u16 },
 }
@@ -35,7 +35,7 @@ impl Config {
     }
 }
 
-pub struct MatchFinder {
+pub(crate) struct MatchFinder {
     head: Vec<i32>,
     prev: Vec<i32>,
     config: Config,
@@ -45,21 +45,16 @@ pub struct MatchFinder {
 }
 
 impl MatchFinder {
-    pub fn new(level: Level) -> Self {
+    pub(crate) fn new(level: Level) -> Self {
         MatchFinder::sized(level, HASH_BITS, MAX_DISTANCE)
     }
 
-    /// A finder with tables no larger than `len` bytes of input can use.
-    ///
-    /// One archive entry is often a few kilobytes, where the full tables cost
-    /// far more to clear than the search saves.
-    pub fn for_input(level: Level, len: usize) -> Self {
+    pub(crate) fn for_input(level: Level, len: usize) -> Self {
         let wanted = len.max(256).next_power_of_two().trailing_zeros().min(HASH_BITS);
         MatchFinder::sized(level, wanted.max(10), MAX_DISTANCE.min(len.max(256).next_power_of_two()))
     }
 
-    /// Tables of nothing, to stand in while the real finder is borrowed out.
-    pub fn sized_placeholder() -> Self {
+    pub(crate) fn sized_placeholder() -> Self {
         MatchFinder { head: Vec::new(), prev: Vec::new(), config: Config::for_level(Level::None), base: 0, span: 0, hash_bits: 0 }
     }
 
@@ -159,7 +154,7 @@ impl MatchFinder {
         previous
     }
 
-    pub fn tokenize(&mut self, data: &[u8], out: &mut Vec<Token>) {
+    pub(crate) fn tokenize(&mut self, data: &[u8], out: &mut Vec<Token>) {
         out.clear();
         self.begin_block(data.len());
 

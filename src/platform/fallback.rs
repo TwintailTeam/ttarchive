@@ -6,13 +6,12 @@ use crate::utils::error::{Error, Result, Unsupported};
 
 pub const HOST_SYSTEM: u8 = 0;
 
-pub fn read_meta(path: &Path) -> Result<EntryMeta> {
-    let md = fs::symlink_metadata(path)?;
+pub fn describe(md: &fs::Metadata) -> Result<EntryMeta> {
     let kind = if md.is_dir() { EntryKind::Directory } else { EntryKind::File };
     Ok(EntryMeta { kind, ..EntryMeta::file() })
 }
 
-pub fn link_identity(_path: &Path) -> Option<(u64, u64)> {
+pub fn identity(_md: &fs::Metadata) -> Option<(u64, u64)> {
     None
 }
 

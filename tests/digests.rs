@@ -124,7 +124,7 @@ fn software_sha1(data: &[u8]) -> [u8; 20] {
 fn pad_be(data: &[u8], block: usize, length_bytes: usize) -> Vec<u8> {
     let mut out = data.to_vec();
     out.push(0x80);
-    while (out.len() + length_bytes) % block != 0 {
+    while !(out.len() + length_bytes).is_multiple_of(block) {
         out.push(0);
     }
     let bits = (data.len() as u64).wrapping_mul(8);

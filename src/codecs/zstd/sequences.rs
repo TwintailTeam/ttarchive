@@ -22,7 +22,7 @@ const MAX_MATCH_LENGTH_SYMBOL: usize = 52;
 pub(crate) const MAX_OFFSET_SYMBOL: usize = 31;
 
 #[derive(Default)]
-pub struct Tables {
+pub(crate) struct Tables {
     literal_length: Option<Table>,
     offset: Option<Table>,
     match_length: Option<Table>,
@@ -81,12 +81,12 @@ fn take_table(mode: Mode, data: &[u8], offset: &mut usize, kept: &mut Option<Tab
     Ok(())
 }
 
-pub struct Target<'a> {
-    pub out: &'a mut Window,
-    pub window_size: u64,
+pub(crate) struct Target<'a> {
+    pub(crate) out: &'a mut Window,
+    pub(crate) window_size: u64,
 }
 
-pub fn execute(data: &[u8], literals: &[u8], target: &mut Target<'_>, tables: &mut Tables, repeats: &mut [u32; 3]) -> Result<()> {
+pub(crate) fn execute(data: &[u8], literals: &[u8], target: &mut Target<'_>, tables: &mut Tables, repeats: &mut [u32; 3]) -> Result<()> {
     let Target { out, window_size } = target;
     let window_size = *window_size;
     let (count, mut offset) = sequence_count(data)?;

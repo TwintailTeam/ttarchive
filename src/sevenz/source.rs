@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use crate::utils::error::{Error, Result};
 use crate::utils::io::SectionReader;
 
-pub const STREAM_BUFFER: usize = 64 * 1024;
+pub(crate) const STREAM_BUFFER: usize = 64 * 1024;
 
 pub trait Source: Send + Sync {
     fn open(&self, start: u64, len: u64) -> Result<Box<dyn Read + Send + '_>>;
@@ -35,13 +35,13 @@ pub struct FileSource {
 }
 
 impl FileSource {
-    pub fn new(path: impl Into<PathBuf>) -> Result<Self> {
+    pub(crate) fn new(path: impl Into<PathBuf>) -> Result<Self> {
         let path = path.into();
         let size = crate::utils::io::named(std::fs::metadata(&path), &path)?.len();
         Ok(FileSource { path, size })
     }
 
-    pub fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 }
@@ -67,10 +67,6 @@ impl BytesSource {
     pub fn new(bytes: Vec<u8>) -> Self {
         BytesSource { bytes }
     }
-
-    pub fn bytes(&self) -> &[u8] {
-        &self.bytes
-    }
 }
 
 impl Source for BytesSource {
@@ -92,7 +88,7 @@ pub enum ArchiveSource {
 }
 
 impl ArchiveSource {
-    pub fn open(path: &Path) -> Result<Self> {
+    pub(crate) fn open(path: &Path) -> Result<Self> {
         use crate::sevenz::volumes::{VolumeSet, VolumeSource, base_name};
 
         let named_a_volume = base_name(path) != path;
@@ -106,7 +102,7 @@ impl ArchiveSource {
         }
     }
 
-    pub fn paths(&self) -> Vec<PathBuf> {
+    pub(crate) fn paths(&self) -> Vec<PathBuf> {
         match self {
             ArchiveSource::Single(file) => vec![file.path().to_path_buf()],
             ArchiveSource::Volumes(volumes) => volumes.set().paths().to_vec(),

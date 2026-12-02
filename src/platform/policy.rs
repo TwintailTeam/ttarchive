@@ -103,20 +103,24 @@ pub fn has_directory_suffix(name: &str) -> bool {
 }
 
 pub fn to_entry_name(path: &Path, is_dir: bool) -> Option<String> {
-    let mut parts: Vec<&str> = Vec::new();
+    let mut name = String::with_capacity(path.as_os_str().len() + 1);
+
     for c in path.components() {
         match c {
-            Component::Normal(s) => parts.push(s.to_str()?),
+            Component::Normal(s) => {
+                if !name.is_empty() {
+                    name.push('/');
+                }
+                name.push_str(s.to_str()?);
+            }
             Component::Prefix(_) | Component::RootDir | Component::CurDir => {}
             Component::ParentDir => return None,
         }
     }
 
-    if parts.is_empty() {
+    if name.is_empty() {
         return None;
     }
-
-    let mut name = parts.join("/");
     if is_dir {
         name.push('/');
     }

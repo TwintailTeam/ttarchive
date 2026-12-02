@@ -56,24 +56,17 @@ pub fn derive_key(password: &Password, salt: &[u8], cycles: u8) -> [u8; 32] {
     let mut key = [0u8; 32];
 
     if cycles == CYCLES_LITERAL {
-        let mut at = 0usize;
-        for &byte in salt.iter().chain(password.iter()) {
-            if at == key.len() {
-                break;
-            }
-            key[at] = byte;
-            at += 1;
+        for (slot, &byte) in key.iter_mut().zip(salt.iter().chain(password.iter())) {
+            *slot = byte;
         }
         return key;
     }
 
     let mut sha = Sha256::new();
-    let mut counter = 0u64;
-    for _ in 0..1u64 << cycles {
+    for counter in 0..1u64 << cycles {
         sha.update(salt);
         sha.update(&password);
         sha.update(&counter.to_le_bytes());
-        counter += 1;
     }
 
     key.copy_from_slice(&sha.finish());
@@ -139,7 +132,7 @@ pub fn cbc_encrypt(plain: &[u8], key: &[u8], iv: [u8; BLOCK_SIZE]) -> Result<Vec
 /// size elsewhere, so that is the caller's to apply. Use
 /// [`cbc_decrypt_pkcs7`] for data that carries PKCS#7 padding instead.
 pub fn cbc_decrypt(data: &[u8], key: &[u8], iv: [u8; BLOCK_SIZE]) -> Result<Vec<u8>> {
-    if data.len() % BLOCK_SIZE != 0 {
+    if !data.len().is_multiple_of(BLOCK_SIZE) {
         return Err(Error::malformed(format!("AES-CBC was handed {} bytes, which is not whole blocks", data.len())));
     }
 
@@ -215,7 +208,7 @@ impl<R: Read> CbcDecryptReader<R> {
             self.filled = 0;
             return Ok(());
         }
-        if got % BLOCK_SIZE != 0 {
+        if !got.is_multiple_of(BLOCK_SIZE) {
             return Err(Error::malformed(format!("7zAES stream ends {} bytes into a {BLOCK_SIZE} byte block", got % BLOCK_SIZE)).into());
         }
 

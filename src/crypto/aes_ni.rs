@@ -7,15 +7,15 @@ use std::arch::x86_64::*;
 
 use crate::crypto::aes::{Aes, BLOCK_SIZE};
 
-pub const LANES: usize = 8;
+pub(crate) const LANES: usize = 8;
 
-pub const STRIDE: usize = LANES * BLOCK_SIZE;
+pub(crate) const STRIDE: usize = LANES * BLOCK_SIZE;
 
-pub fn available() -> bool {
+pub(crate) fn available() -> bool {
     is_x86_feature_detected!("aes") && is_x86_feature_detected!("sse2")
 }
 
-pub struct AesNi {
+pub(crate) struct AesNi {
     round_keys: [__m128i; 15],
     rounds: usize,
 }
@@ -23,7 +23,7 @@ pub struct AesNi {
 unsafe impl Send for AesNi {}
 unsafe impl Sync for AesNi {}
 
-pub struct AesNiDecrypt {
+pub(crate) struct AesNiDecrypt {
     round_keys: [__m128i; 15],
     rounds: usize,
 }
@@ -32,7 +32,7 @@ unsafe impl Send for AesNiDecrypt {}
 unsafe impl Sync for AesNiDecrypt {}
 
 impl AesNiDecrypt {
-    pub fn new(key: &[u8]) -> Option<Self> {
+    pub(crate) fn new(key: &[u8]) -> Option<Self> {
         if !available() {
             return None;
         }
@@ -53,7 +53,7 @@ impl AesNiDecrypt {
         Some(AesNiDecrypt { round_keys, rounds })
     }
 
-    pub fn cbc(&self, chain: &mut [u8; BLOCK_SIZE], data: &mut [u8]) {
+    pub(crate) fn cbc(&self, chain: &mut [u8; BLOCK_SIZE], data: &mut [u8]) {
         debug_assert_eq!(data.len() % BLOCK_SIZE, 0);
         unsafe { self.cbc_impl(chain, data) }
     }
@@ -95,7 +95,7 @@ impl AesNiDecrypt {
 }
 
 impl AesNi {
-    pub fn new(key: &[u8]) -> Option<Self> {
+    pub(crate) fn new(key: &[u8]) -> Option<Self> {
         if !available() {
             return None;
         }
@@ -115,7 +115,7 @@ impl AesNi {
         Some(AesNi { round_keys, rounds })
     }
 
-    pub fn keystream(&self, counter: u128, blocks: usize, out: &mut [u8]) {
+    pub(crate) fn keystream(&self, counter: u128, blocks: usize, out: &mut [u8]) {
         debug_assert!(blocks <= LANES);
         debug_assert!(out.len() >= blocks * BLOCK_SIZE);
 

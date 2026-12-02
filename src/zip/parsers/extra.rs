@@ -4,7 +4,7 @@ use crate::utils::datetime;
 use crate::zip::spec::{U32_MAX, extra_id};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ExtraFields {
+pub(crate) struct ExtraFields {
     pub uncompressed_size: Option<u64>,
     pub compressed_size: Option<u64>,
     pub local_header_offset: Option<u64>,
@@ -21,7 +21,7 @@ pub struct ExtraFields {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-pub struct Zip64Need {
+pub(crate) struct Zip64Need {
     pub uncompressed_size: bool,
     pub compressed_size: bool,
     pub local_header_offset: bool,
@@ -29,25 +29,25 @@ pub struct Zip64Need {
 }
 
 impl Zip64Need {
-    pub fn from_central(uncompressed: u32, compressed: u32, offset: u32, disk: u16) -> Self {
+    pub(crate) fn from_central(uncompressed: u32, compressed: u32, offset: u32, disk: u16) -> Self {
         Zip64Need { uncompressed_size: uncompressed == U32_MAX, compressed_size: compressed == U32_MAX, local_header_offset: offset == U32_MAX, disk_start: disk == crate::zip::spec::U16_MAX }
     }
 
-    pub fn from_local(uncompressed: u32, compressed: u32) -> Self {
+    pub(crate) fn from_local(uncompressed: u32, compressed: u32) -> Self {
         let saturated = uncompressed == U32_MAX || compressed == U32_MAX;
         Zip64Need { uncompressed_size: saturated, compressed_size: saturated, local_header_offset: false, disk_start: false }
     }
 
-    pub fn encoded_len(&self) -> usize {
+    pub(crate) fn encoded_len(&self) -> usize {
         8 * (self.uncompressed_size as usize + self.compressed_size as usize + self.local_header_offset as usize) + 4 * self.disk_start as usize
     }
 
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         !(self.uncompressed_size || self.compressed_size || self.local_header_offset || self.disk_start)
     }
 }
 
-pub fn parse(data: &[u8], need: Zip64Need, base: u64) -> ExtraFields {
+pub(crate) fn parse(data: &[u8], need: Zip64Need, base: u64) -> ExtraFields {
     let mut out = ExtraFields::default();
     let mut cursor = Cursor::new(data, base);
 
@@ -161,7 +161,7 @@ fn parse_infozip_unix1(block: &[u8], out: &mut ExtraFields) {
     }
 }
 
-pub fn write_zip64(out: &mut Vec<u8>, need: Zip64Need, uncompressed: u64, compressed: u64, offset: u64, disk: u32) {
+pub(crate) fn write_zip64(out: &mut Vec<u8>, need: Zip64Need, uncompressed: u64, compressed: u64, offset: u64, disk: u32) {
     if need.is_empty() {
         return;
     }
@@ -182,7 +182,7 @@ pub fn write_zip64(out: &mut Vec<u8>, need: Zip64Need, uncompressed: u64, compre
     }
 }
 
-pub fn write_extended_timestamp(out: &mut Vec<u8>, mtime: i64) {
+pub(crate) fn write_extended_timestamp(out: &mut Vec<u8>, mtime: i64) {
     let flags = 0x01u8;
 
     put_u16(out, extra_id::EXTENDED_TIMESTAMP);
@@ -191,13 +191,13 @@ pub fn write_extended_timestamp(out: &mut Vec<u8>, mtime: i64) {
     put_u32(out, mtime.clamp(0, u32::MAX as i64) as u32);
 }
 
-pub fn write_aes(out: &mut Vec<u8>, aes: &AesExtra) {
+pub(crate) fn write_aes(out: &mut Vec<u8>, aes: &AesExtra) {
     put_u16(out, extra_id::AES);
     put_u16(out, 7);
     out.extend_from_slice(&aes.encode());
 }
 
-pub fn write_infozip_unix2(out: &mut Vec<u8>, uid: u32, gid: u32) {
+pub(crate) fn write_infozip_unix2(out: &mut Vec<u8>, uid: u32, gid: u32) {
     put_u16(out, extra_id::INFOZIP_UNIX2);
     put_u16(out, 11);
     out.push(1);

@@ -112,7 +112,7 @@ fn a_real_archive_rewritten_to_claim_four_gigabytes_fails_cleanly() {
     assert_eq!(&reader.header().streams.folders[0].coders[0].properties[1..5], &u32::MAX.to_le_bytes());
 
     let started = Instant::now();
-    let error = Archive::new(&bomb).extract_to(dir.join("out")).err().expect("four gigabytes is refused");
+    let error = Archive::new(&bomb).extract_to(dir.join("out")).expect_err("four gigabytes is refused");
     assert!(error.is_unsupported(), "{error}");
     assert!(started.elapsed() < Duration::from_secs(1), "refusing took {:?}", started.elapsed());
 }

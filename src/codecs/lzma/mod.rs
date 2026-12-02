@@ -2,8 +2,8 @@ pub mod alone;
 pub mod decode;
 pub mod encode;
 pub mod lzma2;
-pub mod range;
-pub mod window;
+pub(crate) mod range;
+pub(crate) mod window;
 
 use std::io::Read;
 

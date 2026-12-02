@@ -1,7 +1,7 @@
-pub mod attributes;
-pub mod parsers;
+pub(crate) mod attributes;
+pub(crate) mod parsers;
 pub mod reader;
-pub mod spec;
+pub(crate) mod spec;
 pub mod volumes;
 pub mod writer;
 

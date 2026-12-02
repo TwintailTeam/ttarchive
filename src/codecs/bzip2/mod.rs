@@ -1,4 +1,4 @@
-pub mod crc;
+pub(crate) mod crc;
 pub mod decode;
 pub mod encode;
 

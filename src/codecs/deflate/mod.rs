@@ -1,8 +1,8 @@
-pub mod bitwriter;
+pub(crate) mod bitwriter;
 pub mod compress;
-pub mod huffman;
+pub(crate) mod huffman;
 pub mod inflate;
-pub mod lz77;
+pub(crate) mod lz77;
 
 pub use compress::{DeflateEncoder, compress, compress_chunk};
 pub use inflate::{InflateReader, decompress};

@@ -56,8 +56,8 @@ pub struct EntryMeta {
     pub ctime: Option<i64>,
     pub uid: Option<u32>,
     pub gid: Option<u32>,
-    pub user: Option<String>,
-    pub group: Option<String>,
+    pub user: Option<std::sync::Arc<str>>,
+    pub group: Option<std::sync::Arc<str>>,
 }
 
 impl EntryMeta {

@@ -1,8 +1,8 @@
 pub mod bits;
 pub mod encode;
 pub mod fse;
-pub mod huffman;
-pub mod sequences;
+pub(crate) mod huffman;
+pub(crate) mod sequences;
 
 use std::io::Read;
 
@@ -511,8 +511,8 @@ fn decode_four_literal_streams(data: &[u8], table: &huffman::Table, out: &mut [u
         three[at] = decoder.next(&mut readers[2]);
     }
 
-    for at in shared..last {
-        tail[at] = decoder.next(&mut readers[3]);
+    for slot in &mut tail[shared..last] {
+        *slot = decoder.next(&mut readers[3]);
     }
 
     Ok(())

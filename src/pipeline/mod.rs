@@ -1,8 +1,8 @@
-pub mod create;
+pub(crate) mod create;
 pub mod entry;
 pub mod extract;
-pub mod layout;
-pub mod pool;
+pub(crate) mod layout;
+pub(crate) mod pool;
 pub mod sevenz;
 pub mod tarball;
 

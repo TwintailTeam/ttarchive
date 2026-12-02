@@ -83,7 +83,7 @@ impl Table {
     }
 }
 
-pub fn decompress(data: &[u8], size_hint: usize) -> Result<Vec<u8>> {
+pub(crate) fn decompress(data: &[u8], size_hint: usize) -> Result<Vec<u8>> {
     let mut bits = BitReader::new(data);
     let mut table = Table::new();
     let mut out = Vec::with_capacity(size_hint);

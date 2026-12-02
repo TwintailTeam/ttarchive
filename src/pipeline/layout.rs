@@ -6,26 +6,20 @@ use crate::pipeline::{ExtractOptions, Overwrite, UnsafeEntries};
 use crate::platform::{EntryKind, policy};
 use crate::utils::error::{Error, PathRejection, Result};
 
-#[derive(Debug, Clone)]
-pub struct Placement {
-    pub path: PathBuf,
-    pub index: usize,
-}
-
 #[derive(Debug, Clone, Copy, Default)]
-pub struct Rejected {
-    pub refused: u64,
-    pub stripped: u64,
-    pub collided: u64,
+pub(crate) struct Rejected {
+    pub(crate) refused: u64,
+    pub(crate) stripped: u64,
+    pub(crate) collided: u64,
 }
 
 impl Rejected {
-    pub fn skipped(&self) -> u64 {
+    pub(crate) fn skipped(&self) -> u64 {
         self.stripped + self.collided
     }
 }
 
-pub fn selected(name: &str, selection: &[String]) -> bool {
+pub(crate) fn selected(name: &str, selection: &[String]) -> bool {
     if selection.is_empty() {
         return true;
     }
@@ -36,11 +30,11 @@ pub fn selected(name: &str, selection: &[String]) -> bool {
     })
 }
 
-pub fn strip_depth<'a>(names: impl Iterator<Item = &'a str>, options: &ExtractOptions) -> usize {
+pub(crate) fn strip_depth<'a>(names: impl Iterator<Item = &'a str>, options: &ExtractOptions) -> usize {
     options.strip_components + usize::from(options.strip_root && has_common_root(names))
 }
 
-pub fn has_common_root<'a>(names: impl Iterator<Item = &'a str>) -> bool {
+pub(crate) fn has_common_root<'a>(names: impl Iterator<Item = &'a str>) -> bool {
     let mut root: Option<&str> = None;
     let mut nested = false;
 
@@ -61,14 +55,14 @@ pub fn has_common_root<'a>(names: impl Iterator<Item = &'a str>) -> bool {
     nested
 }
 
-pub fn strip_leading(path: &Path, count: usize) -> PathBuf {
+pub(crate) fn strip_leading(path: &Path, count: usize) -> PathBuf {
     if count == 0 {
         return path.to_path_buf();
     }
     path.components().skip(count).collect()
 }
 
-pub fn place(name: &str, strip: usize, options: &ExtractOptions, rejected: &mut Rejected) -> Result<Option<PathBuf>> {
+pub(crate) fn place(name: &str, strip: usize, options: &ExtractOptions, rejected: &mut Rejected) -> Result<Option<PathBuf>> {
     let relative = match policy::to_relative_path(name, options.name_policy) {
         Ok(path) => path,
         Err(reason) => {
@@ -89,22 +83,22 @@ pub fn place(name: &str, strip: usize, options: &ExtractOptions, rejected: &mut 
     Ok(Some(relative))
 }
 
-pub struct Claims {
+pub(crate) struct Claims {
     seen: HashMap<PathBuf, usize>,
 }
 
-pub enum Claim {
+pub(crate) enum Claim {
     Fresh,
     Replaces(usize),
     Drop,
 }
 
 impl Claims {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Claims { seen: HashMap::new() }
     }
 
-    pub fn claim(&mut self, path: &Path, slot: usize, kind: EntryKind, overwrite: Overwrite, rejected: &mut Rejected) -> Result<Claim> {
+    pub(crate) fn claim(&mut self, path: &Path, slot: usize, kind: EntryKind, overwrite: Overwrite, rejected: &mut Rejected) -> Result<Claim> {
         if kind == EntryKind::Directory {
             return Ok(Claim::Fresh);
         }
@@ -129,7 +123,7 @@ impl Default for Claims {
     }
 }
 
-pub fn check_destination(dest: &Path) -> Result<()> {
+pub(crate) fn check_destination(dest: &Path) -> Result<()> {
     if let Ok(md) = fs::symlink_metadata(dest)
         && md.is_symlink()
     {
@@ -138,7 +132,7 @@ pub fn check_destination(dest: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn create_directory(root: &Path, relative: &Path) -> Result<()> {
+pub(crate) fn create_directory(root: &Path, relative: &Path) -> Result<()> {
     let mut current = root.to_path_buf();
 
     for component in relative.components() {
@@ -166,7 +160,7 @@ pub fn create_directory(root: &Path, relative: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn should_write(path: &Path, overwrite: Overwrite) -> Result<bool> {
+pub(crate) fn should_write(path: &Path, overwrite: Overwrite) -> Result<bool> {
     match fs::symlink_metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
         Err(e) => Err(Error::from(e)),

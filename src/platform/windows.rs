@@ -22,8 +22,7 @@ fn unix_time(ticks: u64) -> Option<i64> {
     Some(crate::utils::datetime::unix_from_filetime(ticks))
 }
 
-pub fn read_meta(path: &Path) -> Result<EntryMeta> {
-    let md = fs::symlink_metadata(path)?;
+pub fn describe(md: &fs::Metadata) -> Result<EntryMeta> {
     let attrs = md.file_attributes();
 
     let kind = if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 && md.is_symlink() {
@@ -61,7 +60,7 @@ pub fn read_meta(path: &Path) -> Result<EntryMeta> {
     Ok(EntryMeta { kind, unix_mode: Some(unix_mode), dos_attrs: Some(dos_attrs), mtime: unix_time(md.last_write_time()), atime: unix_time(md.last_access_time()), ctime: unix_time(md.creation_time()), uid: None, gid: None, user: None, group: None })
 }
 
-pub fn link_identity(_path: &Path) -> Option<(u64, u64)> {
+pub fn identity(_md: &fs::Metadata) -> Option<(u64, u64)> {
     None
 }
 

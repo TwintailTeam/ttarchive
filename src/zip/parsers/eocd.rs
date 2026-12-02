@@ -5,7 +5,7 @@ use crate::utils::error::{Error, Result};
 use crate::zip::spec::{EOCD_LEN, EOCD_SIG, MAX_COMMENT_LEN, U16_MAX, U32_MAX, ZIP64_EOCD_SIG, ZIP64_LOCATOR_LEN, ZIP64_LOCATOR_SIG};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Directory {
+pub(crate) struct Directory {
     pub offset: u64,
     pub size: u64,
     pub entries: u64,
@@ -28,7 +28,7 @@ struct Eocd {
     comment_len: u16,
 }
 
-pub fn find<R: Read + Seek>(reader: &mut R) -> Result<Directory> {
+pub(crate) fn find<R: Read + Seek>(reader: &mut R) -> Result<Directory> {
     let file_len = reader.seek(SeekFrom::End(0))?;
     if file_len < EOCD_LEN as u64 {
         return Err(Error::malformed(format!("file is {file_len} bytes, too short to contain a ZIP end of central directory")));
@@ -134,7 +134,7 @@ fn read_zip64<R: Read + Seek>(reader: &mut R, eocd_offset: u64, comment: Vec<u8>
     Ok(Some(Directory { offset, size, entries, comment, zip64: true, eocd_offset, this_disk: disk, directory_disk, total_disks: total_disks.max(1) }))
 }
 
-pub fn validate_range(offset: u64, size: u64, file_len: u64) -> Result<()> {
+pub(crate) fn validate_range(offset: u64, size: u64, file_len: u64) -> Result<()> {
     let end = offset.checked_add(size).ok_or_else(|| Error::malformed("central directory offset plus size overflows"))?;
     if end > file_len {
         return Err(Error::malformed(format!("central directory runs from {offset} to {end}, past the {file_len} byte file")));

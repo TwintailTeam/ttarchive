@@ -6,6 +6,8 @@ use std::path::Path;
 use crate::codecs::{Level, bzip2, compress, gzip, lzip, lzma, xz, zstd};
 use crate::pipeline::layout::{self, Claim, Claims, Rejected};
 use crate::pipeline::{CreateOptions, CreateSummary, ExtractOptions, ExtractSummary, MEMORY_BUDGET, Restore, Stopper, pool, thread_count};
+use std::sync::Arc;
+
 use crate::platform::accounts::Accounts;
 use crate::platform::{EntryKind, EntryMeta, sys};
 use crate::tar::header::{Format, Kind};
@@ -556,12 +558,12 @@ where
     {
         let sink = Sink::open(archive, wrapper, options.level, options.threads)?;
         let mut tar = TarWriter::with_format(sink, Format::Pax);
-        let accounts = Accounts::load();
+        let mut owners = Owners::new();
 
         let mut buffer = vec![0u8; COPY_BUF];
 
         for (index, source) in sources.iter().enumerate() {
-            let named = with_owner_names(&source.meta, &accounts);
+            let named = owners.named(&source.meta);
             let (name, path, meta, size) = (&source.name, &source.path, &named, &source.size);
             reporter.start_entry(name);
 
@@ -656,7 +658,7 @@ fn find_hard_links(sources: &[crate::pipeline::create::Source]) -> HashMap<usize
         if source.meta.kind != EntryKind::File {
             continue;
         }
-        let Some(identity) = sys::link_identity(&source.path) else { continue };
+        let Some(identity) = source.identity else { continue };
 
         match first.get(&identity) {
             Some(target) => {
@@ -923,8 +925,46 @@ pub fn extract(archive: &Path, dest: &Path, wrapper: Wrapper, options: &ExtractO
     Ok(summary)
 }
 
-fn with_owner_names(meta: &EntryMeta, accounts: &Accounts) -> EntryMeta {
-    EntryMeta { user: meta.user.clone().or_else(|| meta.uid.and_then(|id| accounts.user_name(id)).map(str::to_owned)), group: meta.group.clone().or_else(|| meta.gid.and_then(|id| accounts.group_name(id)).map(str::to_owned)), ..meta.clone() }
+struct Owners {
+    accounts: Accounts,
+    user: Option<(u32, Option<Arc<str>>)>,
+    group: Option<(u32, Option<Arc<str>>)>,
+}
+
+impl Owners {
+    fn new() -> Self {
+        Owners { accounts: Accounts::load(), user: None, group: None }
+    }
+
+    fn named(&mut self, meta: &EntryMeta) -> EntryMeta {
+        let user = match meta.user.clone() {
+            Some(name) => Some(name),
+            None => match meta.uid {
+                Some(id) => {
+                    if !matches!(&self.user, Some((seen, _)) if *seen == id) {
+                        self.user = Some((id, self.accounts.user_name(id).map(Arc::from)));
+                    }
+                    self.user.as_ref().and_then(|(_, name)| name.clone())
+                }
+                None => None,
+            },
+        };
+
+        let group = match meta.group.clone() {
+            Some(name) => Some(name),
+            None => match meta.gid {
+                Some(id) => {
+                    if !matches!(&self.group, Some((seen, _)) if *seen == id) {
+                        self.group = Some((id, self.accounts.group_name(id).map(Arc::from)));
+                    }
+                    self.group.as_ref().and_then(|(_, name)| name.clone())
+                }
+                None => None,
+            },
+        };
+
+        EntryMeta { user, group, ..meta.clone() }
+    }
 }
 
 pub fn entries(archive: &Path, wrapper: Wrapper) -> Result<Vec<crate::pipeline::entry::Entry>> {

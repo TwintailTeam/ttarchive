@@ -2,20 +2,21 @@ use std::io::Read;
 
 use crate::utils::error::{Error, Result};
 
-pub const PROB_BITS: u32 = 11;
-pub const PROB_INIT: u16 = (1 << PROB_BITS) / 2;
-pub const MOVE_BITS: u32 = 5;
-pub const TOP: u32 = 1 << 24;
+pub(crate) const PROB_BITS: u32 = 11;
+pub(crate) const PROB_INIT: u16 = (1 << PROB_BITS) / 2;
+pub(crate) const MOVE_BITS: u32 = 5;
+pub(crate) const TOP: u32 = 1 << 24;
+const PROB_OFFSET: u32 = (1u32 << MOVE_BITS).wrapping_sub(1).wrapping_sub(1 << PROB_BITS);
 const IN_BUF: usize = 64 * 1024;
-pub const HEADER_LEN: usize = 5;
+pub(crate) const HEADER_LEN: usize = 5;
 
-pub type Prob = u16;
+pub(crate) type Prob = u16;
 
-pub fn probs(len: usize) -> Vec<Prob> {
+pub(crate) fn probs(len: usize) -> Vec<Prob> {
     vec![PROB_INIT; len]
 }
 
-pub struct RangeDecoder<R> {
+pub(crate) struct RangeDecoder<R> {
     inner: R,
     data: Box<[u8]>,
     pos: usize,
@@ -30,16 +31,11 @@ pub struct RangeDecoder<R> {
 const STARVED_AFTER: usize = 64;
 
 impl<R: Read> RangeDecoder<R> {
-    pub fn new(inner: R) -> Result<Self> {
+    pub(crate) fn new(inner: R) -> Result<Self> {
         RangeDecoder::with_buffer(inner, Vec::new().into_boxed_slice())
     }
 
-    /// Start a decoder that reuses `buffer` instead of allocating one.
-    ///
-    /// LZMA2 opens a decoder per chunk, so handing the previous chunk's buffer
-    /// back through [`RangeDecoder::into_buffer`] keeps a 64 KiB allocation and
-    /// its zeroing out of every chunk.
-    pub fn with_buffer(mut inner: R, buffer: Box<[u8]>) -> Result<Self> {
+    pub(crate) fn with_buffer(mut inner: R, buffer: Box<[u8]>) -> Result<Self> {
         let mut header = [0u8; 5];
         inner.read_exact(&mut header).map_err(|e| if e.kind() == std::io::ErrorKind::UnexpectedEof { Error::malformed("lzma stream is too short to start") } else { Error::Io(e) })?;
 
@@ -48,28 +44,19 @@ impl<R: Read> RangeDecoder<R> {
         Ok(RangeDecoder { inner, data, pos: 0, filled: 0, total: 0, range: u32::MAX, code: u32::from_be_bytes([header[1], header[2], header[3], header[4]]), exhausted: false, synthetic: 0 })
     }
 
-    /// Hand the input buffer back so the next decoder can reuse it.
-    pub fn into_buffer(self) -> Box<[u8]> {
+    pub(crate) fn into_buffer(self) -> Box<[u8]> {
         self.data
     }
 
-    pub fn is_finished(&self) -> bool {
-        self.code == 0
-    }
-
-    pub fn is_starved(&self) -> bool {
+    pub(crate) fn is_starved(&self) -> bool {
         self.synthetic > STARVED_AFTER
     }
 
-    pub fn consumed(&self) -> usize {
+    pub(crate) fn consumed(&self) -> usize {
         HEADER_LEN + self.total - (self.filled - self.pos)
     }
 
-    pub fn into_inner(self) -> R {
-        self.inner
-    }
-
-    pub fn into_parts(self) -> (R, Vec<u8>) {
+    pub(crate) fn into_parts(self) -> (R, Vec<u8>) {
         let leftover = self.data[self.pos..self.filled].to_vec();
         (self.inner, leftover)
     }
@@ -112,17 +99,51 @@ impl<R: Read> RangeDecoder<R> {
             }
         }
     }
+}
 
+pub(crate) struct Hot<'a, R> {
+    rc: &'a mut RangeDecoder<R>,
+    range: u32,
+    code: u32,
+}
+
+impl<R: Read> RangeDecoder<R> {
     #[inline]
-    fn normalize(&mut self) {
-        if self.range < TOP {
-            self.range <<= 8;
-            self.code = (self.code << 8) | self.byte() as u32;
-        }
+    pub(crate) fn hot(&mut self) -> Hot<'_, R> {
+        Hot { range: self.range, code: self.code, rc: self }
     }
 
     #[inline]
-    pub fn bit(&mut self, prob: &mut Prob) -> u32 {
+    pub(crate) fn bit(&mut self, prob: &mut Prob) -> u32 {
+        let mut hot = self.hot();
+        let symbol = hot.bit(prob);
+        hot.commit();
+        symbol
+    }
+}
+
+impl<R: Read> Hot<'_, R> {
+    #[inline]
+    pub(crate) fn commit(self) {
+        self.rc.range = self.range;
+        self.rc.code = self.code;
+    }
+
+    #[inline(always)]
+    pub(crate) fn is_starved(&self) -> bool {
+        self.rc.is_starved()
+    }
+
+    #[inline(always)]
+    fn normalize(&mut self) {
+        if self.range < TOP {
+            self.range <<= 8;
+            self.code = (self.code << 8) | self.rc.byte() as u32;
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn bit(&mut self, prob: &mut Prob) -> u32 {
         let value = *prob as u32;
         let bound = (self.range >> PROB_BITS) * value;
 
@@ -141,7 +162,29 @@ impl<R: Read> RangeDecoder<R> {
         symbol
     }
 
-    pub fn direct_bits(&mut self, count: u32) -> u32 {
+    #[inline(always)]
+    pub(crate) fn bit_fed(&mut self, prob: &mut Prob) -> u32 {
+        let value = *prob as u32;
+        let mut bound = (self.range >> PROB_BITS) * value;
+
+        let symbol = (self.code >= bound) as u32;
+        let mask = 0u32.wrapping_sub(symbol);
+
+        self.range &= mask;
+        bound ^= mask;
+        bound = bound.wrapping_sub(mask);
+        self.range = self.range.wrapping_add(bound);
+        bound &= mask;
+        self.code = self.code.wrapping_add(bound);
+
+        *prob = value.wrapping_sub(value.wrapping_add(PROB_OFFSET & !mask) >> MOVE_BITS) as Prob;
+
+        self.normalize();
+        symbol
+    }
+
+    #[inline(always)]
+    pub(crate) fn direct_bits(&mut self, count: u32) -> u32 {
         let mut result = 0u32;
         for _ in 0..count {
             self.range >>= 1;
@@ -154,19 +197,23 @@ impl<R: Read> RangeDecoder<R> {
         result
     }
 
-    pub fn tree(&mut self, probs: &mut [Prob], bits: u32) -> u32 {
+    #[inline(always)]
+    pub(crate) fn tree<const BITS: u32>(&mut self, probs: &mut [Prob]) -> u32 {
+        let probs = &mut probs[..1 << BITS];
         let mut node = 1u32;
-        for _ in 0..bits {
-            node = (node << 1) + self.bit(&mut probs[node as usize]);
+        for _ in 0..BITS {
+            node = (node << 1) + self.bit_fed(&mut probs[node as usize & ((1 << BITS) - 1)]);
         }
-        node - (1 << bits)
+        node - (1 << BITS)
     }
 
-    pub fn tree_reverse(&mut self, probs: &mut [Prob], bits: u32) -> u32 {
+    #[inline(always)]
+    pub(crate) fn tree_reverse<const BITS: u32>(&mut self, probs: &mut [Prob]) -> u32 {
+        let probs = &mut probs[..1 << BITS];
         let mut node = 1u32;
         let mut symbol = 0u32;
-        for i in 0..bits {
-            let bit = self.bit(&mut probs[node as usize]);
+        for i in 0..BITS {
+            let bit = self.bit_fed(&mut probs[node as usize & ((1 << BITS) - 1)]);
             node = (node << 1) + bit;
             symbol |= bit << i;
         }

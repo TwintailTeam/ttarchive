@@ -45,6 +45,8 @@ pub struct Options {
     pub encrypt_header: bool,
 }
 
+type Sealed = (Vec<u8>, Option<(Vec<u8>, u64)>);
+
 impl Default for Options {
     fn default() -> Self {
         Options { level: Level::default(), packing: Packing::default(), filter: None, block_size: Some(DEFAULT_BLOCK_SIZE), compress_header: true, password: None, encrypt_header: false }
@@ -273,7 +275,7 @@ impl<W: Write + Seek> SevenZWriter<W> {
             self.open = Some(OpenFolder { writer, coders, unpack_size: 0, substreams: Vec::new() });
         }
 
-        self.open.as_mut().ok_or_else(|| Error::malformed("internal: no folder to write into").into())
+        self.open.as_mut().ok_or_else(|| Error::malformed("internal: no folder to write into"))
     }
 
     fn packer(&self, hint: usize) -> (Packer, Vec<CoderSpec>) {
@@ -329,7 +331,7 @@ impl<W: Write + Seek> SevenZWriter<W> {
         Ok(())
     }
 
-    fn seal(&self, compressed: Vec<u8>) -> Result<(Vec<u8>, Option<(Vec<u8>, u64)>)> {
+    fn seal(&self, compressed: Vec<u8>) -> Result<Sealed> {
         let Some(password) = &self.options.password else { return Ok((compressed, None)) };
 
         let properties = sevenz_aes::Properties::generate(DEFAULT_CYCLES);

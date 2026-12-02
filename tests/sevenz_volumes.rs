@@ -124,7 +124,7 @@ fn a_missing_volume_is_named_rather_than_read_as_a_short_archive() {
 
     fs::remove_file(dir.join("split.7z.002")).unwrap();
 
-    let error = SevenZReader::open(dir.join("split.7z.001")).err().expect("a set with a hole is not an archive");
+    let error = SevenZReader::open(dir.join("split.7z.001")).expect_err("a set with a hole is not an archive");
     let text = error.to_string();
     assert!(text.contains("split.7z.002"), "the error should name the missing volume: {text}");
 }

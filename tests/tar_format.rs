@@ -126,7 +126,7 @@ fn pax_record_lengths_are_self_describing() {
 
 #[test]
 fn reads_gnu_tar_ustar_gnu_and_pax_output() {
-    if !common::gnu_tar().is_some() {
+    if common::gnu_tar().is_none() {
         eprintln!("skipping: GNU tar not installed");
         return;
     }
@@ -149,7 +149,7 @@ fn reads_gnu_tar_ustar_gnu_and_pax_output() {
 
 #[test]
 fn reads_entry_contents_written_by_gnu_tar() {
-    if !common::gnu_tar().is_some() {
+    if common::gnu_tar().is_none() {
         eprintln!("skipping: GNU tar not installed");
         return;
     }
@@ -178,7 +178,7 @@ fn reads_entry_contents_written_by_gnu_tar() {
 
 #[test]
 fn reads_names_longer_than_a_ustar_header_allows() {
-    if !common::gnu_tar().is_some() {
+    if common::gnu_tar().is_none() {
         eprintln!("skipping: GNU tar not installed");
         return;
     }
@@ -196,7 +196,7 @@ fn reads_names_longer_than_a_ustar_header_allows() {
 
 #[test]
 fn reads_symlinks_and_hardlinks() {
-    if !common::gnu_tar().is_some() || !cfg!(unix) {
+    if common::gnu_tar().is_none() || !cfg!(unix) {
         eprintln!("skipping: needs GNU tar on unix");
         return;
     }
@@ -237,7 +237,7 @@ fn reads_symlinks_and_hardlinks() {
 
 #[test]
 fn reads_a_sparse_file_written_by_gnu_tar() {
-    if !common::gnu_tar().is_some() {
+    if common::gnu_tar().is_none() {
         eprintln!("skipping: GNU tar not installed");
         return;
     }
@@ -286,7 +286,7 @@ fn reads_bsdtar_output_too() {
 
 #[test]
 fn a_truncated_archive_is_reported() {
-    if !common::gnu_tar().is_some() {
+    if common::gnu_tar().is_none() {
         eprintln!("skipping: GNU tar not installed");
         return;
     }
@@ -336,7 +336,7 @@ fn sparse_source(dir: &common::TempDir) -> Vec<u8> {
 
 #[test]
 fn reads_every_sparse_layout_gnu_tar_can_write() {
-    if !common::gnu_tar().is_some() {
+    if common::gnu_tar().is_none() {
         eprintln!("skipping: GNU tar not installed");
         return;
     }
@@ -367,7 +367,7 @@ fn reads_every_sparse_layout_gnu_tar_can_write() {
 
 #[test]
 fn a_sparse_entry_reports_the_real_size_not_the_stored_one() {
-    if !common::gnu_tar().is_some() {
+    if common::gnu_tar().is_none() {
         eprintln!("skipping: GNU tar not installed");
         return;
     }
@@ -403,7 +403,7 @@ fn we_write_sparse_entries_that_we_and_gnu_tar_both_read_back() {
     assert_eq!(back.len(), expected.len(), "wrong length after our own round trip");
     assert!(back == expected, "our own round trip put the holes in the wrong places");
 
-    if !common::gnu_tar().is_some() {
+    if common::gnu_tar().is_none() {
         eprintln!("skipping the external half: GNU tar not installed");
         return;
     }

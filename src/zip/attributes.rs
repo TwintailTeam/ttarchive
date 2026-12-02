@@ -2,7 +2,7 @@ use crate::platform::{EntryKind, EntryMeta, dos, mode};
 use crate::zip::parsers::extra::ExtraFields;
 use crate::zip::spec::host;
 
-pub fn decode(external: u32, version_made_by: u16, name_is_dir: bool, extra: &ExtraFields, dos_mtime: i64) -> EntryMeta {
+pub(crate) fn decode(external: u32, version_made_by: u16, name_is_dir: bool, extra: &ExtraFields, dos_mtime: i64) -> EntryMeta {
     let (host_system, _) = crate::zip::spec::split_version_made_by(version_made_by);
     let dos_attrs = (external & 0xff) as u8;
     let unix_mode = if host::has_unix_mode(host_system) { external >> 16 } else { 0 };
@@ -20,7 +20,7 @@ pub fn decode(external: u32, version_made_by: u16, name_is_dir: bool, extra: &Ex
     EntryMeta { kind, unix_mode: if unix_mode != 0 { Some(permissions) } else { None }, dos_attrs: if dos_attrs != 0 { Some(dos_attrs) } else { None }, mtime: extra.mtime.or(Some(dos_mtime)), atime: extra.atime, ctime: extra.ctime, uid: extra.uid, gid: extra.gid, user: None, group: None }
 }
 
-pub fn encode(meta: &EntryMeta, host_system: u8) -> u32 {
+pub(crate) fn encode(meta: &EntryMeta, host_system: u8) -> u32 {
     let mut dos_attrs = meta.dos_attrs.unwrap_or(0);
 
     if meta.kind == EntryKind::Directory {

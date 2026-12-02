@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
-pub fn fill(out: &mut [u8]) {
+pub(crate) fn fill(out: &mut [u8]) {
     #[cfg(unix)]
     {
         if fill_from_urandom(out) {

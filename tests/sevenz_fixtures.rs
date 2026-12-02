@@ -66,7 +66,7 @@ fn the_bcj2_fixture_really_uses_four_input_streams() {
     let reader = SevenZReader::open(fixture("bcj2.7z")).unwrap();
     let names: Vec<&str> = reader.header().streams.folders.iter().flat_map(|f| f.coders.iter().map(|c| c.codec.name())).collect();
 
-    assert!(names.iter().any(|n| *n == "BCJ2"), "the fixture should hold a BCJ2 folder, not {names:?}");
+    assert!(names.contains(&"BCJ2"), "the fixture should hold a BCJ2 folder, not {names:?}");
 
     let dir = TempDir::new("fx7-bcj2");
     extract(&fixture("bcj2.7z"), dir.path(), &ExtractOptions::default());

@@ -17,7 +17,7 @@ const fn build_table() -> [u32; 256] {
 }
 
 #[derive(Debug, Clone)]
-pub struct Crc {
+pub(crate) struct Crc {
     state: u32,
 }
 
@@ -28,29 +28,29 @@ impl Default for Crc {
 }
 
 impl Crc {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Crc { state: 0xFFFF_FFFF }
     }
 
-    pub fn update(&mut self, data: &[u8]) {
+    pub(crate) fn update(&mut self, data: &[u8]) {
         for &b in data {
             let index = ((self.state >> 24) ^ b as u32) as u8;
             self.state = (self.state << 8) ^ TABLE[index as usize];
         }
     }
 
-    pub fn update_run(&mut self, byte: u8, count: usize) {
+    pub(crate) fn update_run(&mut self, byte: u8, count: usize) {
         for _ in 0..count {
             let index = ((self.state >> 24) ^ byte as u32) as u8;
             self.state = (self.state << 8) ^ TABLE[index as usize];
         }
     }
 
-    pub fn finish(&self) -> u32 {
+    pub(crate) fn finish(&self) -> u32 {
         !self.state
     }
 }
 
-pub fn combine(running: u32, block: u32) -> u32 {
+pub(crate) fn combine(running: u32, block: u32) -> u32 {
     running.rotate_left(1) ^ block
 }

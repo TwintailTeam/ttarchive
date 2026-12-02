@@ -13,11 +13,11 @@ const BIN_SCALE: u32 = 1 << (INT_BITS + PERIOD_BITS);
 const EXP_ESCAPE: [u8; 16] = [25, 14, 9, 7, 5, 5, 4, 4, 4, 3, 3, 3, 2, 2, 2, 2];
 const INIT_BIN_ESC: [u16; 8] = [0x3CDD, 0x1F3F, 0x59BF, 0x48F3, 0x64A1, 0x5ABC, 0x6632, 0x6051];
 
-pub const MAX_ORDER: u32 = 64;
-pub const MIN_ORDER: u32 = 2;
+pub(crate) const MAX_ORDER: u32 = 64;
+pub(crate) const MIN_ORDER: u32 = 2;
 
-pub const SYM_END: i32 = -1;
-pub const SYM_ERROR: i32 = -2;
+pub(crate) const SYM_END: i32 = -1;
+pub(crate) const SYM_ERROR: i32 = -2;
 
 #[derive(Clone, Copy, Default)]
 struct See {
@@ -46,7 +46,7 @@ impl See {
     }
 }
 
-pub struct Ppmd7<R> {
+pub(crate) struct Ppmd7<R> {
     rc: RangeDecoder<R>,
 
     base: Vec<u8>,
@@ -85,7 +85,7 @@ pub struct Ppmd7<R> {
 }
 
 impl<R: Read> Ppmd7<R> {
-    pub fn new(inner: R, mem_size: u32, max_order: u32) -> crate::Result<Self> {
+    pub(crate) fn new(inner: R, mem_size: u32, max_order: u32) -> crate::Result<Self> {
         let align_offset = 4 - (mem_size & 3);
 
         let mut indx2units = [0u8; INDEXES];
@@ -907,15 +907,15 @@ impl<R: Read> Ppmd7<R> {
         (row, column)
     }
 
-    pub fn is_finished(&self) -> bool {
+    pub(crate) fn is_finished(&self) -> bool {
         self.rc.is_finished()
     }
 
-    pub fn ran_dry(&self) -> bool {
+    pub(crate) fn ran_dry(&self) -> bool {
         self.rc.ran_dry()
     }
 
-    pub fn decode_symbol(&mut self) -> i32 {
+    pub(crate) fn decode_symbol(&mut self) -> i32 {
         let mut char_mask = [0u8; 256];
 
         if self.num_stats(self.min_context) != 1 {

@@ -4,9 +4,9 @@ use crate::utils::error::{Error, Result};
 
 const TOP: u32 = 1 << 24;
 
-pub const BIN_SHIFT: u32 = 14;
+pub(crate) const BIN_SHIFT: u32 = 14;
 
-pub struct RangeDecoder<R> {
+pub(crate) struct RangeDecoder<R> {
     inner: R,
     range: u32,
     code: u32,
@@ -14,7 +14,7 @@ pub struct RangeDecoder<R> {
 }
 
 impl<R: Read> RangeDecoder<R> {
-    pub fn new(mut inner: R) -> Result<Self> {
+    pub(crate) fn new(mut inner: R) -> Result<Self> {
         let mut header = [0u8; 5];
         inner.read_exact(&mut header).map_err(|_| Error::malformed("ppmd stream is too short to start"))?;
 
@@ -25,11 +25,11 @@ impl<R: Read> RangeDecoder<R> {
         Ok(RangeDecoder { inner, range: u32::MAX, code: u32::from_be_bytes([header[1], header[2], header[3], header[4]]), exhausted: false })
     }
 
-    pub fn is_finished(&self) -> bool {
+    pub(crate) fn is_finished(&self) -> bool {
         self.code == 0
     }
 
-    pub fn ran_dry(&self) -> bool {
+    pub(crate) fn ran_dry(&self) -> bool {
         self.exhausted
     }
 
@@ -58,7 +58,7 @@ impl<R: Read> RangeDecoder<R> {
         }
     }
 
-    pub fn threshold(&mut self, total: u32) -> u32 {
+    pub(crate) fn threshold(&mut self, total: u32) -> u32 {
         if total == 0 {
             return 0;
         }
@@ -66,13 +66,13 @@ impl<R: Read> RangeDecoder<R> {
         self.code / self.range
     }
 
-    pub fn decode(&mut self, start: u32, size: u32) {
+    pub(crate) fn decode(&mut self, start: u32, size: u32) {
         self.code = self.code.wrapping_sub(start.wrapping_mul(self.range));
         self.range = self.range.wrapping_mul(size);
         self.normalize();
     }
 
-    pub fn decode_bit(&mut self, size0: u32) -> u32 {
+    pub(crate) fn decode_bit(&mut self, size0: u32) -> u32 {
         let bound = (self.range >> BIN_SHIFT).wrapping_mul(size0);
         let bit = if self.code < bound {
             self.range = bound;

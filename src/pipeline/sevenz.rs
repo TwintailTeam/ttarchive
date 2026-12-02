@@ -36,7 +36,7 @@ pub fn entries(archive: &Path, password: Option<&Password>) -> Result<Vec<Entry>
 
 fn meta_of(file: &FileEntry) -> EntryMeta {
     let attributes = file.attributes.unwrap_or(0);
-    let unix_mode = (attributes & crate::sevenz::spec::attribute::UNIX_EXTENSION != 0).then(|| attributes >> 16);
+    let unix_mode = (attributes & crate::sevenz::spec::attribute::UNIX_EXTENSION != 0).then_some(attributes >> 16);
 
     let kind = if file.is_directory() {
         EntryKind::Directory

@@ -2,35 +2,35 @@ use crate::tar::pax::Attributes;
 use crate::utils::error::{Error, Result};
 use crate::utils::limits;
 
-pub fn room_for(declared: u64, what: &str) -> Result<Vec<u8>> {
+pub(crate) fn room_for(declared: u64, what: &str) -> Result<Vec<u8>> {
     let len = usize::try_from(declared).map_err(|_| Error::malformed(format!("tar {what} claims {declared} bytes, more than this build can address")))?;
     limits::zeroed(len)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Segment {
-    pub offset: u64,
-    pub length: u64,
+pub(crate) struct Segment {
+    pub(crate) offset: u64,
+    pub(crate) length: u64,
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct Map {
-    pub segments: Vec<Segment>,
-    pub real_size: u64,
-    pub in_data: bool,
-    pub stored: u64,
+pub(crate) struct Map {
+    pub(crate) segments: Vec<Segment>,
+    pub(crate) real_size: u64,
+    pub(crate) in_data: bool,
+    pub(crate) stored: u64,
 }
 
 impl Map {
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.segments.is_empty()
     }
 
-    pub fn stored_size(&self) -> u64 {
+    pub(crate) fn stored_size(&self) -> u64 {
         self.segments.iter().map(|s| s.length).sum()
     }
 
-    pub fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         let mut reach = 0u64;
         for segment in &self.segments {
             if segment.offset < reach {
@@ -45,7 +45,7 @@ impl Map {
     }
 }
 
-pub fn from_pax(attributes: &Attributes) -> Result<Option<Map>> {
+pub(crate) fn from_pax(attributes: &Attributes) -> Result<Option<Map>> {
     if attributes.number("GNU.sparse.major") == Some(1) {
         let real_size = attributes.number("GNU.sparse.realsize").ok_or_else(|| Error::malformed("a PAX 1.0 sparse entry gives no real size"))?;
         return Ok(Some(Map { segments: Vec::new(), real_size, in_data: true, stored: 0 }));
@@ -91,7 +91,7 @@ fn numbers_of(attributes: &Attributes, key: &str) -> Result<Vec<u64>> {
     attributes.all(key).map(|raw| std::str::from_utf8(raw).ok().and_then(|text| text.trim().parse::<u64>().ok()).ok_or_else(|| Error::malformed(format!("tar sparse record {key} is not a number")))).collect()
 }
 
-pub fn from_data(data: &[u8], real_size: u64) -> Result<(Map, usize)> {
+pub(crate) fn from_data(data: &[u8], real_size: u64) -> Result<(Map, usize)> {
     let mut at = 0usize;
     let mut next = || -> Result<u64> {
         let end = data[at..].iter().position(|&b| b == b'\n').ok_or_else(|| Error::malformed("a PAX 1.0 sparse map ends mid-number"))?;
@@ -124,7 +124,7 @@ const BLOCK: usize = 512;
 
 const MIN_HOLE: usize = BLOCK;
 
-pub fn scan(data: &[u8]) -> Map {
+pub(crate) fn scan(data: &[u8]) -> Map {
     let mut segments: Vec<Segment> = Vec::new();
     let mut at = 0usize;
 
@@ -157,7 +157,7 @@ fn zeros_from(data: &[u8], at: usize) -> usize {
     data[at..].iter().take_while(|&&b| b == 0).count()
 }
 
-pub fn to_data(map: &Map) -> Vec<u8> {
+pub(crate) fn to_data(map: &Map) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(map.segments.len().to_string().as_bytes());
     out.push(b'\n');
@@ -173,7 +173,7 @@ pub fn to_data(map: &Map) -> Vec<u8> {
     out
 }
 
-pub fn gather(map: &Map, data: &[u8]) -> Vec<u8> {
+pub(crate) fn gather(map: &Map, data: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(map.stored_size() as usize);
     for segment in &map.segments {
         let start = segment.offset as usize;
@@ -182,12 +182,12 @@ pub fn gather(map: &Map, data: &[u8]) -> Vec<u8> {
     out
 }
 
-pub fn worth_it(map: &Map, data: &[u8]) -> bool {
+pub(crate) fn worth_it(map: &Map, data: &[u8]) -> bool {
     let stored = map.stored_size() as usize + to_data(map).len();
     stored + BLOCK < data.len()
 }
 
-pub fn from_gnu_header(header: &[u8; BLOCK]) -> Result<(Map, bool)> {
+pub(crate) fn from_gnu_header(header: &[u8; BLOCK]) -> Result<(Map, bool)> {
     let real_size = crate::tar::header::parse_numeric(&header[483..495], "gnu sparse real size").unwrap_or(0);
 
     let mut segments = Vec::new();
@@ -197,7 +197,7 @@ pub fn from_gnu_header(header: &[u8; BLOCK]) -> Result<(Map, bool)> {
     Ok((map, header[482] != 0))
 }
 
-pub fn from_gnu_extension(block: &[u8; BLOCK], map: &mut Map) -> Result<bool> {
+pub(crate) fn from_gnu_extension(block: &[u8; BLOCK], map: &mut Map) -> Result<bool> {
     take_segments(&block[..504], &mut map.segments)?;
     Ok(block[504] != 0)
 }
@@ -214,7 +214,7 @@ fn take_segments(area: &[u8], into: &mut Vec<Segment>) -> Result<()> {
     Ok(())
 }
 
-pub fn expand(map: &Map, stored: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn expand(map: &Map, stored: &[u8]) -> Result<Vec<u8>> {
     map.validate()?;
 
     let mut out = room_for(map.real_size, "sparse entry")?;

@@ -1,4 +1,4 @@
-pub mod central;
-pub mod eocd;
-pub mod extra;
-pub mod local;
+pub(crate) mod central;
+pub(crate) mod eocd;
+pub(crate) mod extra;
+pub(crate) mod local;

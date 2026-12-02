@@ -1,6 +1,6 @@
 use std::io::Read;
 
-use crate::codecs::lzma::range::{PROB_INIT, Prob, RangeDecoder, probs};
+use crate::codecs::lzma::range::{Hot, PROB_INIT, Prob, RangeDecoder, probs};
 use crate::codecs::lzma::window::Window;
 use crate::utils::error::{Error, Result};
 
@@ -61,14 +61,15 @@ impl LenDecoder {
         LenDecoder { choice: PROB_INIT, choice2: PROB_INIT, low: probs((1 << MAX_POS_BITS) * 8), mid: probs((1 << MAX_POS_BITS) * 8), high: probs(256) }
     }
 
-    fn decode<R: Read>(&mut self, rc: &mut RangeDecoder<R>, pos_state: usize) -> u32 {
+    #[inline(always)]
+    fn decode<R: Read>(&mut self, rc: &mut Hot<'_, R>, pos_state: usize) -> u32 {
         if rc.bit(&mut self.choice) == 0 {
-            return rc.tree(&mut self.low[pos_state * 8..pos_state * 8 + 8], 3);
+            return rc.tree::<3>(&mut self.low[pos_state * 8..pos_state * 8 + 8]);
         }
         if rc.bit(&mut self.choice2) == 0 {
-            return 8 + rc.tree(&mut self.mid[pos_state * 8..pos_state * 8 + 8], 3);
+            return 8 + rc.tree::<3>(&mut self.mid[pos_state * 8..pos_state * 8 + 8]);
         }
-        16 + rc.tree(&mut self.high, 8)
+        16 + rc.tree::<8>(&mut self.high)
     }
 }
 
@@ -123,7 +124,14 @@ impl LzmaCore {
         self.reps = [0; 4];
     }
 
-    pub fn decode<R: Read>(&mut self, rc: &mut RangeDecoder<R>, window: &mut Window, limit: u64) -> Result<Stop> {
+    pub(crate) fn decode<R: Read>(&mut self, rc: &mut RangeDecoder<R>, window: &mut Window, limit: u64) -> Result<Stop> {
+        let mut hot = rc.hot();
+        let outcome = self.run(&mut hot, window, limit);
+        hot.commit();
+        outcome
+    }
+
+    fn run<R: Read>(&mut self, rc: &mut Hot<'_, R>, window: &mut Window, limit: u64) -> Result<Stop> {
         while window.total() < limit {
             if rc.is_starved() {
                 return Err(Error::malformed("lzma stream ends before the size it declares"));
@@ -190,7 +198,8 @@ impl LzmaCore {
         Ok(Stop::Limit)
     }
 
-    fn literal<R: Read>(&mut self, rc: &mut RangeDecoder<R>, window: &mut Window) -> Result<()> {
+    #[inline(always)]
+    fn literal<R: Read>(&mut self, rc: &mut Hot<'_, R>, window: &mut Window) -> Result<()> {
         let previous = window.last();
         let low_bits = (window.total() as u32) & ((1 << self.props.lp) - 1);
         let context = ((low_bits << self.props.lc) + (previous as u32 >> (8 - self.props.lc))) as usize;
@@ -200,20 +209,24 @@ impl LzmaCore {
         let table = &mut self.model.literal[0x300 * context..0x300 * (context + 1)];
         let mut symbol = 1u32;
 
-        if let Some(mut match_byte) = matched {
-            loop {
-                let match_bit = (match_byte >> 7) as u32 & 1;
-                match_byte <<= 1;
-                let bit = rc.bit(&mut table[(((1 + match_bit) << 8) + symbol) as usize]);
-                symbol = (symbol << 1) | bit;
-                if match_bit != bit || symbol >= 0x100 {
-                    break;
+        match matched {
+            Some(byte) => {
+                let mut match_byte = byte as u32;
+                let mut offs = 0x100u32;
+                for _ in 0..8 {
+                    match_byte <<= 1;
+                    let chosen = offs;
+                    offs &= match_byte;
+                    let bit = rc.bit_fed(&mut table[(offs + chosen + symbol) as usize]);
+                    symbol = (symbol << 1) | bit;
+                    offs ^= chosen & 0u32.wrapping_sub(bit ^ 1);
                 }
             }
-        }
-
-        while symbol < 0x100 {
-            symbol = (symbol << 1) | rc.bit(&mut table[symbol as usize]);
+            None => {
+                for _ in 0..8 {
+                    symbol = (symbol << 1) | rc.bit_fed(&mut table[symbol as usize]);
+                }
+            }
         }
 
         window.push(symbol as u8);
@@ -227,9 +240,10 @@ impl LzmaCore {
         Ok(())
     }
 
-    fn distance<R: Read>(&mut self, rc: &mut RangeDecoder<R>, len: u32) -> u32 {
+    #[inline(always)]
+    fn distance<R: Read>(&mut self, rc: &mut Hot<'_, R>, len: u32) -> u32 {
         let len_state = (len as usize).min(LEN_TO_POS_STATES - 1);
-        let slot = rc.tree(&mut self.model.pos_slot[len_state * 64..len_state * 64 + 64], 6);
+        let slot = rc.tree::<6>(&mut self.model.pos_slot[len_state * 64..len_state * 64 + 64]);
 
         if slot < 4 {
             return slot;
@@ -240,10 +254,17 @@ impl LzmaCore {
 
         if slot < END_POS_MODEL_INDEX {
             let base = (dist - slot) as usize;
-            dist += rc.tree_reverse(&mut self.model.pos_special[base..], direct_bits);
+            let special = &mut self.model.pos_special[base..];
+            dist += match direct_bits {
+                1 => rc.tree_reverse::<1>(special),
+                2 => rc.tree_reverse::<2>(special),
+                3 => rc.tree_reverse::<3>(special),
+                4 => rc.tree_reverse::<4>(special),
+                _ => rc.tree_reverse::<5>(special),
+            };
         } else {
             dist += rc.direct_bits(direct_bits - ALIGN_BITS) << ALIGN_BITS;
-            dist += rc.tree_reverse(&mut self.model.pos_align, ALIGN_BITS);
+            dist += rc.tree_reverse::<ALIGN_BITS>(&mut self.model.pos_align);
         }
 
         dist

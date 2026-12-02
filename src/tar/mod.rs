@@ -1,7 +1,7 @@
 pub mod header;
 pub mod pax;
 pub mod reader;
-pub mod sparse;
+pub(crate) mod sparse;
 pub mod writer;
 
 pub use header::{Format, Header, Kind};

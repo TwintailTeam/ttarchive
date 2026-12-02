@@ -308,7 +308,7 @@ fn list(archive: Archive, args: &Args) -> Result<(), Failure> {
 }
 
 fn formats() -> Result<(), Failure> {
-    println!("{:<10} {:<9} {}", "format", "write", "names");
+    println!("{:<10} {:<9} names", "format", "write");
     for kind in ArchiveType::ALL {
         let writes = if kind.can_write() { "yes" } else { "read only" };
         println!("{:<10} {:<9} {}", kind.extension(), writes, kind.extensions().join(" "));

@@ -1,7 +1,7 @@
-pub mod bits;
-pub mod implode;
-pub mod reduce;
-pub mod shrink;
+pub(crate) mod bits;
+pub(crate) mod implode;
+pub(crate) mod reduce;
+pub(crate) mod shrink;
 
 use crate::codecs::Method;
 use crate::utils::error::Result;
