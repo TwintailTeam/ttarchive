@@ -27,9 +27,7 @@ fn check(out: &Path) {
     assert_eq!(fs::read(out.join("src/nested/small.txt")).unwrap(), b"a few bytes");
 }
 
-fn extract_to(archive: &Path, dest: &Path, options: &ExtractOptions) -> ExtractSummary {
-    sevenz::extract(archive, dest, options, &Reporter::disabled()).unwrap_or_else(|e| panic!("{}: {e}", archive.display()))
-}
+fn extract_to(archive: &Path, dest: &Path, options: &ExtractOptions) -> ExtractSummary { sevenz::extract(archive, dest, options, &Reporter::disabled()).unwrap_or_else(|e| panic!("{}: {e}", archive.display())) }
 
 #[test]
 fn a_volume_set_is_written_as_numbered_pieces_with_no_file_under_the_plain_name() {

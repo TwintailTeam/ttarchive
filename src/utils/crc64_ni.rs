@@ -38,14 +38,10 @@ pub fn available() -> bool {
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-fn detected() -> bool {
-    is_x86_feature_detected!("pclmulqdq") && is_x86_feature_detected!("sse2")
-}
+fn detected() -> bool { is_x86_feature_detected!("pclmulqdq") && is_x86_feature_detected!("sse2") }
 
 #[cfg(target_arch = "aarch64")]
-fn detected() -> bool {
-    std::arch::is_aarch64_feature_detected!("pmull") && std::arch::is_aarch64_feature_detected!("neon")
-}
+fn detected() -> bool { std::arch::is_aarch64_feature_detected!("pmull") && std::arch::is_aarch64_feature_detected!("neon") }
 
 fn agrees() -> bool {
     let mut data = [0u8; MIN_BYTES * 3];

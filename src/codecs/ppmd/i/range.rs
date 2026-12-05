@@ -29,17 +29,11 @@ impl<R: Read> RangeDecoder<R> {
     }
 
     #[inline]
-    pub(crate) fn range(&self) -> u32 {
-        self.range
-    }
+    pub(crate) fn range(&self) -> u32 { self.range }
     #[inline]
-    pub(crate) fn code(&self) -> u32 {
-        self.code
-    }
+    pub(crate) fn code(&self) -> u32 { self.code }
     #[inline]
-    pub(crate) fn set_range(&mut self, range: u32) {
-        self.range = range;
-    }
+    pub(crate) fn set_range(&mut self, range: u32) { self.range = range; }
 
     fn byte(&mut self) -> u8 {
         if self.exhausted {
@@ -70,9 +64,7 @@ impl<R: Read> RangeDecoder<R> {
     }
 
     #[inline]
-    pub(crate) fn normalize_remote(&mut self) {
-        self.normalize();
-    }
+    pub(crate) fn normalize_remote(&mut self) { self.normalize(); }
 
     #[inline]
     pub(crate) fn threshold(&mut self, total: u32) -> u32 {

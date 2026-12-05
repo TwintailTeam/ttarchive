@@ -45,22 +45,16 @@ pub(crate) struct MatchFinder {
 }
 
 impl MatchFinder {
-    pub(crate) fn new(level: Level) -> Self {
-        MatchFinder::sized(level, HASH_BITS, MAX_DISTANCE)
-    }
+    pub(crate) fn new(level: Level) -> Self { MatchFinder::sized(level, HASH_BITS, MAX_DISTANCE) }
 
     pub(crate) fn for_input(level: Level, len: usize) -> Self {
         let wanted = len.max(256).next_power_of_two().trailing_zeros().min(HASH_BITS);
         MatchFinder::sized(level, wanted.max(10), MAX_DISTANCE.min(len.max(256).next_power_of_two()))
     }
 
-    pub(crate) fn sized_placeholder() -> Self {
-        MatchFinder { head: Vec::new(), prev: Vec::new(), config: Config::for_level(Level::None), base: 0, span: 0, hash_bits: 0 }
-    }
+    pub(crate) fn sized_placeholder() -> Self { MatchFinder { head: Vec::new(), prev: Vec::new(), config: Config::for_level(Level::None), base: 0, span: 0, hash_bits: 0 } }
 
-    fn sized(level: Level, hash_bits: u32, chain: usize) -> Self {
-        MatchFinder { head: vec![NIL; 1usize << hash_bits], prev: vec![NIL; chain], config: Config::for_level(level), base: 0, span: 0, hash_bits }
-    }
+    fn sized(level: Level, hash_bits: u32, chain: usize) -> Self { MatchFinder { head: vec![NIL; 1usize << hash_bits], prev: vec![NIL; chain], config: Config::for_level(level), base: 0, span: 0, hash_bits } }
 
     fn begin_block(&mut self, len: usize) {
         let advance = self.span as i64 + 1;

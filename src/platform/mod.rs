@@ -61,17 +61,11 @@ pub struct EntryMeta {
 }
 
 impl EntryMeta {
-    pub fn file() -> Self {
-        EntryMeta { kind: EntryKind::File, unix_mode: None, dos_attrs: None, mtime: None, atime: None, ctime: None, uid: None, gid: None, user: None, group: None }
-    }
+    pub fn file() -> Self { EntryMeta { kind: EntryKind::File, unix_mode: None, dos_attrs: None, mtime: None, atime: None, ctime: None, uid: None, gid: None, user: None, group: None } }
 
-    pub fn directory() -> Self {
-        EntryMeta { kind: EntryKind::Directory, ..EntryMeta::file() }
-    }
+    pub fn directory() -> Self { EntryMeta { kind: EntryKind::Directory, ..EntryMeta::file() } }
 
-    pub fn symlink() -> Self {
-        EntryMeta { kind: EntryKind::Symlink, ..EntryMeta::file() }
-    }
+    pub fn symlink() -> Self { EntryMeta { kind: EntryKind::Symlink, ..EntryMeta::file() } }
 
     pub fn effective_mode(&self) -> u32 {
         match self.unix_mode.map(|m| m & mode::PERM_MASK) {
@@ -112,6 +106,4 @@ fn system_time(seconds: i64) -> Option<std::time::SystemTime> {
     if seconds >= 0 { std::time::UNIX_EPOCH.checked_add(offset) } else { std::time::UNIX_EPOCH.checked_sub(offset) }
 }
 
-pub(crate) fn times_not_representable(error: &std::io::Error) -> bool {
-    matches!(error.kind(), std::io::ErrorKind::InvalidInput | std::io::ErrorKind::Unsupported)
-}
+pub(crate) fn times_not_representable(error: &std::io::Error) -> bool { matches!(error.kind(), std::io::ErrorKind::InvalidInput | std::io::ErrorKind::Unsupported) }

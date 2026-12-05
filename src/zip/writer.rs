@@ -71,17 +71,11 @@ impl<S: Sink> ZipWriter<S> {
         Ok(ZipWriter { sink: CountingWriter::new(sink, start), records: Vec::new(), comment: Vec::new(), level: Level::default(), method: None, encryption: None })
     }
 
-    pub fn set_level(&mut self, level: Level) {
-        self.level = level;
-    }
+    pub fn set_level(&mut self, level: Level) { self.level = level; }
 
-    pub fn set_method(&mut self, method: Option<Method>) {
-        self.method = method;
-    }
+    pub fn set_method(&mut self, method: Option<Method>) { self.method = method; }
 
-    pub fn set_encryption(&mut self, password: Password, encryption: Encryption) {
-        self.encryption = Some((password, encryption));
-    }
+    pub fn set_encryption(&mut self, password: Password, encryption: Encryption) { self.encryption = Some((password, encryption)); }
 
     pub fn set_comment(&mut self, comment: impl Into<Vec<u8>>) {
         let mut c = comment.into();
@@ -89,13 +83,9 @@ impl<S: Sink> ZipWriter<S> {
         self.comment = c;
     }
 
-    pub fn len(&self) -> usize {
-        self.records.len()
-    }
+    pub fn len(&self) -> usize { self.records.len() }
 
-    pub fn is_empty(&self) -> bool {
-        self.records.is_empty()
-    }
+    pub fn is_empty(&self) -> bool { self.records.is_empty() }
 
     pub fn add_directory(&mut self, name: &str, meta: &EntryMeta) -> Result<()> {
         let mut name = name.replace('\\', "/");
@@ -257,9 +247,7 @@ impl<S: Sink> ZipWriter<S> {
         Ok(())
     }
 
-    pub fn add_prepared(&mut self, prepared: PreparedEntry) -> Result<()> {
-        self.write_entry(&prepared.name, &prepared.meta, prepared.method, &prepared.data, prepared.crc32, prepared.uncompressed_size)
-    }
+    pub fn add_prepared(&mut self, prepared: PreparedEntry) -> Result<()> { self.write_entry(&prepared.name, &prepared.meta, prepared.method, &prepared.data, prepared.crc32, prepared.uncompressed_size) }
 
     fn write_entry(&mut self, name: &str, meta: &EntryMeta, method: Method, data: &[u8], crc32: u32, uncompressed_size: u64) -> Result<()> {
         let is_dir = meta.kind == EntryKind::Directory;
@@ -546,9 +534,7 @@ fn encode_name(name: &str, is_dir: bool) -> (Vec<u8>, bool) {
     (name.into_bytes(), needs_utf8)
 }
 
-fn needs_zip64(compressed: u64, uncompressed: u64, offset: u64) -> bool {
-    compressed >= U32_MAX as u64 || uncompressed >= U32_MAX as u64 || offset >= U32_MAX as u64
-}
+fn needs_zip64(compressed: u64, uncompressed: u64, offset: u64) -> bool { compressed >= U32_MAX as u64 || uncompressed >= U32_MAX as u64 || offset >= U32_MAX as u64 }
 
 fn version_needed(method: Method, zip64: bool, aes: bool) -> u16 {
     let mut needed = method.version_needed();
@@ -561,14 +547,8 @@ fn version_needed(method: Method, zip64: bool, aes: bool) -> u16 {
     needed
 }
 
-fn clamp32(value: u64, zip64: bool) -> u32 {
-    if zip64 { U32_MAX } else { value as u32 }
-}
+fn clamp32(value: u64, zip64: bool) -> u32 { if zip64 { U32_MAX } else { value as u32 } }
 
-fn saturate32(value: u64) -> u32 {
-    if value >= U32_MAX as u64 { U32_MAX } else { value as u32 }
-}
+fn saturate32(value: u64) -> u32 { if value >= U32_MAX as u64 { U32_MAX } else { value as u32 } }
 
-fn saturate16(value: u64) -> u16 {
-    if value >= U16_MAX as u64 { U16_MAX } else { value as u16 }
-}
+fn saturate16(value: u64) -> u16 { if value >= U16_MAX as u64 { U16_MAX } else { value as u16 } }

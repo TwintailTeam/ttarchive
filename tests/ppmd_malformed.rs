@@ -26,9 +26,7 @@ fn decode_h(bytes: &[u8], order: u32, mem_size: u32, expected: u64) -> (Vec<u8>,
     }
 }
 
-fn decode_i(bytes: &[u8], expected: u64) -> Result<Vec<u8>, String> {
-    ppmd::i::decompress(bytes, expected).map_err(|e| e.to_string())
-}
+fn decode_i(bytes: &[u8], expected: u64) -> Result<Vec<u8>, String> { ppmd::i::decompress(bytes, expected).map_err(|e| e.to_string()) }
 
 fn packed_ppmd_folder(dir: &TempDir) -> (Vec<u8>, u64, Vec<u8>) {
     dir.write("src/prose.txt", compressible(20_000));

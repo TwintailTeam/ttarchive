@@ -14,9 +14,7 @@ fn run(tool: &str, args: &[&str], input: &[u8], dir: &common::TempDir) -> Vec<u8
     out.stdout
 }
 
-fn payloads() -> Vec<(&'static str, Vec<u8>)> {
-    vec![("empty", Vec::new()), ("one byte", vec![7]), ("runs", vec![b'q'; 300_000]), ("text", common::compressible(200_000)), ("noise", common::pseudo_random(150_000, 17)), ("all bytes", (0..=255u8).cycle().take(100_000).collect())]
-}
+fn payloads() -> Vec<(&'static str, Vec<u8>)> { vec![("empty", Vec::new()), ("one byte", vec![7]), ("runs", vec![b'q'; 300_000]), ("text", common::compressible(200_000)), ("noise", common::pseudo_random(150_000, 17)), ("all bytes", (0..=255u8).cycle().take(100_000).collect())] }
 
 #[test]
 fn lzma_alone_reads_what_the_lzma_tool_writes() {

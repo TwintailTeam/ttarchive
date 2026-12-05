@@ -13,17 +13,11 @@ use ttarchive::{Archive, Password};
 
 const CODERS: [&str; 9] = ["plain", "header-compressed", "bcj2", "ppmd", "bzip2", "deflate", "copy", "arm64", "delta"];
 
-fn fixture(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sevenz").join(name)
-}
+fn fixture(name: &str) -> PathBuf { Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sevenz").join(name) }
 
-fn expected() -> BTreeMap<String, Vec<u8>> {
-    BTreeMap::from([("src/prose.txt".to_string(), compressible(12_000)), ("src/noise.bin".to_string(), pseudo_random(8_000, 9)), ("src/nested/small.txt".to_string(), b"a few bytes".to_vec()), ("src/empty.txt".to_string(), Vec::new())])
-}
+fn expected() -> BTreeMap<String, Vec<u8>> { BTreeMap::from([("src/prose.txt".to_string(), compressible(12_000)), ("src/noise.bin".to_string(), pseudo_random(8_000, 9)), ("src/nested/small.txt".to_string(), b"a few bytes".to_vec()), ("src/empty.txt".to_string(), Vec::new())]) }
 
-fn extract(archive: &Path, dest: &Path, options: &ExtractOptions) -> ExtractSummary {
-    sevenz::extract(archive, dest, options, &Reporter::disabled()).unwrap_or_else(|e| panic!("{}: {e}", archive.display()))
-}
+fn extract(archive: &Path, dest: &Path, options: &ExtractOptions) -> ExtractSummary { sevenz::extract(archive, dest, options, &Reporter::disabled()).unwrap_or_else(|e| panic!("{}: {e}", archive.display())) }
 
 fn check(out: &Path) {
     for (name, bytes) in expected() {

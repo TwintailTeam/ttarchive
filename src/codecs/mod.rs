@@ -100,9 +100,7 @@ impl Method {
     }
 
     /// Whether this build can write this method, not just read it.
-    pub fn can_encode(self) -> bool {
-        matches!(self, Method::Store | Method::Deflate | Method::Bzip2)
-    }
+    pub fn can_encode(self) -> bool { matches!(self, Method::Store | Method::Deflate | Method::Bzip2) }
 }
 
 /// How hard to work at compressing.

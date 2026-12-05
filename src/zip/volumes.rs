@@ -25,21 +25,13 @@ pub struct VolumeLayout {
 }
 
 impl VolumeLayout {
-    pub fn single(len: u64) -> Self {
-        VolumeLayout { starts: vec![0], lengths: vec![len], scheme: Scheme::Single }
-    }
+    pub fn single(len: u64) -> Self { VolumeLayout { starts: vec![0], lengths: vec![len], scheme: Scheme::Single } }
 
-    pub fn count(&self) -> usize {
-        self.starts.len()
-    }
+    pub fn count(&self) -> usize { self.starts.len() }
 
-    pub fn scheme(&self) -> Scheme {
-        self.scheme
-    }
+    pub fn scheme(&self) -> Scheme { self.scheme }
 
-    pub fn total_len(&self) -> u64 {
-        self.starts.last().copied().unwrap_or(0) + self.lengths.last().copied().unwrap_or(0)
-    }
+    pub fn total_len(&self) -> u64 { self.starts.last().copied().unwrap_or(0) + self.lengths.last().copied().unwrap_or(0) }
 
     pub fn global_offset(&self, disk: u32, offset: u64) -> Result<u64> {
         match self.scheme {
@@ -94,21 +86,13 @@ impl VolumeSet {
         Ok(VolumeSet { paths: vec![path.to_path_buf()], layout: VolumeLayout::single(len) })
     }
 
-    pub fn paths(&self) -> &[PathBuf] {
-        &self.paths
-    }
+    pub fn paths(&self) -> &[PathBuf] { &self.paths }
 
-    pub fn layout(&self) -> &VolumeLayout {
-        &self.layout
-    }
+    pub fn layout(&self) -> &VolumeLayout { &self.layout }
 
-    pub fn is_multi_volume(&self) -> bool {
-        self.paths.len() > 1
-    }
+    pub fn is_multi_volume(&self) -> bool { self.paths.len() > 1 }
 
-    pub fn open(&self) -> Result<SegmentedReader> {
-        SegmentedReader::open(self.paths.clone(), self.layout.clone())
-    }
+    pub fn open(&self) -> Result<SegmentedReader> { SegmentedReader::open(self.paths.clone(), self.layout.clone()) }
 }
 
 fn canonical_base(path: &Path) -> PathBuf {
@@ -212,13 +196,9 @@ pub struct SegmentedReader {
 }
 
 impl SegmentedReader {
-    fn open(paths: Vec<PathBuf>, layout: VolumeLayout) -> Result<Self> {
-        Ok(SegmentedReader { paths, layout, open: None, position: 0 })
-    }
+    fn open(paths: Vec<PathBuf>, layout: VolumeLayout) -> Result<Self> { Ok(SegmentedReader { paths, layout, open: None, position: 0 }) }
 
-    pub fn layout(&self) -> &VolumeLayout {
-        &self.layout
-    }
+    pub fn layout(&self) -> &VolumeLayout { &self.layout }
 
     fn volume_at(&self, offset: u64) -> Option<usize> {
         if offset >= self.layout.total_len() {
@@ -240,9 +220,7 @@ impl SegmentedReader {
 }
 
 impl VolumeLayout {
-    fn locate_index(&self, global: u64) -> usize {
-        self.starts.partition_point(|&s| s <= global).saturating_sub(1)
-    }
+    fn locate_index(&self, global: u64) -> usize { self.starts.partition_point(|&s| s <= global).saturating_sub(1) }
 }
 
 impl Read for SegmentedReader {
@@ -297,34 +275,22 @@ pub trait Sink: Write + Seek {
         Ok(())
     }
 
-    fn locate(&self, global: u64) -> (u32, u64) {
-        (0, global)
-    }
+    fn locate(&self, global: u64) -> (u32, u64) { (0, global) }
 
-    fn disks(&self) -> u32 {
-        1
-    }
+    fn disks(&self) -> u32 { 1 }
 }
 
 #[derive(Debug)]
 pub struct SingleSink<W>(pub W);
 
 impl<W: Write> Write for SingleSink<W> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.write(buf)
-    }
-    fn write_all(&mut self, buf: &[u8]) -> io::Result<()> {
-        self.0.write_all(buf)
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        self.0.flush()
-    }
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> { self.0.write(buf) }
+    fn write_all(&mut self, buf: &[u8]) -> io::Result<()> { self.0.write_all(buf) }
+    fn flush(&mut self) -> io::Result<()> { self.0.flush() }
 }
 
 impl<W: Seek> Seek for SingleSink<W> {
-    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
-        self.0.seek(from)
-    }
+    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> { self.0.seek(from) }
 }
 
 impl<W: Write + Seek> Sink for SingleSink<W> {}
@@ -364,13 +330,9 @@ impl VolumeSink {
         Ok(())
     }
 
-    fn current_len(&self) -> u64 {
-        self.lengths.last().copied().unwrap_or(0)
-    }
+    fn current_len(&self) -> u64 { self.lengths.last().copied().unwrap_or(0) }
 
-    fn total_len(&self) -> u64 {
-        self.starts.last().copied().unwrap_or(0) + self.current_len()
-    }
+    fn total_len(&self) -> u64 { self.starts.last().copied().unwrap_or(0) + self.current_len() }
 
     pub fn finish(mut self) -> Result<Vec<PathBuf>> {
         if self.files.len() == 1 {
@@ -391,9 +353,7 @@ impl VolumeSink {
         Ok(std::mem::take(&mut self.paths))
     }
 
-    fn volume_at(&self, offset: u64) -> usize {
-        self.starts.partition_point(|&s| s <= offset).saturating_sub(1)
-    }
+    fn volume_at(&self, offset: u64) -> usize { self.starts.partition_point(|&s| s <= offset).saturating_sub(1) }
 }
 
 impl Write for VolumeSink {
@@ -474,7 +434,5 @@ impl Sink for VolumeSink {
         (index as u32, global - self.starts[index])
     }
 
-    fn disks(&self) -> u32 {
-        self.files.len().max(1) as u32
-    }
+    fn disks(&self) -> u32 { self.files.len().max(1) as u32 }
 }

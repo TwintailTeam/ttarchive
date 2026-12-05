@@ -144,9 +144,7 @@ impl Scratch {
 }
 
 impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
+    fn drop(&mut self) { let _ = fs::remove_file(&self.path); }
 }
 
 enum Source {
@@ -251,79 +249,39 @@ trait Encoding: Sized {
 }
 
 impl Encoding for lzma::alone::Writer<BufWriter<File>> {
-    fn start(out: BufWriter<File>, depth: usize, level: Level) -> Result<Self> {
-        lzma::alone::Writer::new(out, depth, level)
-    }
-    fn push(&mut self, bytes: &[u8]) -> Result<()> {
-        lzma::alone::Writer::push(self, bytes)
-    }
-    fn finish(self) -> Result<BufWriter<File>> {
-        lzma::alone::Writer::finish(self)
-    }
+    fn start(out: BufWriter<File>, depth: usize, level: Level) -> Result<Self> { lzma::alone::Writer::new(out, depth, level) }
+    fn push(&mut self, bytes: &[u8]) -> Result<()> { lzma::alone::Writer::push(self, bytes) }
+    fn finish(self) -> Result<BufWriter<File>> { lzma::alone::Writer::finish(self) }
 
-    fn once(plain: &[u8], depth: usize, level: Level) -> Result<Vec<u8>> {
-        lzma::alone::compress_at(plain, depth, level)
-    }
-    fn threshold(level: Level) -> usize {
-        lzma::encode::dictionary_at(usize::MAX, level) as usize
-    }
+    fn once(plain: &[u8], depth: usize, level: Level) -> Result<Vec<u8>> { lzma::alone::compress_at(plain, depth, level) }
+    fn threshold(level: Level) -> usize { lzma::encode::dictionary_at(usize::MAX, level) as usize }
 }
 
 impl Encoding for zstd::encode::Writer<BufWriter<File>> {
-    fn start(out: BufWriter<File>, depth: usize, _level: Level) -> Result<Self> {
-        zstd::encode::Writer::new(out, true, depth)
-    }
-    fn push(&mut self, bytes: &[u8]) -> Result<()> {
-        zstd::encode::Writer::push(self, bytes)
-    }
-    fn finish(self) -> Result<BufWriter<File>> {
-        zstd::encode::Writer::finish(self)
-    }
+    fn start(out: BufWriter<File>, depth: usize, _level: Level) -> Result<Self> { zstd::encode::Writer::new(out, true, depth) }
+    fn push(&mut self, bytes: &[u8]) -> Result<()> { zstd::encode::Writer::push(self, bytes) }
+    fn finish(self) -> Result<BufWriter<File>> { zstd::encode::Writer::finish(self) }
 
-    fn once(plain: &[u8], depth: usize, _level: Level) -> Result<Vec<u8>> {
-        zstd::encode::compress_at(plain, true, depth)
-    }
-    fn threshold(_level: Level) -> usize {
-        zstd::encode::WINDOW_SIZE
-    }
+    fn once(plain: &[u8], depth: usize, _level: Level) -> Result<Vec<u8>> { zstd::encode::compress_at(plain, true, depth) }
+    fn threshold(_level: Level) -> usize { zstd::encode::WINDOW_SIZE }
 }
 
 impl Encoding for lzip::Writer<BufWriter<File>> {
-    fn start(out: BufWriter<File>, depth: usize, level: Level) -> Result<Self> {
-        lzip::Writer::new(out, depth, level)
-    }
-    fn push(&mut self, bytes: &[u8]) -> Result<()> {
-        lzip::Writer::push(self, bytes)
-    }
-    fn finish(self) -> Result<BufWriter<File>> {
-        lzip::Writer::finish(self)
-    }
+    fn start(out: BufWriter<File>, depth: usize, level: Level) -> Result<Self> { lzip::Writer::new(out, depth, level) }
+    fn push(&mut self, bytes: &[u8]) -> Result<()> { lzip::Writer::push(self, bytes) }
+    fn finish(self) -> Result<BufWriter<File>> { lzip::Writer::finish(self) }
 
-    fn once(plain: &[u8], depth: usize, level: Level) -> Result<Vec<u8>> {
-        lzip::compress_at(plain, depth, level)
-    }
-    fn threshold(level: Level) -> usize {
-        lzma::encode::dictionary_at(usize::MAX, level) as usize
-    }
+    fn once(plain: &[u8], depth: usize, level: Level) -> Result<Vec<u8>> { lzip::compress_at(plain, depth, level) }
+    fn threshold(level: Level) -> usize { lzma::encode::dictionary_at(usize::MAX, level) as usize }
 }
 
 impl Encoding for xz::encode::Writer<BufWriter<File>> {
-    fn start(out: BufWriter<File>, depth: usize, level: Level) -> Result<Self> {
-        xz::encode::Writer::new(out, depth, level)
-    }
-    fn push(&mut self, bytes: &[u8]) -> Result<()> {
-        xz::encode::Writer::push(self, bytes)
-    }
-    fn finish(self) -> Result<BufWriter<File>> {
-        xz::encode::Writer::finish(self)
-    }
+    fn start(out: BufWriter<File>, depth: usize, level: Level) -> Result<Self> { xz::encode::Writer::new(out, depth, level) }
+    fn push(&mut self, bytes: &[u8]) -> Result<()> { xz::encode::Writer::push(self, bytes) }
+    fn finish(self) -> Result<BufWriter<File>> { xz::encode::Writer::finish(self) }
 
-    fn once(plain: &[u8], depth: usize, level: Level) -> Result<Vec<u8>> {
-        xz::encode::compress_at(plain, depth, level)
-    }
-    fn threshold(level: Level) -> usize {
-        lzma::encode::dictionary_at(usize::MAX, level) as usize
-    }
+    fn once(plain: &[u8], depth: usize, level: Level) -> Result<Vec<u8>> { xz::encode::compress_at(plain, depth, level) }
+    fn threshold(level: Level) -> usize { lzma::encode::dictionary_at(usize::MAX, level) as usize }
 }
 
 struct Staged<E: Encoding> {
@@ -335,9 +293,7 @@ struct Staged<E: Encoding> {
 }
 
 impl<E: Encoding> Staged<E> {
-    fn new(file: BufWriter<File>, depth: usize, level: Level) -> Self {
-        Staged { held: Vec::new(), stream: None, file: Some(file), depth, level }
-    }
+    fn new(file: BufWriter<File>, depth: usize, level: Level) -> Self { Staged { held: Vec::new(), stream: None, file: Some(file), depth, level } }
 
     fn push(&mut self, bytes: &[u8]) -> Result<()> {
         if let Some(stream) = &mut self.stream {
@@ -454,9 +410,7 @@ impl Write for Parallel {
         Ok(buf.len())
     }
 
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
+    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
 }
 
 enum Sink {
@@ -646,9 +600,7 @@ fn refuse_options_a_tarball_cannot_keep(options: &CreateOptions) -> Result<()> {
     Ok(())
 }
 
-fn collect(base: &Path, path: &Path, out: &mut Vec<crate::pipeline::create::Source>, options: &CreateOptions, specials: &mut u64) -> Result<()> {
-    crate::pipeline::create::collect(path, base, out, options, specials)
-}
+fn collect(base: &Path, path: &Path, out: &mut Vec<crate::pipeline::create::Source>, options: &CreateOptions, specials: &mut u64) -> Result<()> { crate::pipeline::create::collect(path, base, out, options, specials) }
 
 fn find_hard_links(sources: &[crate::pipeline::create::Source]) -> HashMap<usize, String> {
     let mut first: HashMap<(u64, u64), &str> = HashMap::new();
@@ -932,9 +884,7 @@ struct Owners {
 }
 
 impl Owners {
-    fn new() -> Self {
-        Owners { accounts: Accounts::load(), user: None, group: None }
-    }
+    fn new() -> Self { Owners { accounts: Accounts::load(), user: None, group: None } }
 
     fn named(&mut self, meta: &EntryMeta) -> EntryMeta {
         let user = match meta.user.clone() {
@@ -981,9 +931,7 @@ pub fn entries(archive: &Path, wrapper: Wrapper) -> Result<Vec<crate::pipeline::
     Ok(out)
 }
 
-fn is_archive_root(name: &str) -> bool {
-    matches!(name.trim_end_matches('/'), "" | ".")
-}
+fn is_archive_root(name: &str) -> bool { matches!(name.trim_end_matches('/'), "" | ".") }
 
 struct Scanned {
     name: String,
@@ -1014,6 +962,4 @@ fn scan<R: Read>(plain: R) -> Result<Vec<Scanned>> {
     Ok(found)
 }
 
-pub fn label(wrapper: Wrapper) -> &'static str {
-    wrapper.name()
-}
+pub fn label(wrapper: Wrapper) -> &'static str { wrapper.name() }

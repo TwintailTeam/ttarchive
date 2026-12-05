@@ -5,17 +5,11 @@ use crate::utils::progress::Reporter;
 
 pub const COPY_BUF: usize = 128 * 1024;
 
-pub fn open(path: &std::path::Path) -> io::Result<std::fs::File> {
-    named(std::fs::File::open(path), path)
-}
+pub fn open(path: &std::path::Path) -> io::Result<std::fs::File> { named(std::fs::File::open(path), path) }
 
-pub fn create(path: &std::path::Path) -> io::Result<std::fs::File> {
-    named(std::fs::File::create(path), path)
-}
+pub fn create(path: &std::path::Path) -> io::Result<std::fs::File> { named(std::fs::File::create(path), path) }
 
-pub fn named<T>(result: io::Result<T>, path: &std::path::Path) -> io::Result<T> {
-    result.map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))
-}
+pub fn named<T>(result: io::Result<T>, path: &std::path::Path) -> io::Result<T> { result.map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display()))) }
 
 #[derive(Debug)]
 pub struct Limited<R> {
@@ -24,21 +18,13 @@ pub struct Limited<R> {
 }
 
 impl<R: Read> Limited<R> {
-    pub fn new(inner: R, limit: u64) -> Self {
-        Limited { inner, remaining: limit }
-    }
+    pub fn new(inner: R, limit: u64) -> Self { Limited { inner, remaining: limit } }
 
-    pub fn remaining(&self) -> u64 {
-        self.remaining
-    }
+    pub fn remaining(&self) -> u64 { self.remaining }
 
-    pub fn into_inner(self) -> R {
-        self.inner
-    }
+    pub fn into_inner(self) -> R { self.inner }
 
-    pub fn get_mut(&mut self) -> &mut R {
-        &mut self.inner
-    }
+    pub fn get_mut(&mut self) -> &mut R { &mut self.inner }
 }
 
 impl<R: Read> Read for Limited<R> {
@@ -78,21 +64,13 @@ pub struct CrcReader<R> {
 }
 
 impl<R: Read> CrcReader<R> {
-    pub fn new(inner: R) -> Self {
-        CrcReader { inner, crc: Crc32::new(), count: 0 }
-    }
+    pub fn new(inner: R) -> Self { CrcReader { inner, crc: Crc32::new(), count: 0 } }
 
-    pub fn crc(&self) -> u32 {
-        self.crc.finish()
-    }
+    pub fn crc(&self) -> u32 { self.crc.finish() }
 
-    pub fn count(&self) -> u64 {
-        self.count
-    }
+    pub fn count(&self) -> u64 { self.count }
 
-    pub fn into_inner(self) -> R {
-        self.inner
-    }
+    pub fn into_inner(self) -> R { self.inner }
 }
 
 impl<R: Read> Read for CrcReader<R> {
@@ -112,21 +90,13 @@ pub struct CrcWriter<W> {
 }
 
 impl<W: Write> CrcWriter<W> {
-    pub fn new(inner: W) -> Self {
-        CrcWriter { inner, crc: Crc32::new(), count: 0 }
-    }
+    pub fn new(inner: W) -> Self { CrcWriter { inner, crc: Crc32::new(), count: 0 } }
 
-    pub fn crc(&self) -> u32 {
-        self.crc.finish()
-    }
+    pub fn crc(&self) -> u32 { self.crc.finish() }
 
-    pub fn count(&self) -> u64 {
-        self.count
-    }
+    pub fn count(&self) -> u64 { self.count }
 
-    pub fn into_inner(self) -> W {
-        self.inner
-    }
+    pub fn into_inner(self) -> W { self.inner }
 }
 
 impl<W: Write> Write for CrcWriter<W> {
@@ -137,9 +107,7 @@ impl<W: Write> Write for CrcWriter<W> {
         Ok(n)
     }
 
-    fn flush(&mut self) -> io::Result<()> {
-        self.inner.flush()
-    }
+    fn flush(&mut self) -> io::Result<()> { self.inner.flush() }
 }
 
 #[derive(Debug)]
@@ -149,21 +117,13 @@ pub struct CountingWriter<W> {
 }
 
 impl<W: Write> CountingWriter<W> {
-    pub fn new(inner: W, start: u64) -> Self {
-        CountingWriter { inner, offset: start }
-    }
+    pub fn new(inner: W, start: u64) -> Self { CountingWriter { inner, offset: start } }
 
-    pub fn offset(&self) -> u64 {
-        self.offset
-    }
+    pub fn offset(&self) -> u64 { self.offset }
 
-    pub fn into_inner(self) -> W {
-        self.inner
-    }
+    pub fn into_inner(self) -> W { self.inner }
 
-    pub fn get_mut(&mut self) -> &mut W {
-        &mut self.inner
-    }
+    pub fn get_mut(&mut self) -> &mut W { &mut self.inner }
 }
 
 impl<W: Write> Write for CountingWriter<W> {
@@ -179,9 +139,7 @@ impl<W: Write> Write for CountingWriter<W> {
         Ok(())
     }
 
-    fn flush(&mut self) -> io::Result<()> {
-        self.inner.flush()
-    }
+    fn flush(&mut self) -> io::Result<()> { self.inner.flush() }
 }
 
 #[derive(Debug)]
@@ -191,13 +149,9 @@ pub struct ProgressWriter<W> {
 }
 
 impl<W: Write> ProgressWriter<W> {
-    pub fn new(inner: W, reporter: Reporter) -> Self {
-        ProgressWriter { inner, reporter }
-    }
+    pub fn new(inner: W, reporter: Reporter) -> Self { ProgressWriter { inner, reporter } }
 
-    pub fn into_inner(self) -> W {
-        self.inner
-    }
+    pub fn into_inner(self) -> W { self.inner }
 }
 
 impl<W: Write> Write for ProgressWriter<W> {
@@ -207,9 +161,7 @@ impl<W: Write> Write for ProgressWriter<W> {
         Ok(n)
     }
 
-    fn flush(&mut self) -> io::Result<()> {
-        self.inner.flush()
-    }
+    fn flush(&mut self) -> io::Result<()> { self.inner.flush() }
 }
 
 #[derive(Debug)]
@@ -226,9 +178,7 @@ impl<R: Read + Seek> SectionReader<R> {
         Ok(SectionReader { inner, start, len, pos: 0 })
     }
 
-    pub fn remaining(&self) -> u64 {
-        self.len - self.pos
-    }
+    pub fn remaining(&self) -> u64 { self.len - self.pos }
 }
 
 impl<R: Read + Seek> Read for SectionReader<R> {

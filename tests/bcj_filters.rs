@@ -1,3 +1,4 @@
+#![allow(clippy::chunks_exact_to_as_chunks, reason = "mirrors the crate-level allow in src/lib.rs")]
 mod common;
 
 use ttarchive::codecs::bcj;

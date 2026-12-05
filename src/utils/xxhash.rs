@@ -13,15 +13,11 @@ pub struct XxHash64 {
 }
 
 impl Default for XxHash64 {
-    fn default() -> Self {
-        Self::new(0)
-    }
+    fn default() -> Self { Self::new(0) }
 }
 
 impl XxHash64 {
-    pub fn new(seed: u64) -> Self {
-        XxHash64 { lanes: [seed.wrapping_add(PRIME1).wrapping_add(PRIME2), seed.wrapping_add(PRIME2), seed, seed.wrapping_sub(PRIME1)], buffer: [0u8; 32], buffered: 0, total: 0, seed }
-    }
+    pub fn new(seed: u64) -> Self { XxHash64 { lanes: [seed.wrapping_add(PRIME1).wrapping_add(PRIME2), seed.wrapping_add(PRIME2), seed, seed.wrapping_sub(PRIME1)], buffer: [0u8; 32], buffered: 0, total: 0, seed } }
 
     pub fn hash(data: &[u8]) -> u64 {
         let mut state = XxHash64::new(0);
@@ -109,16 +105,10 @@ impl XxHash64 {
 }
 
 #[inline(always)]
-fn word(block: &[u8], at: usize) -> u64 {
-    u64::from_le_bytes(block[at..at + 8].try_into().unwrap_or([0; 8]))
-}
+fn word(block: &[u8], at: usize) -> u64 { u64::from_le_bytes(block[at..at + 8].try_into().unwrap_or([0; 8])) }
 
 #[inline(always)]
-fn round(lane: u64, value: u64) -> u64 {
-    lane.wrapping_add(value.wrapping_mul(PRIME2)).rotate_left(31).wrapping_mul(PRIME1)
-}
+fn round(lane: u64, value: u64) -> u64 { lane.wrapping_add(value.wrapping_mul(PRIME2)).rotate_left(31).wrapping_mul(PRIME1) }
 
 #[inline(always)]
-fn merge(hash: u64, lane: u64) -> u64 {
-    (hash ^ round(0, lane)).wrapping_mul(PRIME1).wrapping_add(PRIME4)
-}
+fn merge(hash: u64, lane: u64) -> u64 { (hash ^ round(0, lane)).wrapping_mul(PRIME1).wrapping_add(PRIME4) }

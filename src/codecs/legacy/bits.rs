@@ -8,9 +8,7 @@ pub(crate) struct BitReader<'a> {
 }
 
 impl<'a> BitReader<'a> {
-    pub(crate) fn new(data: &'a [u8]) -> Self {
-        BitReader { data, pos: 0, accumulator: 0, held: 0 }
-    }
+    pub(crate) fn new(data: &'a [u8]) -> Self { BitReader { data, pos: 0, accumulator: 0, held: 0 } }
 
     pub(crate) fn bits(&mut self, count: u32) -> Option<u32> {
         while self.held < count {
@@ -25,11 +23,7 @@ impl<'a> BitReader<'a> {
         Some(value)
     }
 
-    pub(crate) fn bit(&mut self) -> Option<u32> {
-        self.bits(1)
-    }
+    pub(crate) fn bit(&mut self) -> Option<u32> { self.bits(1) }
 
-    pub(crate) fn need(&mut self, count: u32, what: &str) -> Result<u32> {
-        self.bits(count).ok_or_else(|| Error::malformed(format!("stream ends in the middle of {what}")))
-    }
+    pub(crate) fn need(&mut self, count: u32, what: &str) -> Result<u32> { self.bits(count).ok_or_else(|| Error::malformed(format!("stream ends in the middle of {what}"))) }
 }

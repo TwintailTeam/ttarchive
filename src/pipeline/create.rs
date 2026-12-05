@@ -218,9 +218,7 @@ struct Batch<'a> {
 }
 
 impl<'a> Batch<'a> {
-    fn new(sources: &'a [Source], indices: &'a [usize], method: Method, level: Level, threads: usize, reporter: &'a Reporter) -> Self {
-        Batch { sources, indices, method, level, threads, reporter, next: 0, ready: std::collections::VecDeque::new() }
-    }
+    fn new(sources: &'a [Source], indices: &'a [usize], method: Method, level: Level, threads: usize, reporter: &'a Reporter) -> Self { Batch { sources, indices, method, level, threads, reporter, next: 0, ready: std::collections::VecDeque::new() } }
 
     fn take(&mut self) -> Result<PreparedEntry> {
         if self.ready.is_empty() {
@@ -376,6 +374,4 @@ fn walk(path: &Path, name: String, out: &mut Vec<Source>, options: &CreateOption
 }
 
 #[cold]
-fn unportable(path: &Path) -> Error {
-    Error::malformed(format!("cannot store {} under a portable entry name", path.display()))
-}
+fn unportable(path: &Path) -> Error { Error::malformed(format!("cannot store {} under a portable entry name", path.display())) }

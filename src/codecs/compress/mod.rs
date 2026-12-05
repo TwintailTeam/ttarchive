@@ -12,9 +12,7 @@ const FIRST_FREE: u16 = 257;
 const BLOCK_MODE: u8 = 0x80;
 const MAX_BITS_MASK: u8 = 0x1f;
 
-pub fn is_compress(prefix: &[u8]) -> bool {
-    prefix.len() >= 2 && prefix[..2] == MAGIC
-}
+pub fn is_compress(prefix: &[u8]) -> bool { prefix.len() >= 2 && prefix[..2] == MAGIC }
 
 struct Lzw {
     prefix: Vec<u16>,
@@ -108,9 +106,7 @@ pub struct Reader<R> {
 }
 
 impl<R: Read> Reader<R> {
-    pub fn new(inner: R) -> Self {
-        Reader { inner, state: None, input: Vec::new(), bit_pos: 0, dropped_bits: 0, out: Vec::new(), read: 0, finished: false }
-    }
+    pub fn new(inner: R) -> Self { Reader { inner, state: None, input: Vec::new(), bit_pos: 0, dropped_bits: 0, out: Vec::new(), read: 0, finished: false } }
 
     fn have(&mut self, bits: usize) -> Result<bool> {
         loop {

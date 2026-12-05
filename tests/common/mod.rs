@@ -9,9 +9,7 @@ pub struct TempDir {
 }
 
 impl TempDir {
-    pub fn new(tag: &str) -> Self {
-        Self::new_in(std::env::temp_dir(), tag)
-    }
+    pub fn new(tag: &str) -> Self { Self::new_in(std::env::temp_dir(), tag) }
 
     pub fn new_in(base: impl AsRef<Path>, tag: &str) -> Self {
         static COUNTER: AtomicU32 = AtomicU32::new(0);
@@ -22,13 +20,9 @@ impl TempDir {
         TempDir { path }
     }
 
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
+    pub fn path(&self) -> &Path { &self.path }
 
-    pub fn join(&self, rel: impl AsRef<Path>) -> PathBuf {
-        self.path.join(rel)
-    }
+    pub fn join(&self, rel: impl AsRef<Path>) -> PathBuf { self.path.join(rel) }
 
     pub fn write(&self, rel: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> PathBuf {
         let target = self.join(rel);
@@ -41,9 +35,7 @@ impl TempDir {
 }
 
 impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
-    }
+    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.path); }
 }
 
 pub fn pseudo_random(len: usize, seed: u32) -> Vec<u8> {
@@ -61,13 +53,9 @@ pub fn compressible(len: usize) -> Vec<u8> {
     phrase.iter().copied().cycle().take(len).collect()
 }
 
-pub fn filled(len: usize, byte: u8) -> Vec<u8> {
-    vec![byte; len]
-}
+pub fn filled(len: usize, byte: u8) -> Vec<u8> { vec![byte; len] }
 
-pub fn two_symbol(len: usize, seed: u32) -> Vec<u8> {
-    pseudo_random(len, seed).into_iter().map(|b| if b & 1 == 0 { b'a' } else { b'b' }).collect()
-}
+pub fn two_symbol(len: usize, seed: u32) -> Vec<u8> { pseudo_random(len, seed).into_iter().map(|b| if b & 1 == 0 { b'a' } else { b'b' }).collect() }
 
 pub fn call_heavy(len: usize) -> Vec<u8> {
     let mut out = Vec::with_capacity(len + 5);
@@ -155,13 +143,9 @@ pub fn resolve(tool: &str) -> String {
     candidates.iter().find(|candidate| runs(candidate)).map_or_else(|| tool.to_string(), |found| found.to_string())
 }
 
-pub fn have(tool: &str) -> bool {
-    runs(&resolve(tool))
-}
+pub fn have(tool: &str) -> bool { runs(&resolve(tool)) }
 
-pub fn gnu_tar() -> Option<String> {
-    ["tar", "gtar"].into_iter().find(|program| Command::new(program).arg("--version").stdin(Stdio::null()).output().is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains("GNU tar"))).map(String::from)
-}
+pub fn gnu_tar() -> Option<String> { ["tar", "gtar"].into_iter().find(|program| Command::new(program).arg("--version").stdin(Stdio::null()).output().is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains("GNU tar"))).map(String::from) }
 
 pub fn skip(tool: &str) {
     eprintln!("skipping: {tool} is not installed");

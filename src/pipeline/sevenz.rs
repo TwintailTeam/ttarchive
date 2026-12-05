@@ -467,13 +467,9 @@ fn packing_for(options: &CreateOptions) -> Result<Packing> {
     }
 }
 
-fn write_options(options: &CreateOptions, packing: Packing) -> Options {
-    Options { level: options.level, packing, filter: None, block_size: Some(DEFAULT_BLOCK_SIZE), compress_header: true, encrypt_header: options.password.is_some(), password: options.password.clone() }
-}
+fn write_options(options: &CreateOptions, packing: Packing) -> Options { Options { level: options.level, packing, filter: None, block_size: Some(DEFAULT_BLOCK_SIZE), compress_header: true, encrypt_header: options.password.is_some(), password: options.password.clone() } }
 
-fn item(source: &create::Source, attributes: u32) -> Item {
-    Item { name: source.name.trim_end_matches('/').to_string(), mtime: source.meta.mtime, attributes: Some(attributes) }
-}
+fn item(source: &create::Source, attributes: u32) -> Item { Item { name: source.name.trim_end_matches('/').to_string(), mtime: source.meta.mtime, attributes: Some(attributes) } }
 
 fn attributes_of(meta: &EntryMeta) -> u32 {
     let kind = match meta.kind {

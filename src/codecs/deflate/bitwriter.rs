@@ -6,9 +6,7 @@ pub(crate) struct BitWriter {
 }
 
 impl BitWriter {
-    pub(crate) fn with_capacity(capacity: usize) -> Self {
-        BitWriter { out: Vec::with_capacity(capacity), acc: 0, count: 0 }
-    }
+    pub(crate) fn with_capacity(capacity: usize) -> Self { BitWriter { out: Vec::with_capacity(capacity), acc: 0, count: 0 } }
 
     #[inline]
     pub(crate) fn write_bits(&mut self, value: u32, n: u32) {
@@ -46,7 +44,5 @@ impl BitWriter {
         std::mem::take(&mut self.out)
     }
 
-    pub(crate) fn drain_complete_bytes(&mut self) -> Vec<u8> {
-        std::mem::take(&mut self.out)
-    }
+    pub(crate) fn drain_complete_bytes(&mut self) -> Vec<u8> { std::mem::take(&mut self.out) }
 }

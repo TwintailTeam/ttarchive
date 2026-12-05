@@ -131,17 +131,14 @@ pub(crate) fn decompress(data: &[u8], flags: u16, size_hint: usize) -> Result<Ve
             return Err(Error::malformed(format!("implode match reaches {distance} bytes back, past the {} produced", out.len())));
         }
 
-        let mut source = out.len() - distance;
-        for _ in 0..length {
+        let start = out.len() - distance;
+        for source in start..start + length {
             let byte = out[source];
             out.push(byte);
-            source += 1;
         }
     }
 
     Ok(out)
 }
 
-fn reverse_bits(value: u32, count: u32) -> u32 {
-    value.reverse_bits() >> (32 - count)
-}
+fn reverse_bits(value: u32, count: u32) -> u32 { value.reverse_bits() >> (32 - count) }

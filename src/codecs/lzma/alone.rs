@@ -39,9 +39,7 @@ pub fn is_alone(prefix: &[u8]) -> bool {
 
 const DEFAULT_PROPS: Properties = Properties { lc: 3, lp: 0, pb: 2, dict_size: 1 << 23 };
 
-pub fn compress(data: &[u8], depth: usize) -> Result<Vec<u8>> {
-    compress_at(data, depth, crate::codecs::Level::Default)
-}
+pub fn compress(data: &[u8], depth: usize) -> Result<Vec<u8>> { compress_at(data, depth, crate::codecs::Level::Default) }
 
 pub struct Writer<W: Write> {
     coder: encode::RangeEncoder<W>,

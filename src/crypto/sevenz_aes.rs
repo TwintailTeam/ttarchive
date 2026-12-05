@@ -46,9 +46,7 @@ impl Properties {
         Ok(Properties { cycles, salt: rest[..salt_len].to_vec(), iv })
     }
 
-    pub fn key(&self, password: &Password) -> [u8; 32] {
-        derive_key(password, &self.salt, self.cycles)
-    }
+    pub fn key(&self, password: &Password) -> [u8; 32] { derive_key(password, &self.salt, self.cycles) }
 }
 
 pub fn derive_key(password: &Password, salt: &[u8], cycles: u8) -> [u8; 32] {
@@ -73,9 +71,7 @@ pub fn derive_key(password: &Password, salt: &[u8], cycles: u8) -> [u8; 32] {
     key
 }
 
-fn utf16le(password: &Password) -> Vec<u8> {
-    String::from_utf8_lossy(password.as_bytes()).encode_utf16().flat_map(u16::to_le_bytes).collect()
-}
+fn utf16le(password: &Password) -> Vec<u8> { String::from_utf8_lossy(password.as_bytes()).encode_utf16().flat_map(u16::to_le_bytes).collect() }
 
 impl Properties {
     pub fn generate(cycles: u8) -> Self {
@@ -190,9 +186,7 @@ impl<R: Read> CbcDecryptReader<R> {
         Ok(CbcDecryptReader { inner, cipher, buffer: vec![0u8; CHUNK], at: 0, filled: 0, done: false })
     }
 
-    pub fn is_hardware_accelerated(&self) -> bool {
-        self.cipher.is_hardware_accelerated()
-    }
+    pub fn is_hardware_accelerated(&self) -> bool { self.cipher.is_hardware_accelerated() }
 
     fn next_chunk(&mut self) -> std::io::Result<()> {
         let mut got = 0usize;

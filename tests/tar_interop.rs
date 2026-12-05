@@ -9,9 +9,7 @@ use ttarchive::{Archive, ArchiveType};
 
 const WRITABLE: [(ArchiveType, &str); 7] = [(ArchiveType::Tar, "w.tar"), (ArchiveType::TarGz, "w.tar.gz"), (ArchiveType::TarBz2, "w.tar.bz2"), (ArchiveType::TarXz, "w.tar.xz"), (ArchiveType::TarZst, "w.tar.zst"), (ArchiveType::TarLzma, "w.tar.lzma"), (ArchiveType::TarLz, "w.tar.lz")];
 
-fn without_lzip() -> impl Iterator<Item = (ArchiveType, &'static str)> {
-    WRITABLE.into_iter().filter(|(kind, _)| *kind != ArchiveType::TarLz)
-}
+fn without_lzip() -> impl Iterator<Item = (ArchiveType, &'static str)> { WRITABLE.into_iter().filter(|(kind, _)| *kind != ArchiveType::TarLz) }
 
 fn run(dir: &Path, program: &str, args: &[&str]) -> (bool, String) {
     let output = Command::new(common::resolve(program)).args(args).current_dir(dir).output().unwrap_or_else(|e| panic!("failed to run {program}: {e}"));

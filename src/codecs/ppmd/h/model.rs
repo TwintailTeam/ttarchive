@@ -131,87 +131,47 @@ impl<R: Read> Ppmd7<R> {
     }
 
     #[inline]
-    fn u8_at(&self, at: u32) -> u8 {
-        self.base[at as usize]
-    }
+    fn u8_at(&self, at: u32) -> u8 { self.base[at as usize] }
     #[inline]
-    fn set_u8(&mut self, at: u32, v: u8) {
-        self.base[at as usize] = v;
-    }
+    fn set_u8(&mut self, at: u32, v: u8) { self.base[at as usize] = v; }
     #[inline]
-    fn u16_at(&self, at: u32) -> u16 {
-        u16::from_le_bytes([self.base[at as usize], self.base[at as usize + 1]])
-    }
+    fn u16_at(&self, at: u32) -> u16 { u16::from_le_bytes([self.base[at as usize], self.base[at as usize + 1]]) }
     #[inline]
-    fn set_u16(&mut self, at: u32, v: u16) {
-        self.base[at as usize..at as usize + 2].copy_from_slice(&v.to_le_bytes());
-    }
+    fn set_u16(&mut self, at: u32, v: u16) { self.base[at as usize..at as usize + 2].copy_from_slice(&v.to_le_bytes()); }
     #[inline]
-    fn u32_at(&self, at: u32) -> u32 {
-        u32::from_le_bytes(self.base[at as usize..at as usize + 4].try_into().expect("four bytes"))
-    }
+    fn u32_at(&self, at: u32) -> u32 { u32::from_le_bytes(self.base[at as usize..at as usize + 4].try_into().expect("four bytes")) }
     #[inline]
-    fn set_u32(&mut self, at: u32, v: u32) {
-        self.base[at as usize..at as usize + 4].copy_from_slice(&v.to_le_bytes());
-    }
+    fn set_u32(&mut self, at: u32, v: u32) { self.base[at as usize..at as usize + 4].copy_from_slice(&v.to_le_bytes()); }
 
     #[inline]
-    fn num_stats(&self, c: u32) -> u32 {
-        self.u16_at(c) as u32
-    }
+    fn num_stats(&self, c: u32) -> u32 { self.u16_at(c) as u32 }
     #[inline]
-    fn set_num_stats(&mut self, c: u32, v: u32) {
-        self.set_u16(c, v as u16);
-    }
+    fn set_num_stats(&mut self, c: u32, v: u32) { self.set_u16(c, v as u16); }
     #[inline]
-    fn summ_freq(&self, c: u32) -> u32 {
-        self.u16_at(c + 2) as u32
-    }
+    fn summ_freq(&self, c: u32) -> u32 { self.u16_at(c + 2) as u32 }
     #[inline]
-    fn set_summ_freq(&mut self, c: u32, v: u32) {
-        self.set_u16(c + 2, v as u16);
-    }
+    fn set_summ_freq(&mut self, c: u32, v: u32) { self.set_u16(c + 2, v as u16); }
     #[inline]
-    fn stats(&self, c: u32) -> u32 {
-        self.u32_at(c + 4)
-    }
+    fn stats(&self, c: u32) -> u32 { self.u32_at(c + 4) }
     #[inline]
-    fn set_stats(&mut self, c: u32, v: u32) {
-        self.set_u32(c + 4, v);
-    }
+    fn set_stats(&mut self, c: u32, v: u32) { self.set_u32(c + 4, v); }
     #[inline]
-    fn suffix(&self, c: u32) -> u32 {
-        self.u32_at(c + 8)
-    }
+    fn suffix(&self, c: u32) -> u32 { self.u32_at(c + 8) }
     #[inline]
-    fn set_suffix(&mut self, c: u32, v: u32) {
-        self.set_u32(c + 8, v);
-    }
+    fn set_suffix(&mut self, c: u32, v: u32) { self.set_u32(c + 8, v); }
     #[inline]
-    fn one_state(&self, c: u32) -> u32 {
-        c + 2
-    }
+    fn one_state(&self, c: u32) -> u32 { c + 2 }
 
     #[inline]
-    fn sym(&self, s: u32) -> u8 {
-        self.u8_at(s)
-    }
+    fn sym(&self, s: u32) -> u8 { self.u8_at(s) }
     #[inline]
-    fn set_sym(&mut self, s: u32, v: u8) {
-        self.set_u8(s, v);
-    }
+    fn set_sym(&mut self, s: u32, v: u8) { self.set_u8(s, v); }
     #[inline]
-    fn freq(&self, s: u32) -> u32 {
-        self.u8_at(s + 1) as u32
-    }
+    fn freq(&self, s: u32) -> u32 { self.u8_at(s + 1) as u32 }
     #[inline]
-    fn set_freq(&mut self, s: u32, v: u32) {
-        self.set_u8(s + 1, v as u8);
-    }
+    fn set_freq(&mut self, s: u32, v: u32) { self.set_u8(s + 1, v as u8); }
     #[inline]
-    fn successor(&self, s: u32) -> u32 {
-        self.u16_at(s + 2) as u32 | ((self.u16_at(s + 4) as u32) << 16)
-    }
+    fn successor(&self, s: u32) -> u32 { self.u16_at(s + 2) as u32 | ((self.u16_at(s + 4) as u32) << 16) }
     #[inline]
     fn set_successor(&mut self, s: u32, v: u32) {
         self.set_u16(s + 2, v as u16);
@@ -237,13 +197,9 @@ impl<R: Read> Ppmd7<R> {
     }
 
     #[inline]
-    fn units_of(&self, index: usize) -> u32 {
-        self.indx2units[index] as u32
-    }
+    fn units_of(&self, index: usize) -> u32 { self.indx2units[index] as u32 }
     #[inline]
-    fn index_of(&self, nu: u32) -> usize {
-        self.units2indx[nu as usize - 1] as usize
-    }
+    fn index_of(&self, nu: u32) -> usize { self.units2indx[nu as usize - 1] as usize }
 
     fn insert_node(&mut self, node: u32, index: usize) {
         self.set_u32(node, self.free_list[index]);
@@ -269,37 +225,21 @@ impl<R: Read> Ppmd7<R> {
     }
 
     #[inline]
-    fn node_stamp(&self, n: u32) -> u16 {
-        self.u16_at(n)
-    }
+    fn node_stamp(&self, n: u32) -> u16 { self.u16_at(n) }
     #[inline]
-    fn set_node_stamp(&mut self, n: u32, v: u16) {
-        self.set_u16(n, v);
-    }
+    fn set_node_stamp(&mut self, n: u32, v: u16) { self.set_u16(n, v); }
     #[inline]
-    fn node_nu(&self, n: u32) -> u32 {
-        self.u16_at(n + 2) as u32
-    }
+    fn node_nu(&self, n: u32) -> u32 { self.u16_at(n + 2) as u32 }
     #[inline]
-    fn set_node_nu(&mut self, n: u32, v: u32) {
-        self.set_u16(n + 2, v as u16);
-    }
+    fn set_node_nu(&mut self, n: u32, v: u32) { self.set_u16(n + 2, v as u16); }
     #[inline]
-    fn node_next(&self, n: u32) -> u32 {
-        self.u32_at(n + 4)
-    }
+    fn node_next(&self, n: u32) -> u32 { self.u32_at(n + 4) }
     #[inline]
-    fn set_node_next(&mut self, n: u32, v: u32) {
-        self.set_u32(n + 4, v);
-    }
+    fn set_node_next(&mut self, n: u32, v: u32) { self.set_u32(n + 4, v); }
     #[inline]
-    fn node_prev(&self, n: u32) -> u32 {
-        self.u32_at(n + 8)
-    }
+    fn node_prev(&self, n: u32) -> u32 { self.u32_at(n + 8) }
     #[inline]
-    fn set_node_prev(&mut self, n: u32, v: u32) {
-        self.set_u32(n + 8, v);
-    }
+    fn set_node_prev(&mut self, n: u32, v: u32) { self.set_u32(n + 8, v); }
 
     fn glue_free_blocks(&mut self) {
         let head = self.align_offset + self.size;
@@ -462,20 +402,20 @@ impl<R: Read> Ppmd7<R> {
             self.set_successor(state, 0);
         }
 
-        for i in 0..128usize {
+        for (i, row) in self.bin_summ.iter_mut().enumerate() {
             for (k, &esc) in INIT_BIN_ESC.iter().enumerate() {
                 let val = (BIN_SCALE - esc as u32 / (i as u32 + 2)) as u16;
                 let mut m = 0usize;
                 while m < 64 {
-                    self.bin_summ[i][k + m] = val;
+                    row[k + m] = val;
                     m += 8;
                 }
             }
         }
 
-        for i in 0..25usize {
-            for k in 0..16usize {
-                self.see[i][k] = See { summ: (((5 * i as u32 + 10) << (PERIOD_BITS - 4)) as u16), shift: (PERIOD_BITS - 4) as u8, count: 4 };
+        for (i, row) in self.see.iter_mut().enumerate() {
+            for slot in row {
+                *slot = See { summ: (((5 * i as u32 + 10) << (PERIOD_BITS - 4)) as u16), shift: (PERIOD_BITS - 4) as u8, count: 4 };
             }
         }
 
@@ -907,13 +847,9 @@ impl<R: Read> Ppmd7<R> {
         (row, column)
     }
 
-    pub(crate) fn is_finished(&self) -> bool {
-        self.rc.is_finished()
-    }
+    pub(crate) fn is_finished(&self) -> bool { self.rc.is_finished() }
 
-    pub(crate) fn ran_dry(&self) -> bool {
-        self.rc.ran_dry()
-    }
+    pub(crate) fn ran_dry(&self) -> bool { self.rc.ran_dry() }
 
     pub(crate) fn decode_symbol(&mut self) -> i32 {
         let mut char_mask = [0u8; 256];
@@ -1071,6 +1007,4 @@ impl<R: Read> Ppmd7<R> {
 }
 
 #[inline]
-fn mean(summ: u32) -> u32 {
-    (summ + (1 << (PERIOD_BITS - 2))) >> PERIOD_BITS
-}
+fn mean(summ: u32) -> u32 { (summ + (1 << (PERIOD_BITS - 2))) >> PERIOD_BITS }

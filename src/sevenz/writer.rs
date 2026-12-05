@@ -48,9 +48,7 @@ pub struct Options {
 type Sealed = (Vec<u8>, Option<(Vec<u8>, u64)>);
 
 impl Default for Options {
-    fn default() -> Self {
-        Options { level: Level::default(), packing: Packing::default(), filter: None, block_size: Some(DEFAULT_BLOCK_SIZE), compress_header: true, password: None, encrypt_header: false }
-    }
+    fn default() -> Self { Options { level: Level::default(), packing: Packing::default(), filter: None, block_size: Some(DEFAULT_BLOCK_SIZE), compress_header: true, password: None, encrypt_header: false } }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -204,9 +202,7 @@ impl<W: Write + Seek> SevenZWriter<W> {
         Ok(SevenZWriter { out, options, position: 0, folders: Vec::new(), files: Vec::new(), open: None })
     }
 
-    pub fn add_directory(&mut self, item: &Item) {
-        self.files.push(FileRecord { name: item.name.clone(), has_stream: false, is_empty_file: false, is_anti: false, mtime: item.mtime, attributes: item.attributes });
-    }
+    pub fn add_directory(&mut self, item: &Item) { self.files.push(FileRecord { name: item.name.clone(), has_stream: false, is_empty_file: false, is_anti: false, mtime: item.mtime, attributes: item.attributes }); }
 
     pub fn add_file(&mut self, item: &Item, data: &[u8]) -> Result<()> {
         if data.is_empty() {
@@ -256,13 +252,9 @@ impl<W: Write + Seek> SevenZWriter<W> {
         Ok(())
     }
 
-    pub fn add_anti(&mut self, item: &Item) {
-        self.files.push(FileRecord { name: item.name.clone(), has_stream: false, is_empty_file: true, is_anti: true, mtime: item.mtime, attributes: item.attributes });
-    }
+    pub fn add_anti(&mut self, item: &Item) { self.files.push(FileRecord { name: item.name.clone(), has_stream: false, is_empty_file: true, is_anti: true, mtime: item.mtime, attributes: item.attributes }); }
 
-    fn record(&mut self, item: &Item, has_stream: bool, is_empty_file: bool) {
-        self.files.push(FileRecord { name: item.name.clone(), has_stream, is_empty_file, is_anti: false, mtime: item.mtime, attributes: item.attributes });
-    }
+    fn record(&mut self, item: &Item, has_stream: bool, is_empty_file: bool) { self.files.push(FileRecord { name: item.name.clone(), has_stream, is_empty_file, is_anti: false, mtime: item.mtime, attributes: item.attributes }); }
 
     fn begin(&mut self, size: u64) -> Result<&mut OpenFolder> {
         let block = self.options.block_size.unwrap_or(0);

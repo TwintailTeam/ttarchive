@@ -47,9 +47,7 @@ pub struct Reader<R> {
 }
 
 impl<R: Read> Reader<R> {
-    pub fn new(inner: R, expected: u64) -> Self {
-        Reader { stage: Stage::Start(inner), expected, produced: 0 }
-    }
+    pub fn new(inner: R, expected: u64) -> Self { Reader { stage: Stage::Start(inner), expected, produced: 0 } }
 }
 
 impl<R: Read> Read for Reader<R> {

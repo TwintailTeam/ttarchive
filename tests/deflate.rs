@@ -5,9 +5,7 @@ use std::path::PathBuf;
 use ttarchive::codecs::Level;
 use ttarchive::codecs::deflate::{InflateReader, compress, decompress};
 
-fn fixture_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/deflate")
-}
+fn fixture_dir() -> PathBuf { PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/deflate") }
 
 const CASES: [&str; 9] = ["empty", "single_byte", "text", "repeat_one", "incompressible", "binary_struct", "long_matches", "max_distance", "mixed"];
 

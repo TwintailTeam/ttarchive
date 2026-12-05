@@ -6,7 +6,7 @@ use crate::utils::crc64::Crc64;
 use crate::utils::error::Result;
 
 pub const MAGIC: [u8; 6] = [0xfd, b'7', b'z', b'X', b'Z', 0x00];
-const FOOTER_MAGIC: [u8; 2] = [b'Y', b'Z'];
+const FOOTER_MAGIC: [u8; 2] = *b"YZ";
 
 const CHECK_CRC64: u8 = 0x04;
 const CHECK_LEN: usize = 8;
@@ -27,13 +27,9 @@ fn pad_to_four(out: &mut Vec<u8>, from: usize) {
     }
 }
 
-fn crc32_of(bytes: &[u8]) -> [u8; 4] {
-    crate::utils::crc32::checksum(bytes).to_le_bytes()
-}
+fn crc32_of(bytes: &[u8]) -> [u8; 4] { crate::utils::crc32::checksum(bytes).to_le_bytes() }
 
-fn stream_flags() -> [u8; 2] {
-    [0x00, CHECK_CRC64]
-}
+fn stream_flags() -> [u8; 2] { [0x00, CHECK_CRC64] }
 
 fn write_stream_header(out: &mut Vec<u8>) {
     out.extend_from_slice(&MAGIC);
@@ -121,9 +117,7 @@ impl<W: Write> Write for Counted<W> {
         Ok(n)
     }
 
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.inner.flush()
-    }
+    fn flush(&mut self) -> std::io::Result<()> { self.inner.flush() }
 }
 
 pub struct Writer<W: Write> {
@@ -198,9 +192,7 @@ impl<W: Write> Writer<W> {
     }
 }
 
-pub fn compress_default(data: &[u8], depth: usize) -> Result<Vec<u8>> {
-    compress_at(data, depth, crate::codecs::Level::Default)
-}
+pub fn compress_default(data: &[u8], depth: usize) -> Result<Vec<u8>> { compress_at(data, depth, crate::codecs::Level::Default) }
 
 pub fn compress_at(data: &[u8], depth: usize, level: crate::codecs::Level) -> Result<Vec<u8>> {
     let dict = crate::codecs::lzma::encode::dictionary_at(data.len(), level);

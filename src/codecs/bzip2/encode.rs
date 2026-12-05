@@ -28,9 +28,7 @@ struct BitWriter<W> {
 }
 
 impl<W: Write> BitWriter<W> {
-    fn new(inner: W) -> Self {
-        BitWriter { inner, out: Vec::with_capacity(OUT_BUF + 16), buf: 0, count: 0, written: 0 }
-    }
+    fn new(inner: W) -> Self { BitWriter { inner, out: Vec::with_capacity(OUT_BUF + 16), buf: 0, count: 0, written: 0 } }
 
     #[inline]
     fn bits(&mut self, value: u32, n: u32) -> Result<()> {
@@ -58,9 +56,7 @@ impl<W: Write> BitWriter<W> {
     }
 
     #[inline]
-    fn bit(&mut self, set: bool) -> Result<()> {
-        self.bits(u32::from(set), 1)
-    }
+    fn bit(&mut self, set: bool) -> Result<()> { self.bits(u32::from(set), 1) }
 
     fn magic(&mut self, value: u64) -> Result<()> {
         self.bits((value >> 24) as u32, 24)?;
@@ -270,9 +266,7 @@ impl<W: Write> Write for Bzip2Encoder<W> {
         Ok(buf.len())
     }
 
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
+    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
 }
 
 impl<W: Write> Encoder for Bzip2Encoder<W> {

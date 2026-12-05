@@ -10,7 +10,7 @@ use crate::utils::crc64::Crc64;
 use crate::utils::error::{Error, Result, Unsupported};
 
 const MAGIC: [u8; 6] = [0xFD, b'7', b'z', b'X', b'Z', 0x00];
-const FOOTER_MAGIC: [u8; 2] = [b'Y', b'Z'];
+const FOOTER_MAGIC: [u8; 2] = *b"YZ";
 
 const MAX_FILTERS: usize = 4;
 
@@ -367,9 +367,7 @@ pub struct Reader<R> {
 }
 
 impl<R: Read> Reader<R> {
-    pub fn new(inner: R, _size_hint: u64) -> Self {
-        Reader { stage: Stage::Header(Some(inner)), check: Check::None, flags: [0; 2], checker: Checker::None, produced: 0, declared: None }
-    }
+    pub fn new(inner: R, _size_hint: u64) -> Self { Reader { stage: Stage::Header(Some(inner)), check: Check::None, flags: [0; 2], checker: Checker::None, produced: 0, declared: None } }
 
     fn read_stream_header(&mut self, mut inner: R) -> Result<()> {
         let mut header = [0u8; 12];
@@ -557,9 +555,7 @@ pub struct SliceReader<R> {
 }
 
 impl<R: Read> SliceReader<R> {
-    pub fn new(inner: R, size_hint: u64) -> Self {
-        SliceReader { inner: Some(inner), out: Vec::new(), read: 0, size_hint: size_hint.min(1 << 30) as usize }
-    }
+    pub fn new(inner: R, size_hint: u64) -> Self { SliceReader { inner: Some(inner), out: Vec::new(), read: 0, size_hint: size_hint.min(1 << 30) as usize } }
 }
 
 impl<R: Read> Read for SliceReader<R> {

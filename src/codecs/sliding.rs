@@ -4,33 +4,21 @@ pub struct Feed<'a> {
 }
 
 impl<'a> Feed<'a> {
-    pub fn whole(bytes: &'a [u8]) -> Self {
-        Feed { bytes, base: 0 }
-    }
+    pub fn whole(bytes: &'a [u8]) -> Self { Feed { bytes, base: 0 } }
 
-    pub fn from(bytes: &'a [u8], base: usize) -> Self {
-        Feed { bytes, base }
-    }
+    pub fn from(bytes: &'a [u8], base: usize) -> Self { Feed { bytes, base } }
 
     #[inline]
-    pub fn base(&self) -> usize {
-        self.base
-    }
+    pub fn base(&self) -> usize { self.base }
 
     #[inline]
-    pub fn get(&self, at: usize) -> u8 {
-        self.bytes[at - self.base]
-    }
+    pub fn get(&self, at: usize) -> u8 { self.bytes[at - self.base] }
 
     #[inline]
-    pub fn end(&self) -> usize {
-        self.base + self.bytes.len()
-    }
+    pub fn end(&self) -> usize { self.base + self.bytes.len() }
 
     #[inline]
-    pub fn slice(&self, from: usize, to: usize) -> &[u8] {
-        &self.bytes[from - self.base..to - self.base]
-    }
+    pub fn slice(&self, from: usize, to: usize) -> &[u8] { &self.bytes[from - self.base..to - self.base] }
 }
 
 pub struct Sliding {
@@ -39,21 +27,13 @@ pub struct Sliding {
 }
 
 impl Sliding {
-    pub fn new(keep: usize) -> Self {
-        Sliding { bytes: Vec::with_capacity(slack(keep) + (1 << 16)), base: 0 }
-    }
+    pub fn new(keep: usize) -> Self { Sliding { bytes: Vec::with_capacity(slack(keep) + (1 << 16)), base: 0 } }
 
-    pub fn push(&mut self, more: &[u8]) {
-        self.bytes.extend_from_slice(more);
-    }
+    pub fn push(&mut self, more: &[u8]) { self.bytes.extend_from_slice(more); }
 
-    pub fn feed(&self) -> Feed<'_> {
-        Feed::from(&self.bytes, self.base)
-    }
+    pub fn feed(&self) -> Feed<'_> { Feed::from(&self.bytes, self.base) }
 
-    pub fn end(&self) -> usize {
-        self.base + self.bytes.len()
-    }
+    pub fn end(&self) -> usize { self.base + self.bytes.len() }
 
     pub fn retain(&mut self, at: usize, keep: usize) {
         let oldest = at.saturating_sub(keep);
@@ -65,6 +45,4 @@ impl Sliding {
     }
 }
 
-fn slack(keep: usize) -> usize {
-    (keep / 4).max(1 << 16)
-}
+fn slack(keep: usize) -> usize { (keep / 4).max(1 << 16) }

@@ -19,13 +19,9 @@ pub struct Table {
 }
 
 impl Table {
-    pub fn size(&self) -> usize {
-        self.entries.len()
-    }
+    pub fn size(&self) -> usize { self.entries.len() }
 
-    pub fn single(symbol: u8) -> Self {
-        Table { log: 0, entries: vec![Entry { symbol, bits: 0, base: 0 }] }
-    }
+    pub fn single(symbol: u8) -> Self { Table { log: 0, entries: vec![Entry { symbol, bits: 0, base: 0 }] } }
 
     pub fn from_counts(counts: &[i32], log: u32) -> Result<Self> {
         if !(MIN_TABLE_LOG..=MAX_TABLE_LOG).contains(&log) {
@@ -147,14 +143,10 @@ pub struct State {
 }
 
 impl State {
-    pub fn new(table: &Table, bits: &mut BackwardBits<'_>) -> Self {
-        State { value: bits.bits(table.log) as usize }
-    }
+    pub fn new(table: &Table, bits: &mut BackwardBits<'_>) -> Self { State { value: bits.bits(table.log) as usize } }
 
     #[inline(always)]
-    pub fn symbol(&self, table: &Table) -> u8 {
-        table.entries[self.value].symbol
-    }
+    pub fn symbol(&self, table: &Table) -> u8 { table.entries[self.value].symbol }
 
     #[inline(always)]
     pub fn advance(&mut self, table: &Table, bits: &mut BackwardBits<'_>) {
@@ -192,9 +184,7 @@ impl EncTable {
         Ok(EncTable { table, size, leads })
     }
 
-    pub fn log(&self) -> u32 {
-        self.table.log
-    }
+    pub fn log(&self) -> u32 { self.table.log }
 
     fn lead(&self, symbol: u8, successor: usize) -> Result<usize> {
         let slot = (symbol as usize).checked_mul(self.size).and_then(|base| self.leads.get(base + successor));
@@ -204,9 +194,7 @@ impl EncTable {
         }
     }
 
-    pub fn start(&self, symbol: u8) -> Result<usize> {
-        self.table.entries.iter().position(|e| e.symbol == symbol).ok_or_else(|| Error::malformed(format!("zstd FSE table cannot encode symbol {symbol}")))
-    }
+    pub fn start(&self, symbol: u8) -> Result<usize> { self.table.entries.iter().position(|e| e.symbol == symbol).ok_or_else(|| Error::malformed(format!("zstd FSE table cannot encode symbol {symbol}"))) }
 
     pub fn encode(&self, state: &mut usize, symbol: u8, out: &mut BitWriter) -> Result<()> {
         let lead = self.lead(symbol, *state)?;
@@ -216,9 +204,7 @@ impl EncTable {
         Ok(())
     }
 
-    pub fn flush(&self, state: usize, out: &mut BitWriter) {
-        out.add(state as u64, self.table.log);
-    }
+    pub fn flush(&self, state: usize, out: &mut BitWriter) { out.add(state as u64, self.table.log); }
 }
 
 pub struct ForwardBits<'a> {
@@ -227,13 +213,9 @@ pub struct ForwardBits<'a> {
 }
 
 impl<'a> ForwardBits<'a> {
-    pub fn new(data: &'a [u8]) -> Self {
-        ForwardBits { data, bit: 0 }
-    }
+    pub fn new(data: &'a [u8]) -> Self { ForwardBits { data, bit: 0 } }
 
-    pub fn consumed(&self) -> usize {
-        self.bit.div_ceil(8)
-    }
+    pub fn consumed(&self) -> usize { self.bit.div_ceil(8) }
 
     pub fn peek(&self, count: u32) -> Result<u32> {
         let mut value = 0u32;
@@ -248,9 +230,7 @@ impl<'a> ForwardBits<'a> {
         Ok(value)
     }
 
-    pub fn skip(&mut self, count: u32) {
-        self.bit += count as usize;
-    }
+    pub fn skip(&mut self, count: u32) { self.bit += count as usize; }
 
     pub fn bits(&mut self, count: u32) -> Result<u32> {
         let value = self.peek(count)?;

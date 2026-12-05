@@ -25,13 +25,9 @@ impl<R: Read> RangeDecoder<R> {
         Ok(RangeDecoder { inner, range: u32::MAX, code: u32::from_be_bytes([header[1], header[2], header[3], header[4]]), exhausted: false })
     }
 
-    pub(crate) fn is_finished(&self) -> bool {
-        self.code == 0
-    }
+    pub(crate) fn is_finished(&self) -> bool { self.code == 0 }
 
-    pub(crate) fn ran_dry(&self) -> bool {
-        self.exhausted
-    }
+    pub(crate) fn ran_dry(&self) -> bool { self.exhausted }
 
     fn byte(&mut self) -> u8 {
         if self.exhausted {

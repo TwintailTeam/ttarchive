@@ -18,9 +18,7 @@ const RESERVED: u8 = 0xe0;
 
 const OS_UNKNOWN: u8 = 255;
 
-pub fn is_gzip(prefix: &[u8]) -> bool {
-    prefix.len() >= 2 && prefix[..2] == MAGIC
-}
+pub fn is_gzip(prefix: &[u8]) -> bool { prefix.len() >= 2 && prefix[..2] == MAGIC }
 
 #[derive(Debug, Clone, Default)]
 pub struct Member {
@@ -97,9 +95,7 @@ fn parse_header(data: &[u8]) -> Result<Header> {
     Ok(Header { member, len: at })
 }
 
-pub fn read_member(data: &[u8]) -> Result<Member> {
-    parse_header(data).map(|header| header.member)
-}
+pub fn read_member(data: &[u8]) -> Result<Member> { parse_header(data).map(|header| header.member) }
 
 fn take_cstring(data: &[u8], at: usize, what: &str) -> Result<(Vec<u8>, usize)> {
     let end = data[at..].iter().position(|&b| b == 0).ok_or_else(|| Error::malformed(format!("gzip {what} field is not terminated")))?;
@@ -227,9 +223,7 @@ impl<W: Write> Write for GzipEncoder<W> {
         Ok(buf.len())
     }
 
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
+    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
 }
 
 struct Feed<R> {
@@ -239,13 +233,9 @@ struct Feed<R> {
 }
 
 impl<R: Read> Feed<R> {
-    fn new(pending: Vec<u8>, inner: R) -> Self {
-        Feed { pending, at: 0, inner }
-    }
+    fn new(pending: Vec<u8>, inner: R) -> Self { Feed { pending, at: 0, inner } }
 
-    fn into_parts(self) -> (R, Vec<u8>) {
-        (self.inner, self.pending[self.at..].to_vec())
-    }
+    fn into_parts(self) -> (R, Vec<u8>) { (self.inner, self.pending[self.at..].to_vec()) }
 
     fn exact(&mut self, count: usize) -> std::io::Result<Option<Vec<u8>>> {
         let mut out = vec![0u8; count];
@@ -308,9 +298,7 @@ enum Stage<R> {
 }
 
 impl<R: Read> GzipReader<R> {
-    pub fn new(inner: R) -> Self {
-        GzipReader { stage: Stage::Between(Some((inner, Vec::new()))), crc: crate::utils::crc32::Crc32::new(), produced: 0 }
-    }
+    pub fn new(inner: R) -> Self { GzipReader { stage: Stage::Between(Some((inner, Vec::new()))), crc: crate::utils::crc32::Crc32::new(), produced: 0 } }
 
     fn start_member(&mut self, inner: R, pending: Vec<u8>) -> std::io::Result<bool> {
         let mut feed = Feed::new(pending, inner);

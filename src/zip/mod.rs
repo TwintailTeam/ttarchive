@@ -17,6 +17,4 @@ pub const SPANNED_MAGIC: [u8; 4] = [0x50, 0x4b, 0x07, 0x08];
 
 pub const TEMP_SPANNING_MAGIC: [u8; 4] = [0x50, 0x4b, 0x30, 0x30];
 
-pub fn is_zip(prefix: &[u8]) -> bool {
-    prefix.len() >= 4 && (prefix[..4] == MAGIC || prefix[..4] == EMPTY_MAGIC || prefix[..4] == SPANNED_MAGIC || prefix[..4] == TEMP_SPANNING_MAGIC)
-}
+pub fn is_zip(prefix: &[u8]) -> bool { prefix.len() >= 4 && (prefix[..4] == MAGIC || prefix[..4] == EMPTY_MAGIC || prefix[..4] == SPANNED_MAGIC || prefix[..4] == TEMP_SPANNING_MAGIC) }

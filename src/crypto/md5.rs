@@ -15,15 +15,11 @@ pub struct Md5 {
 }
 
 impl Default for Md5 {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 impl Md5 {
-    pub fn new() -> Self {
-        Md5 { state: [0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476], block: [0u8; BLOCK_LEN], buffered: 0, length: 0 }
-    }
+    pub fn new() -> Self { Md5 { state: [0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476], block: [0u8; BLOCK_LEN], buffered: 0, length: 0 } }
 
     pub fn update(&mut self, mut data: &[u8]) {
         self.length = self.length.wrapping_add(data.len() as u64);

@@ -41,9 +41,7 @@ impl FileSource {
         Ok(FileSource { path, size })
     }
 
-    pub(crate) fn path(&self) -> &Path {
-        &self.path
-    }
+    pub(crate) fn path(&self) -> &Path { &self.path }
 }
 
 impl Source for FileSource {
@@ -53,9 +51,7 @@ impl Source for FileSource {
         Ok(Box::new(BufReader::with_capacity(STREAM_BUFFER.min(len.max(1) as usize), section)))
     }
 
-    fn size(&self) -> u64 {
-        self.size
-    }
+    fn size(&self) -> u64 { self.size }
 }
 
 #[derive(Debug, Clone)]
@@ -64,9 +60,7 @@ pub struct BytesSource {
 }
 
 impl BytesSource {
-    pub fn new(bytes: Vec<u8>) -> Self {
-        BytesSource { bytes }
-    }
+    pub fn new(bytes: Vec<u8>) -> Self { BytesSource { bytes } }
 }
 
 impl Source for BytesSource {
@@ -76,9 +70,7 @@ impl Source for BytesSource {
         Ok(Box::new(&self.bytes[start..start + len as usize]))
     }
 
-    fn size(&self) -> u64 {
-        self.bytes.len() as u64
-    }
+    fn size(&self) -> u64 { self.bytes.len() as u64 }
 }
 
 #[derive(Debug, Clone)]

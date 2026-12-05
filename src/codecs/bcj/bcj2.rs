@@ -7,9 +7,7 @@ const PROB_COUNT: usize = 256 + 2;
 const E9: usize = 256;
 const CONDITIONAL: usize = 257;
 
-fn is_jump(previous: u8, byte: u8) -> bool {
-    byte & 0xFE == 0xE8 || (previous == 0x0F && byte & 0xF0 == 0x80)
-}
+fn is_jump(previous: u8, byte: u8) -> bool { byte & 0xFE == 0xE8 || (previous == 0x0F && byte & 0xF0 == 0x80) }
 
 fn next_byte<R: Read>(reader: &mut R) -> io::Result<Option<u8>> {
     let mut byte = [0u8; 1];
@@ -39,9 +37,7 @@ pub(crate) struct Bcj2Decoder<S: Read> {
 }
 
 impl<S: Read> Bcj2Decoder<S> {
-    pub(crate) fn new(main: S, call: S, jump: S, range: S, limit: u64) -> Result<Self> {
-        Ok(Bcj2Decoder { main: BufReader::new(main), call: BufReader::new(call), jump: BufReader::new(jump), range: RangeDecoder::new(range)?, probs: probs(PROB_COUNT), previous: 0, position: 0, pending: [0; 4], pending_at: 4, limit, produced: 0, drained: false })
-    }
+    pub(crate) fn new(main: S, call: S, jump: S, range: S, limit: u64) -> Result<Self> { Ok(Bcj2Decoder { main: BufReader::new(main), call: BufReader::new(call), jump: BufReader::new(jump), range: RangeDecoder::new(range)?, probs: probs(PROB_COUNT), previous: 0, position: 0, pending: [0; 4], pending_at: 4, limit, produced: 0, drained: false }) }
 
     fn emit(&mut self, byte: u8, buf: &mut [u8], written: &mut usize) {
         buf[*written] = byte;

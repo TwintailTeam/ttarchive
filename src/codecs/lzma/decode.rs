@@ -57,9 +57,7 @@ struct LenDecoder {
 }
 
 impl LenDecoder {
-    fn new() -> Self {
-        LenDecoder { choice: PROB_INIT, choice2: PROB_INIT, low: probs((1 << MAX_POS_BITS) * 8), mid: probs((1 << MAX_POS_BITS) * 8), high: probs(256) }
-    }
+    fn new() -> Self { LenDecoder { choice: PROB_INIT, choice2: PROB_INIT, low: probs((1 << MAX_POS_BITS) * 8), mid: probs((1 << MAX_POS_BITS) * 8), high: probs(256) } }
 
     #[inline(always)]
     fn decode<R: Read>(&mut self, rc: &mut Hot<'_, R>, pos_state: usize) -> u32 {
@@ -89,9 +87,7 @@ struct Model {
 }
 
 impl Model {
-    fn new(props: Properties) -> Self {
-        Model { literal: probs(0x300 << (props.lc + props.lp)), is_match: probs(STATES << MAX_POS_BITS), is_rep: probs(STATES), is_rep_g0: probs(STATES), is_rep_g1: probs(STATES), is_rep_g2: probs(STATES), is_rep0_long: probs(STATES << MAX_POS_BITS), pos_slot: probs(LEN_TO_POS_STATES * 64), pos_special: probs(1 + FULL_DISTANCES as usize - END_POS_MODEL_INDEX as usize), pos_align: probs(1 << ALIGN_BITS), len: LenDecoder::new(), rep_len: LenDecoder::new() }
-    }
+    fn new(props: Properties) -> Self { Model { literal: probs(0x300 << (props.lc + props.lp)), is_match: probs(STATES << MAX_POS_BITS), is_rep: probs(STATES), is_rep_g0: probs(STATES), is_rep_g1: probs(STATES), is_rep_g2: probs(STATES), is_rep0_long: probs(STATES << MAX_POS_BITS), pos_slot: probs(LEN_TO_POS_STATES * 64), pos_special: probs(1 + FULL_DISTANCES as usize - END_POS_MODEL_INDEX as usize), pos_align: probs(1 << ALIGN_BITS), len: LenDecoder::new(), rep_len: LenDecoder::new() } }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,9 +97,7 @@ pub enum Stop {
 }
 
 #[cold]
-fn past_dictionary(distance: u32, dictionary: u32) -> Error {
-    Error::malformed(format!("lzma match distance {distance} exceeds the declared {dictionary} byte dictionary"))
-}
+fn past_dictionary(distance: u32, dictionary: u32) -> Error { Error::malformed(format!("lzma match distance {distance} exceeds the declared {dictionary} byte dictionary")) }
 
 pub struct LzmaCore {
     props: Properties,
@@ -113,9 +107,7 @@ pub struct LzmaCore {
 }
 
 impl LzmaCore {
-    pub fn new(props: Properties) -> Self {
-        LzmaCore { props, model: Model::new(props), state: 0, reps: [0; 4] }
-    }
+    pub fn new(props: Properties) -> Self { LzmaCore { props, model: Model::new(props), state: 0, reps: [0; 4] } }
 
     pub fn reset(&mut self, props: Properties) {
         self.props = props;
@@ -280,17 +272,11 @@ pub struct LzmaDecoder<R> {
 }
 
 impl<R: Read> LzmaDecoder<R> {
-    pub fn consumed(&self) -> usize {
-        self.rc.consumed()
-    }
+    pub fn consumed(&self) -> usize { self.rc.consumed() }
 
-    pub fn into_parts(self) -> (R, Vec<u8>) {
-        self.rc.into_parts()
-    }
+    pub fn into_parts(self) -> (R, Vec<u8>) { self.rc.into_parts() }
 
-    pub fn new(inner: R, props: Properties, expected: Option<u64>) -> Result<Self> {
-        Ok(LzmaDecoder { rc: RangeDecoder::new(inner)?, core: LzmaCore::new(props), window: Window::new(props.dict_size as usize), expected, finished: false })
-    }
+    pub fn new(inner: R, props: Properties, expected: Option<u64>) -> Result<Self> { Ok(LzmaDecoder { rc: RangeDecoder::new(inner)?, core: LzmaCore::new(props), window: Window::new(props.dict_size as usize), expected, finished: false }) }
 }
 
 impl<R: Read> Read for LzmaDecoder<R> {

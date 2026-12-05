@@ -23,9 +23,7 @@ pub fn describe(md: &fs::Metadata) -> Result<EntryMeta> {
     Ok(EntryMeta { kind, unix_mode: Some(raw), dos_attrs: None, mtime: Some(md.mtime()), atime: Some(md.atime()), ctime: Some(md.ctime()), uid: Some(md.uid()), gid: Some(md.gid()), user: None, group: None })
 }
 
-pub fn identity(md: &fs::Metadata) -> Option<(u64, u64)> {
-    if md.nlink() < 2 { None } else { Some((md.dev(), md.ino())) }
-}
+pub fn identity(md: &fs::Metadata) -> Option<(u64, u64)> { if md.nlink() < 2 { None } else { Some((md.dev(), md.ino())) } }
 
 pub fn create_hard_link(target: &Path, path: &Path) -> Result<()> {
     match fs::remove_file(path) {
@@ -86,6 +84,4 @@ pub fn apply_times(path: &Path, meta: &EntryMeta) -> Result<()> {
     }
 }
 
-pub fn scratch_dir_mode() -> u32 {
-    0o755
-}
+pub fn scratch_dir_mode() -> u32 { 0o755 }

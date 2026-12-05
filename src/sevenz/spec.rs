@@ -69,9 +69,7 @@ impl CoderId {
         Ok(id)
     }
 
-    pub fn as_slice(&self) -> &[u8] {
-        &self.bytes[..self.len as usize]
-    }
+    pub fn as_slice(&self) -> &[u8] { &self.bytes[..self.len as usize] }
 }
 
 impl std::fmt::Debug for CoderId {

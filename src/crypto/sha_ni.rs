@@ -15,14 +15,10 @@ pub fn sha1_available() -> bool {
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-fn detected() -> bool {
-    is_x86_feature_detected!("sha") && is_x86_feature_detected!("sse2") && is_x86_feature_detected!("ssse3") && is_x86_feature_detected!("sse4.1")
-}
+fn detected() -> bool { is_x86_feature_detected!("sha") && is_x86_feature_detected!("sse2") && is_x86_feature_detected!("ssse3") && is_x86_feature_detected!("sse4.1") }
 
 #[cfg(target_arch = "aarch64")]
-fn detected() -> bool {
-    std::arch::is_aarch64_feature_detected!("sha2") && std::arch::is_aarch64_feature_detected!("neon")
-}
+fn detected() -> bool { std::arch::is_aarch64_feature_detected!("sha2") && std::arch::is_aarch64_feature_detected!("neon") }
 
 fn shapes() -> [[u8; 64]; 4] {
     let mut counted = [0u8; 64];

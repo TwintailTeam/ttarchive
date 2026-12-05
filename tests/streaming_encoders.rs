@@ -55,9 +55,7 @@ fn an_lzma2_stream_shorter_than_a_chunk_still_matches() {
     }
 }
 
-fn mixed_or_empty(len: usize) -> Vec<u8> {
-    if len < 8 { common::pseudo_random(len, 3) } else { mixed(len, 3) }
-}
+fn mixed_or_empty(len: usize) -> Vec<u8> { if len < 8 { common::pseudo_random(len, 3) } else { mixed(len, 3) } }
 
 #[test]
 fn a_streamed_lzma_file_round_trips_through_our_own_reader() {

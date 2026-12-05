@@ -10,15 +10,11 @@ pub struct Sha1 {
 }
 
 impl Default for Sha1 {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 impl Sha1 {
-    pub const fn new() -> Self {
-        Sha1 { state: [0x6745_2301, 0xEFCD_AB89, 0x98BA_DCFE, 0x1032_5476, 0xC3D2_E1F0], buffer: [0u8; BLOCK_LEN], buffered: 0, length: 0 }
-    }
+    pub const fn new() -> Self { Sha1 { state: [0x6745_2301, 0xEFCD_AB89, 0x98BA_DCFE, 0x1032_5476, 0xC3D2_E1F0], buffer: [0u8; BLOCK_LEN], buffered: 0, length: 0 } }
 
     pub fn update(&mut self, mut data: &[u8]) {
         self.length = self.length.wrapping_add(data.len() as u64);
@@ -74,9 +70,7 @@ impl Sha1 {
         }
     }
 
-    fn compress(&mut self, block: &[u8; BLOCK_LEN]) {
-        self.compress_all(block)
-    }
+    fn compress(&mut self, block: &[u8; BLOCK_LEN]) { self.compress_all(block) }
 
     fn compress_all(&mut self, data: &[u8]) {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]

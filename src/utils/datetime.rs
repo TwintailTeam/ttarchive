@@ -50,9 +50,7 @@ pub fn civil_from_unix(secs: i64) -> Civil {
     Civil { year, month, day, hour: (rem / 3600) as u32, minute: ((rem % 3600) / 60) as u32, second: (rem % 60) as u32 }
 }
 
-pub fn unix_from_civil(c: Civil) -> i64 {
-    days_from_civil(c.year, c.month, c.day) * 86_400 + c.hour as i64 * 3600 + c.minute as i64 * 60 + c.second as i64
-}
+pub fn unix_from_civil(c: Civil) -> i64 { days_from_civil(c.year, c.month, c.day) * 86_400 + c.hour as i64 * 3600 + c.minute as i64 * 60 + c.second as i64 }
 
 pub fn to_dos(unix_secs: i64) -> DosDateTime {
     if unix_secs < DOS_EPOCH {
@@ -74,9 +72,7 @@ pub fn from_dos(dt: DosDateTime) -> i64 {
     unix_from_civil(c)
 }
 
-pub fn unix_from_filetime(ticks: u64) -> i64 {
-    (ticks / 10_000_000) as i64 - 11_644_473_600
-}
+pub fn unix_from_filetime(ticks: u64) -> i64 { (ticks / 10_000_000) as i64 - 11_644_473_600 }
 
 pub fn filetime_from_unix(secs: i64) -> u64 {
     let shifted = secs.saturating_add(11_644_473_600).max(0) as u64;

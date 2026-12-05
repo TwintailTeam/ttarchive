@@ -6,9 +6,7 @@ use common::have;
 use ttarchive::tar::header::{self, Kind};
 use ttarchive::tar::{TarReader, pax};
 
-fn gnu_program() -> String {
-    common::gnu_tar().unwrap_or_else(|| "tar".to_string())
-}
+fn gnu_program() -> String { common::gnu_tar().unwrap_or_else(|| "tar".to_string()) }
 
 fn gnu_tar(dir: &common::TempDir, format: &str, extra: &[&str]) -> Vec<u8> {
     let archive = dir.join(format!("out-{format}.tar"));

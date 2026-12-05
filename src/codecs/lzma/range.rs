@@ -12,9 +12,7 @@ pub(crate) const HEADER_LEN: usize = 5;
 
 pub(crate) type Prob = u16;
 
-pub(crate) fn probs(len: usize) -> Vec<Prob> {
-    vec![PROB_INIT; len]
-}
+pub(crate) fn probs(len: usize) -> Vec<Prob> { vec![PROB_INIT; len] }
 
 pub(crate) struct RangeDecoder<R> {
     inner: R,
@@ -31,9 +29,7 @@ pub(crate) struct RangeDecoder<R> {
 const STARVED_AFTER: usize = 64;
 
 impl<R: Read> RangeDecoder<R> {
-    pub(crate) fn new(inner: R) -> Result<Self> {
-        RangeDecoder::with_buffer(inner, Vec::new().into_boxed_slice())
-    }
+    pub(crate) fn new(inner: R) -> Result<Self> { RangeDecoder::with_buffer(inner, Vec::new().into_boxed_slice()) }
 
     pub(crate) fn with_buffer(mut inner: R, buffer: Box<[u8]>) -> Result<Self> {
         let mut header = [0u8; 5];
@@ -44,17 +40,11 @@ impl<R: Read> RangeDecoder<R> {
         Ok(RangeDecoder { inner, data, pos: 0, filled: 0, total: 0, range: u32::MAX, code: u32::from_be_bytes([header[1], header[2], header[3], header[4]]), exhausted: false, synthetic: 0 })
     }
 
-    pub(crate) fn into_buffer(self) -> Box<[u8]> {
-        self.data
-    }
+    pub(crate) fn into_buffer(self) -> Box<[u8]> { self.data }
 
-    pub(crate) fn is_starved(&self) -> bool {
-        self.synthetic > STARVED_AFTER
-    }
+    pub(crate) fn is_starved(&self) -> bool { self.synthetic > STARVED_AFTER }
 
-    pub(crate) fn consumed(&self) -> usize {
-        HEADER_LEN + self.total - (self.filled - self.pos)
-    }
+    pub(crate) fn consumed(&self) -> usize { HEADER_LEN + self.total - (self.filled - self.pos) }
 
     pub(crate) fn into_parts(self) -> (R, Vec<u8>) {
         let leftover = self.data[self.pos..self.filled].to_vec();
@@ -109,9 +99,7 @@ pub(crate) struct Hot<'a, R> {
 
 impl<R: Read> RangeDecoder<R> {
     #[inline]
-    pub(crate) fn hot(&mut self) -> Hot<'_, R> {
-        Hot { range: self.range, code: self.code, rc: self }
-    }
+    pub(crate) fn hot(&mut self) -> Hot<'_, R> { Hot { range: self.range, code: self.code, rc: self } }
 
     #[inline]
     pub(crate) fn bit(&mut self, prob: &mut Prob) -> u32 {
@@ -130,9 +118,7 @@ impl<R: Read> Hot<'_, R> {
     }
 
     #[inline(always)]
-    pub(crate) fn is_starved(&self) -> bool {
-        self.rc.is_starved()
-    }
+    pub(crate) fn is_starved(&self) -> bool { self.rc.is_starved() }
 
     #[inline(always)]
     fn normalize(&mut self) {

@@ -201,24 +201,16 @@ fn resolve_offset(raw: u64, literal_length: u64, repeats: &mut [u32; 3]) -> Resu
 }
 
 #[cold]
-fn reaches_back(distance: usize, produced: usize) -> Error {
-    Error::malformed(format!("zstd match reaches {distance} bytes back, past the {produced} produced in this frame"))
-}
+fn reaches_back(distance: usize, produced: usize) -> Error { Error::malformed(format!("zstd match reaches {distance} bytes back, past the {produced} produced in this frame")) }
 
 #[cold]
-fn past_window(distance: usize, window_size: u64) -> Error {
-    Error::malformed(format!("zstd match distance {distance} exceeds the {window_size} byte window the frame declared"))
-}
+fn past_window(distance: usize, window_size: u64) -> Error { Error::malformed(format!("zstd match distance {distance} exceeds the {window_size} byte window the frame declared")) }
 
 #[cold]
-fn short_of_literals() -> Error {
-    Error::malformed("zstd sequence wants more literals than the block holds")
-}
+fn short_of_literals() -> Error { Error::malformed("zstd sequence wants more literals than the block holds") }
 
 #[cold]
-fn outside_alphabet() -> Error {
-    Error::malformed("zstd sequence names a symbol outside its alphabet")
-}
+fn outside_alphabet() -> Error { Error::malformed("zstd sequence names a symbol outside its alphabet") }
 
 struct Piece {
     literal_length: usize,

@@ -107,23 +107,15 @@ pub enum PathRejection {
 }
 
 impl Error {
-    pub(crate) fn malformed(detail: impl Into<String>) -> Self {
-        Error::Malformed { detail: detail.into(), at: None }
-    }
+    pub(crate) fn malformed(detail: impl Into<String>) -> Self { Error::Malformed { detail: detail.into(), at: None } }
 
-    pub(crate) fn malformed_at(detail: impl Into<String>, at: u64) -> Self {
-        Error::Malformed { detail: detail.into(), at: Some(at) }
-    }
+    pub(crate) fn malformed_at(detail: impl Into<String>, at: u64) -> Self { Error::Malformed { detail: detail.into(), at: Some(at) } }
 
     /// Whether this is a missing feature rather than a broken archive.
-    pub fn is_unsupported(&self) -> bool {
-        matches!(self, Error::Unsupported(_))
-    }
+    pub fn is_unsupported(&self) -> bool { matches!(self, Error::Unsupported(_)) }
 
     /// Whether the right password is all that was missing.
-    pub fn needs_password(&self) -> bool {
-        matches!(self, Error::PasswordRequired { .. } | Error::WrongPassword)
-    }
+    pub fn needs_password(&self) -> bool { matches!(self, Error::PasswordRequired { .. } | Error::WrongPassword) }
 }
 
 impl fmt::Display for Error {

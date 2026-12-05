@@ -28,9 +28,7 @@ impl HmacSha1 {
         HmacSha1 { inner, outer_key }
     }
 
-    pub fn update(&mut self, data: &[u8]) {
-        self.inner.update(data);
-    }
+    pub fn update(&mut self, data: &[u8]) { self.inner.update(data); }
 
     pub fn finish(self) -> [u8; DIGEST_LEN] {
         let inner = self.inner.finish();

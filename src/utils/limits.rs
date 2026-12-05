@@ -4,9 +4,7 @@ pub const PREALLOC_MAX: usize = 1 << 20;
 
 pub const MAX_CODEC_MEMORY: u32 = 1 << 30;
 
-pub fn prealloc(declared: u64) -> usize {
-    declared.min(PREALLOC_MAX as u64) as usize
-}
+pub fn prealloc(declared: u64) -> usize { declared.min(PREALLOC_MAX as u64) as usize }
 
 pub fn codec_memory(declared: u32, codec: &'static str) -> Result<usize> {
     if declared > MAX_CODEC_MEMORY {

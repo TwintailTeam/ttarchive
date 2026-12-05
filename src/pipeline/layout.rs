@@ -14,9 +14,7 @@ pub(crate) struct Rejected {
 }
 
 impl Rejected {
-    pub(crate) fn skipped(&self) -> u64 {
-        self.stripped + self.collided
-    }
+    pub(crate) fn skipped(&self) -> u64 { self.stripped + self.collided }
 }
 
 pub(crate) fn selected(name: &str, selection: &[String]) -> bool {
@@ -30,9 +28,7 @@ pub(crate) fn selected(name: &str, selection: &[String]) -> bool {
     })
 }
 
-pub(crate) fn strip_depth<'a>(names: impl Iterator<Item = &'a str>, options: &ExtractOptions) -> usize {
-    options.strip_components + usize::from(options.strip_root && has_common_root(names))
-}
+pub(crate) fn strip_depth<'a>(names: impl Iterator<Item = &'a str>, options: &ExtractOptions) -> usize { options.strip_components + usize::from(options.strip_root && has_common_root(names)) }
 
 pub(crate) fn has_common_root<'a>(names: impl Iterator<Item = &'a str>) -> bool {
     let mut root: Option<&str> = None;
@@ -94,9 +90,7 @@ pub(crate) enum Claim {
 }
 
 impl Claims {
-    pub(crate) fn new() -> Self {
-        Claims { seen: HashMap::new() }
-    }
+    pub(crate) fn new() -> Self { Claims { seen: HashMap::new() } }
 
     pub(crate) fn claim(&mut self, path: &Path, slot: usize, kind: EntryKind, overwrite: Overwrite, rejected: &mut Rejected) -> Result<Claim> {
         if kind == EntryKind::Directory {
@@ -118,9 +112,7 @@ impl Claims {
 }
 
 impl Default for Claims {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 pub(crate) fn check_destination(dest: &Path) -> Result<()> {

@@ -12,9 +12,7 @@ const FILE_TIME: u64 = 1_000_000_000;
 const OTHER_TIME: u64 = 1_300_000_000;
 const DIR_TIME: u64 = 1_450_000_000;
 
-fn at(seconds: u64) -> SystemTime {
-    UNIX_EPOCH + Duration::from_secs(seconds)
-}
+fn at(seconds: u64) -> SystemTime { UNIX_EPOCH + Duration::from_secs(seconds) }
 
 fn set_mtime(path: &Path, seconds: u64) {
     let handle = if path.is_dir() { open_dir(path) } else { File::options().write(true).open(path).unwrap() };
@@ -28,13 +26,9 @@ fn open_dir(path: &Path) -> File {
 }
 
 #[cfg(not(windows))]
-fn open_dir(path: &Path) -> File {
-    File::open(path).unwrap()
-}
+fn open_dir(path: &Path) -> File { File::open(path).unwrap() }
 
-fn mtime(path: &Path) -> u64 {
-    fs::metadata(path).unwrap().modified().unwrap().duration_since(UNIX_EPOCH).unwrap().as_secs()
-}
+fn mtime(path: &Path) -> u64 { fs::metadata(path).unwrap().modified().unwrap().duration_since(UNIX_EPOCH).unwrap().as_secs() }
 
 fn tree(dir: &TempDir) -> std::path::PathBuf {
     let first = dir.write("src/first.txt", b"first");
@@ -45,9 +39,7 @@ fn tree(dir: &TempDir) -> std::path::PathBuf {
     dir.join("src")
 }
 
-fn tolerance(kind: ArchiveType) -> u64 {
-    if kind == ArchiveType::Zip { 2 } else { 0 }
-}
+fn tolerance(kind: ArchiveType) -> u64 { if kind == ArchiveType::Zip { 2 } else { 0 } }
 
 fn assert_close(label: &str, found: u64, wanted: u64, slack: u64) {
     assert!(found.abs_diff(wanted) <= slack, "{label}: modified at {found}, expected {wanted} (within {slack}s)");

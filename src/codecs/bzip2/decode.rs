@@ -25,9 +25,7 @@ struct BitReader<R> {
 }
 
 impl<R: Read> BitReader<R> {
-    fn new(inner: R) -> Self {
-        BitReader { inner, data: vec![0u8; IN_BUF].into_boxed_slice(), pos: 0, filled: 0, buf: 0, count: 0 }
-    }
+    fn new(inner: R) -> Self { BitReader { inner, data: vec![0u8; IN_BUF].into_boxed_slice(), pos: 0, filled: 0, buf: 0, count: 0 } }
 
     #[cold]
     fn refill(&mut self) -> Result<bool> {
@@ -71,9 +69,7 @@ impl<R: Read> BitReader<R> {
     }
 
     #[inline]
-    fn bit(&mut self) -> Result<bool> {
-        Ok(self.bits(1)? == 1)
-    }
+    fn bit(&mut self) -> Result<bool> { Ok(self.bits(1)? == 1) }
 
     fn magic(&mut self) -> Result<u64> {
         let high = self.bits(24)? as u64;
@@ -81,9 +77,7 @@ impl<R: Read> BitReader<R> {
         Ok((high << 24) | low)
     }
 
-    fn align(&mut self) {
-        self.count -= self.count % 8;
-    }
+    fn align(&mut self) { self.count -= self.count % 8; }
 
     fn next_byte(&mut self) -> Result<Option<u8>> {
         if self.count >= 8 {
@@ -195,9 +189,7 @@ pub struct Bzip2Reader<R> {
 }
 
 impl<R: Read> Bzip2Reader<R> {
-    pub fn new(inner: R) -> Self {
-        Bzip2Reader { reader: BitReader::new(inner), block_limit: MAX_BLOCK, out: Vec::new(), out_read: 0, stream_crc: 0, started: false, done: false, tt: Vec::new() }
-    }
+    pub fn new(inner: R) -> Self { Bzip2Reader { reader: BitReader::new(inner), block_limit: MAX_BLOCK, out: Vec::new(), out_read: 0, stream_crc: 0, started: false, done: false, tt: Vec::new() } }
 
     fn read_stream_header(&mut self, first: u8) -> Result<()> {
         let z = self.reader.bits(8)?;

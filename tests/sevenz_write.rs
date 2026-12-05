@@ -12,17 +12,11 @@ use ttarchive::sevenz::spec::Branch;
 use ttarchive::sevenz::spec::attribute;
 use ttarchive::sevenz::writer::{Filter, Item, Options, SevenZWriter};
 
-fn file(name: &str) -> Item {
-    Item { name: name.into(), mtime: Some(1_700_000_000), attributes: Some(0x20) }
-}
+fn file(name: &str) -> Item { Item { name: name.into(), mtime: Some(1_700_000_000), attributes: Some(0x20) } }
 
-fn directory(name: &str) -> Item {
-    Item { name: name.into(), mtime: Some(1_700_000_000), attributes: Some(attribute::DIRECTORY) }
-}
+fn directory(name: &str) -> Item { Item { name: name.into(), mtime: Some(1_700_000_000), attributes: Some(attribute::DIRECTORY) } }
 
-fn sample() -> Vec<(Item, Vec<u8>)> {
-    vec![(file("readme.txt"), b"hello world".to_vec()), (file("prose.txt"), compressible(40_000)), (file("nested/noise.bin"), pseudo_random(30_000, 9)), (file("empty.txt"), Vec::new()), (file("unicode-\u{00e9}\u{672c}.txt"), b"non-ascii name".to_vec())]
-}
+fn sample() -> Vec<(Item, Vec<u8>)> { vec![(file("readme.txt"), b"hello world".to_vec()), (file("prose.txt"), compressible(40_000)), (file("nested/noise.bin"), pseudo_random(30_000, 9)), (file("empty.txt"), Vec::new()), (file("unicode-\u{00e9}\u{672c}.txt"), b"non-ascii name".to_vec())] }
 
 fn write(path: &Path, options: Options) -> Vec<(Item, Vec<u8>)> {
     let items = sample();
@@ -37,9 +31,7 @@ fn write(path: &Path, options: Options) -> Vec<(Item, Vec<u8>)> {
     items
 }
 
-fn read_back(path: &Path) -> Vec<(String, Vec<u8>)> {
-    read_back_with(path, None)
-}
+fn read_back(path: &Path) -> Vec<(String, Vec<u8>)> { read_back_with(path, None) }
 
 fn read_back_with(path: &Path, password: Option<&str>) -> Vec<(String, Vec<u8>)> {
     let reader = SevenZReader::open_with(path, password.map(Password::from)).unwrap_or_else(|e| panic!("{}: {e}", path.display()));

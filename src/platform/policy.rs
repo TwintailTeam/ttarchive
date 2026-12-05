@@ -23,22 +23,16 @@ const WINDOWS_ILLEGAL: [char; 7] = ['<', '>', ':', '"', '|', '?', '*'];
 
 const ON_WINDOWS: bool = cfg!(windows);
 
-pub fn components(name: &str) -> impl Iterator<Item = &str> {
-    name.split(['/', '\\']).filter(|c| !c.is_empty() && *c != ".")
-}
+pub fn components(name: &str) -> impl Iterator<Item = &str> { name.split(['/', '\\']).filter(|c| !c.is_empty() && *c != ".") }
 
-fn is_rooted(name: &str) -> bool {
-    matches!(name.as_bytes().first(), Some(b'/') | Some(b'\\'))
-}
+fn is_rooted(name: &str) -> bool { matches!(name.as_bytes().first(), Some(b'/') | Some(b'\\')) }
 
 fn has_drive_prefix(name: &str) -> bool {
     let b = name.as_bytes();
     b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic()
 }
 
-fn is_absolute_anywhere(name: &str) -> bool {
-    is_rooted(name) || has_drive_prefix(name)
-}
+fn is_absolute_anywhere(name: &str) -> bool { is_rooted(name) || has_drive_prefix(name) }
 
 fn check_windows_component(component: &str) -> Result<(), PathRejection> {
     if component.contains(WINDOWS_ILLEGAL) {
@@ -98,9 +92,7 @@ pub fn to_relative_path(name: &str, policy: NamePolicy) -> Result<PathBuf, PathR
     Ok(components(name).collect())
 }
 
-pub fn has_directory_suffix(name: &str) -> bool {
-    name.ends_with('/') || name.ends_with('\\')
-}
+pub fn has_directory_suffix(name: &str) -> bool { name.ends_with('/') || name.ends_with('\\') }
 
 pub fn to_entry_name(path: &Path, is_dir: bool) -> Option<String> {
     let mut name = String::with_capacity(path.as_os_str().len() + 1);

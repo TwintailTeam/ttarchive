@@ -42,23 +42,13 @@ impl Accounts {
         }
     }
 
-    pub fn parse(passwd: &str, group: &str) -> Self {
-        Accounts { users: Table::parse(passwd), groups: Table::parse(group) }
-    }
+    pub fn parse(passwd: &str, group: &str) -> Self { Accounts { users: Table::parse(passwd), groups: Table::parse(group) } }
 
-    pub fn user_id(&self, name: &str) -> Option<u32> {
-        self.users.ids.get(name).copied()
-    }
+    pub fn user_id(&self, name: &str) -> Option<u32> { self.users.ids.get(name).copied() }
 
-    pub fn group_id(&self, name: &str) -> Option<u32> {
-        self.groups.ids.get(name).copied()
-    }
+    pub fn group_id(&self, name: &str) -> Option<u32> { self.groups.ids.get(name).copied() }
 
-    pub fn user_name(&self, id: u32) -> Option<&str> {
-        self.users.names.get(&id).map(String::as_str)
-    }
+    pub fn user_name(&self, id: u32) -> Option<&str> { self.users.names.get(&id).map(String::as_str) }
 
-    pub fn group_name(&self, id: u32) -> Option<&str> {
-        self.groups.names.get(&id).map(String::as_str)
-    }
+    pub fn group_name(&self, id: u32) -> Option<&str> { self.groups.names.get(&id).map(String::as_str) }
 }

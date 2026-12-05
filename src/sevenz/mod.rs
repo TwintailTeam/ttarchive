@@ -11,6 +11,4 @@ pub mod writer;
 pub use reader::{Location, SevenZReader};
 pub use source::{ArchiveSource, BytesSource, FileSource, Source};
 
-pub fn is_sevenz(prefix: &[u8]) -> bool {
-    prefix.len() >= spec::SIGNATURE.len() && prefix[..spec::SIGNATURE.len()] == spec::SIGNATURE
-}
+pub fn is_sevenz(prefix: &[u8]) -> bool { prefix.len() >= spec::SIGNATURE.len() && prefix[..spec::SIGNATURE.len()] == spec::SIGNATURE }

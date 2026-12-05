@@ -5,13 +5,9 @@ use std::path::{Path, PathBuf};
 use ttarchive::Archive;
 use ttarchive::codecs::Method;
 
-fn fixture(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/methods").join(name)
-}
+fn fixture(name: &str) -> PathBuf { Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/methods").join(name) }
 
-fn legacy_fixture(name: &str) -> PathBuf {
-    fixture("legacy").join(name)
-}
+fn legacy_fixture(name: &str) -> PathBuf { fixture("legacy").join(name) }
 
 fn check_single_entry(archive: &str, expected: &str) {
     let dir = common::TempDir::new("methods");
@@ -28,9 +24,7 @@ fn check_single_entry(archive: &str, expected: &str) {
 }
 
 #[test]
-fn method_9_deflate64_matches_the_original_bytes() {
-    check_single_entry("deflate64.zip", "deflate64.raw");
-}
+fn method_9_deflate64_matches_the_original_bytes() { check_single_entry("deflate64.zip", "deflate64.raw"); }
 
 #[test]
 fn deflate64_uses_the_long_distances_and_lengths_it_adds() {
@@ -57,14 +51,10 @@ fn deflate64_is_decode_only() {
 }
 
 #[test]
-fn method_12_bzip2_matches_the_original_bytes() {
-    check_single_entry("bzip2.zip", "bzip2.raw");
-}
+fn method_12_bzip2_matches_the_original_bytes() { check_single_entry("bzip2.zip", "bzip2.raw"); }
 
 #[test]
-fn bzip2_reads_info_zip_output_too() {
-    check_single_entry("bzip2_infozip.zip", "bzip2.raw");
-}
+fn bzip2_reads_info_zip_output_too() { check_single_entry("bzip2_infozip.zip", "bzip2.raw"); }
 
 #[test]
 fn bzip2_round_trips_through_our_own_reader() {

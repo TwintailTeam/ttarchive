@@ -29,22 +29,16 @@ pub(crate) struct Zip64Need {
 }
 
 impl Zip64Need {
-    pub(crate) fn from_central(uncompressed: u32, compressed: u32, offset: u32, disk: u16) -> Self {
-        Zip64Need { uncompressed_size: uncompressed == U32_MAX, compressed_size: compressed == U32_MAX, local_header_offset: offset == U32_MAX, disk_start: disk == crate::zip::spec::U16_MAX }
-    }
+    pub(crate) fn from_central(uncompressed: u32, compressed: u32, offset: u32, disk: u16) -> Self { Zip64Need { uncompressed_size: uncompressed == U32_MAX, compressed_size: compressed == U32_MAX, local_header_offset: offset == U32_MAX, disk_start: disk == crate::zip::spec::U16_MAX } }
 
     pub(crate) fn from_local(uncompressed: u32, compressed: u32) -> Self {
         let saturated = uncompressed == U32_MAX || compressed == U32_MAX;
         Zip64Need { uncompressed_size: saturated, compressed_size: saturated, local_header_offset: false, disk_start: false }
     }
 
-    pub(crate) fn encoded_len(&self) -> usize {
-        8 * (self.uncompressed_size as usize + self.compressed_size as usize + self.local_header_offset as usize) + 4 * self.disk_start as usize
-    }
+    pub(crate) fn encoded_len(&self) -> usize { 8 * (self.uncompressed_size as usize + self.compressed_size as usize + self.local_header_offset as usize) + 4 * self.disk_start as usize }
 
-    pub(crate) fn is_empty(&self) -> bool {
-        !(self.uncompressed_size || self.compressed_size || self.local_header_offset || self.disk_start)
-    }
+    pub(crate) fn is_empty(&self) -> bool { !(self.uncompressed_size || self.compressed_size || self.local_header_offset || self.disk_start) }
 }
 
 pub(crate) fn parse(data: &[u8], need: Zip64Need, base: u64) -> ExtraFields {

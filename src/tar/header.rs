@@ -98,13 +98,9 @@ impl Kind {
         }
     }
 
-    pub fn carries_data(self) -> bool {
-        !matches!(self, Kind::Directory | Kind::Symlink | Kind::HardLink | Kind::CharDevice | Kind::BlockDevice | Kind::Fifo)
-    }
+    pub fn carries_data(self) -> bool { !matches!(self, Kind::Directory | Kind::Symlink | Kind::HardLink | Kind::CharDevice | Kind::BlockDevice | Kind::Fifo) }
 
-    pub fn is_metadata(self) -> bool {
-        matches!(self, Kind::PaxNext | Kind::PaxGlobal | Kind::GnuLongName | Kind::GnuLongLink | Kind::GnuVolume)
-    }
+    pub fn is_metadata(self) -> bool { matches!(self, Kind::PaxNext | Kind::PaxGlobal | Kind::GnuLongName | Kind::GnuLongLink | Kind::GnuVolume) }
 }
 
 #[derive(Debug, Clone)]
@@ -125,18 +121,12 @@ pub struct Header {
 }
 
 impl Default for Header {
-    fn default() -> Self {
-        Header { name: Vec::new(), mode: 0o644, uid: 0, gid: 0, size: 0, mtime: 0, kind: Kind::Regular, linkname: Vec::new(), uname: Vec::new(), gname: Vec::new(), devmajor: 0, devminor: 0, format: Format::Pax }
-    }
+    fn default() -> Self { Header { name: Vec::new(), mode: 0o644, uid: 0, gid: 0, size: 0, mtime: 0, kind: Kind::Regular, linkname: Vec::new(), uname: Vec::new(), gname: Vec::new(), devmajor: 0, devminor: 0, format: Format::Pax } }
 }
 
-pub fn is_zero_block(block: &[u8]) -> bool {
-    block.iter().all(|&b| b == 0)
-}
+pub fn is_zero_block(block: &[u8]) -> bool { block.iter().all(|&b| b == 0) }
 
-fn field(block: &[u8], (at, len): (usize, usize)) -> &[u8] {
-    &block[at..at + len]
-}
+fn field(block: &[u8], (at, len): (usize, usize)) -> &[u8] { &block[at..at + len] }
 
 fn trimmed(bytes: &[u8]) -> &[u8] {
     let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());

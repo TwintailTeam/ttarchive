@@ -13,13 +13,9 @@ pub const ARM64: u64 = 0x0A;
 pub const RISCV: u64 = 0x0B;
 pub const LZMA2: u64 = 0x21;
 
-pub fn decode(id: u64, props: &[u8], data: &mut [u8]) -> Result<()> {
-    convert(id, props, data, Way::Decode)
-}
+pub fn decode(id: u64, props: &[u8], data: &mut [u8]) -> Result<()> { convert(id, props, data, Way::Decode) }
 
-pub fn encode(id: u64, props: &[u8], data: &mut [u8]) -> Result<()> {
-    convert(id, props, data, Way::Encode)
-}
+pub fn encode(id: u64, props: &[u8], data: &mut [u8]) -> Result<()> { convert(id, props, data, Way::Encode) }
 
 pub const fn reserve(id: u64) -> usize {
     match id {
@@ -41,13 +37,9 @@ pub struct Converter {
 }
 
 impl Converter {
-    pub fn decode(filter: u64, properties: &[u8]) -> Result<Self> {
-        Converter::new(filter, properties, Way::Decode)
-    }
+    pub fn decode(filter: u64, properties: &[u8]) -> Result<Self> { Converter::new(filter, properties, Way::Decode) }
 
-    pub fn encode(filter: u64, properties: &[u8]) -> Result<Self> {
-        Converter::new(filter, properties, Way::Encode)
-    }
+    pub fn encode(filter: u64, properties: &[u8]) -> Result<Self> { Converter::new(filter, properties, Way::Encode) }
 
     fn new(filter: u64, properties: &[u8], way: Way) -> Result<Self> {
         let position = match filter {
@@ -61,9 +53,7 @@ impl Converter {
         Ok(Converter { filter, properties: properties.to_vec(), way, position, mask: 0, history: Vec::new() })
     }
 
-    pub fn reserve(&self) -> usize {
-        reserve(self.filter)
-    }
+    pub fn reserve(&self) -> usize { reserve(self.filter) }
 
     pub fn convert(&mut self, data: &mut [u8], last: bool) -> Result<usize> {
         if self.filter == DELTA {
@@ -132,9 +122,7 @@ fn alignment(id: u64) -> Result<u32> {
     }
 }
 
-fn distance_of(props: &[u8]) -> Result<usize> {
-    Ok(*props.first().ok_or_else(|| Error::malformed("delta filter carries no distance"))? as usize + 1)
-}
+fn distance_of(props: &[u8]) -> Result<usize> { Ok(*props.first().ok_or_else(|| Error::malformed("delta filter carries no distance"))? as usize + 1) }
 
 fn convert(id: u64, props: &[u8], data: &mut [u8], way: Way) -> Result<()> {
     match id {

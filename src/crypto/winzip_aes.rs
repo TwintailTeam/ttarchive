@@ -41,9 +41,7 @@ impl Strength {
         }
     }
 
-    pub(crate) fn salt_len(self) -> usize {
-        self.key_len() / 2
-    }
+    pub(crate) fn salt_len(self) -> usize { self.key_len() / 2 }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,14 +74,10 @@ impl AesExtra {
         out
     }
 
-    pub(crate) fn crc_is_meaningful(&self) -> bool {
-        self.version == 1
-    }
+    pub(crate) fn crc_is_meaningful(&self) -> bool { self.version == 1 }
 }
 
-pub(crate) fn overhead(strength: Strength) -> u64 {
-    (strength.salt_len() + VERIFIER_LEN + AUTH_CODE_LEN) as u64
-}
+pub(crate) fn overhead(strength: Strength) -> u64 { (strength.salt_len() + VERIFIER_LEN + AUTH_CODE_LEN) as u64 }
 
 struct DerivedKeys {
     encryption: Vec<u8>,
@@ -158,9 +152,7 @@ impl AesEncryptor {
         Ok(AesEncryptor { ctr: AesCtr::new(&keys.encryption).ok_or_else(|| Error::malformed("invalid AES key length"))?, mac: HmacSha1::new(&keys.authentication), prefix })
     }
 
-    pub(crate) fn prefix(&self) -> &[u8] {
-        &self.prefix
-    }
+    pub(crate) fn prefix(&self) -> &[u8] { &self.prefix }
 
     pub(crate) fn encrypt(&mut self, data: &mut [u8]) {
         self.ctr.apply(data);

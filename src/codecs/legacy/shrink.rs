@@ -28,9 +28,7 @@ impl Table {
         Table { parent, value, next: FIRST_FREE }
     }
 
-    fn is_free(&self, code: u16) -> bool {
-        self.parent[code as usize] == FREE
-    }
+    fn is_free(&self, code: u16) -> bool { self.parent[code as usize] == FREE }
 
     fn allocate(&mut self, parent: u16, value: u8) {
         while self.next < TABLE_SIZE && self.parent[self.next] != FREE {
@@ -45,8 +43,7 @@ impl Table {
 
     fn partial_clear(&mut self) {
         let mut is_prefix = vec![false; TABLE_SIZE];
-        for code in FIRST_FREE..TABLE_SIZE {
-            let parent = self.parent[code];
+        for &parent in &self.parent[FIRST_FREE..TABLE_SIZE] {
             if parent != FREE && parent != ROOT {
                 is_prefix[parent as usize] = true;
             }

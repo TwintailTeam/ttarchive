@@ -147,9 +147,7 @@ fn permissions_and_timestamps_are_switched_separately() {
     }
 }
 
-fn modified(path: &Path) -> u64 {
-    std::fs::metadata(path).unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
-}
+fn modified(path: &Path) -> u64 { std::fs::metadata(path).unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() }
 
 #[cfg(unix)]
 fn running_as_root() -> bool {
@@ -159,9 +157,7 @@ fn running_as_root() -> bool {
 }
 
 #[cfg(not(unix))]
-fn running_as_root() -> bool {
-    false
-}
+fn running_as_root() -> bool { false }
 
 #[cfg(unix)]
 mod unix {
@@ -198,9 +194,7 @@ mod unix {
         (md.uid(), md.gid())
     }
 
-    pub fn mode_of(path: &Path) -> u32 {
-        std::fs::metadata(path).unwrap().permissions().mode() & 0o7777
-    }
+    pub fn mode_of(path: &Path) -> u32 { std::fs::metadata(path).unwrap().permissions().mode() & 0o7777 }
 
     pub fn with_mode(mut meta: EntryMeta, mode: u32) -> EntryMeta {
         meta.unix_mode = Some(mode);

@@ -1,9 +1,7 @@
 use crate::utils::error::{Error, Result};
 
 #[inline(always)]
-fn mask(count: u32) -> u64 {
-    if count >= 64 { u64::MAX } else { (1u64 << count) - 1 }
-}
+fn mask(count: u32) -> u64 { if count >= 64 { u64::MAX } else { (1u64 << count) - 1 } }
 
 pub struct BackwardBits<'a> {
     data: &'a [u8],
@@ -47,9 +45,7 @@ impl<'a> BackwardBits<'a> {
         }
     }
 
-    pub fn is_exhausted(&self) -> bool {
-        self.overrun
-    }
+    pub fn is_exhausted(&self) -> bool { self.overrun }
 
     #[inline]
     pub fn peek(&mut self, count: u32) -> u64 {
@@ -100,9 +96,7 @@ pub struct BitWriter {
 }
 
 impl BitWriter {
-    pub fn new() -> Self {
-        BitWriter::default()
-    }
+    pub fn new() -> Self { BitWriter::default() }
 
     pub fn add(&mut self, value: u64, count: u32) {
         if count == 0 {

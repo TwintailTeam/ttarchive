@@ -50,19 +50,13 @@ impl Variant {
 pub const CODE_LENGTH_ORDER: [usize; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
 
 #[cold]
-fn reaches_back(distance: usize, held: usize) -> Error {
-    Error::malformed(format!("back-reference distance {distance} exceeds {held} bytes of history"))
-}
+fn reaches_back(distance: usize, held: usize) -> Error { Error::malformed(format!("back-reference distance {distance} exceeds {held} bytes of history")) }
 
 #[cold]
-fn bad_distance_symbol(symbol: usize) -> Error {
-    Error::malformed(format!("invalid distance symbol {symbol}"))
-}
+fn bad_distance_symbol(symbol: usize) -> Error { Error::malformed(format!("invalid distance symbol {symbol}")) }
 
 #[cold]
-fn bad_length_symbol(symbol: u16) -> Error {
-    Error::malformed(format!("invalid literal/length symbol {symbol} (286 and 287 are never valid)"))
-}
+fn bad_length_symbol(symbol: u16) -> Error { Error::malformed(format!("invalid literal/length symbol {symbol} (286 and 287 are never valid)")) }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {
@@ -100,22 +94,16 @@ pub struct InflateReader<R> {
 }
 
 impl<R: Read> InflateReader<R> {
-    pub fn new(inner: R) -> Self {
-        Self::with_variant(inner, Variant::Deflate)
-    }
+    pub fn new(inner: R) -> Self { Self::with_variant(inner, Variant::Deflate) }
 
-    pub fn deflate64(inner: R) -> Self {
-        Self::with_variant(inner, Variant::Deflate64)
-    }
+    pub fn deflate64(inner: R) -> Self { Self::with_variant(inner, Variant::Deflate64) }
 
     pub fn with_variant(inner: R, variant: Variant) -> Self {
         let window = variant.window();
         InflateReader { inner, variant, window, in_buf: vec![0u8; IN_CHUNK].into_boxed_slice(), in_pos: 0, in_end: 0, in_total: 0, input_eof: false, padding: 0, bit_buf: 0, bit_count: 0, out: vec![0u8; window + OUT_CHUNK].into_boxed_slice(), out_len: 0, out_read: 0, state: State::BlockHeader, final_block: false, literal: None, distance: None, pending_copy: None }
     }
 
-    pub fn into_inner(self) -> R {
-        self.inner
-    }
+    pub fn into_inner(self) -> R { self.inner }
 
     pub fn into_parts(mut self) -> (R, Vec<u8>) {
         let partial = self.bit_count % 8;
@@ -133,13 +121,9 @@ impl<R: Read> InflateReader<R> {
         (self.inner, rest)
     }
 
-    pub fn is_finished(&self) -> bool {
-        self.state == State::Done && self.out_read == self.out_len
-    }
+    pub fn is_finished(&self) -> bool { self.state == State::Done && self.out_read == self.out_len }
 
-    pub fn consumed(&self) -> usize {
-        self.in_total - (self.in_end - self.in_pos) - (self.bit_count / 8) as usize
-    }
+    pub fn consumed(&self) -> usize { self.in_total - (self.in_end - self.in_pos) - (self.bit_count / 8) as usize }
 
     fn fill_input(&mut self) -> Result<()> {
         if self.input_eof {
@@ -499,9 +483,7 @@ impl<R: Read> Read for InflateReader<R> {
     }
 }
 
-pub fn decompress(data: &[u8], size_hint: usize) -> Result<Vec<u8>> {
-    decompress_variant(data, size_hint, Variant::Deflate)
-}
+pub fn decompress(data: &[u8], size_hint: usize) -> Result<Vec<u8>> { decompress_variant(data, size_hint, Variant::Deflate) }
 
 pub fn decompress_variant(data: &[u8], size_hint: usize, variant: Variant) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(crate::utils::limits::prealloc(size_hint as u64));

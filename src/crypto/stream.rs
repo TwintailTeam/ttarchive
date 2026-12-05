@@ -164,9 +164,7 @@ impl<W: Write> Write for EncryptWriter<W> {
         Ok(buf.len())
     }
 
-    fn flush(&mut self) -> io::Result<()> {
-        self.inner.flush()
-    }
+    fn flush(&mut self) -> io::Result<()> { self.inner.flush() }
 }
 
 pub(crate) fn encrypt_buffer(data: &[u8], password: &Password, encryption: Encryption, check_byte: u8) -> Result<Vec<u8>> {

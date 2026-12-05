@@ -34,13 +34,9 @@ pub struct Lzma2Decoder<R> {
 }
 
 impl<R: Read> Lzma2Decoder<R> {
-    pub fn new(inner: R, dict_size: u32) -> Self {
-        Lzma2Decoder { inner, core: None, window: Window::new(dict_size as usize), props: None, dict_size, started: false, after_stored: false, finished: false, spare: Vec::new().into_boxed_slice() }
-    }
+    pub fn new(inner: R, dict_size: u32) -> Self { Lzma2Decoder { inner, core: None, window: Window::new(dict_size as usize), props: None, dict_size, started: false, after_stored: false, finished: false, spare: Vec::new().into_boxed_slice() } }
 
-    pub fn into_inner(self) -> R {
-        self.inner
-    }
+    pub fn into_inner(self) -> R { self.inner }
 
     fn byte(&mut self) -> Result<Option<u8>> {
         let mut b = [0u8; 1];

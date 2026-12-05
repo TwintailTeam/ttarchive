@@ -146,9 +146,7 @@ struct Predefined {
 }
 
 impl Predefined {
-    fn new() -> Result<Self> {
-        Ok(Predefined { literal: EncTable::new(Table::from_counts(&DEFAULT_LITERAL_LENGTH, DEFAULT_LITERAL_LENGTH_LOG)?)?, match_length: EncTable::new(Table::from_counts(&DEFAULT_MATCH_LENGTH, DEFAULT_MATCH_LENGTH_LOG)?)?, offset: EncTable::new(Table::from_counts(&DEFAULT_OFFSET, DEFAULT_OFFSET_LOG)?)? })
-    }
+    fn new() -> Result<Self> { Ok(Predefined { literal: EncTable::new(Table::from_counts(&DEFAULT_LITERAL_LENGTH, DEFAULT_LITERAL_LENGTH_LOG)?)?, match_length: EncTable::new(Table::from_counts(&DEFAULT_MATCH_LENGTH, DEFAULT_MATCH_LENGTH_LOG)?)?, offset: EncTable::new(Table::from_counts(&DEFAULT_OFFSET, DEFAULT_OFFSET_LOG)?)? }) }
 }
 
 #[derive(Clone, Copy)]
@@ -164,9 +162,7 @@ struct Coded {
     offset: Code,
 }
 
-fn code_for(bases: &[u32], value: u32) -> usize {
-    bases.partition_point(|&base| base <= value) - 1
-}
+fn code_for(bases: &[u32], value: u32) -> usize { bases.partition_point(|&base| base <= value) - 1 }
 
 fn encode_sequence(sequence: &Sequence) -> Result<Coded> {
     let literal = {
@@ -450,9 +446,7 @@ impl<W: Write> Writer<W> {
     }
 }
 
-pub fn compress(data: &[u8], checksum: bool) -> Result<Vec<u8>> {
-    compress_at(data, checksum, DEFAULT_DEPTH)
-}
+pub fn compress(data: &[u8], checksum: bool) -> Result<Vec<u8>> { compress_at(data, checksum, DEFAULT_DEPTH) }
 
 pub fn compress_at(data: &[u8], checksum: bool, depth: usize) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(data.len() / 3 + 64);

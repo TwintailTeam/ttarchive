@@ -125,9 +125,7 @@ impl Table {
         Ok((Table::from_weights(&weights)?, 1 + size))
     }
 
-    pub(crate) fn decoder(&self) -> Decoder<'_> {
-        Decoder { entries: &self.entries[..1usize << self.max_bits], max_bits: self.max_bits }
-    }
+    pub(crate) fn decoder(&self) -> Decoder<'_> { Decoder { entries: &self.entries[..1usize << self.max_bits], max_bits: self.max_bits } }
 
     pub(crate) fn decode_into(&self, bits: &mut BackwardBits<'_>, out: &mut [u8]) {
         let decoder = self.decoder();
@@ -136,17 +134,11 @@ impl Table {
         }
     }
 
-    fn symbol_at(&self, slot: usize) -> u8 {
-        self.entries[slot] as u8
-    }
+    fn symbol_at(&self, slot: usize) -> u8 { self.entries[slot] as u8 }
 
-    fn length_at(&self, slot: usize) -> u8 {
-        (self.entries[slot] >> 8) as u8
-    }
+    fn length_at(&self, slot: usize) -> u8 { (self.entries[slot] >> 8) as u8 }
 
-    fn slots(&self) -> usize {
-        self.entries.len()
-    }
+    fn slots(&self) -> usize { self.entries.len() }
 }
 
 pub(crate) struct Decoder<'a> {

@@ -29,23 +29,15 @@ pub struct SevenZReader<S> {
 }
 
 impl SevenZReader<ArchiveSource> {
-    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        SevenZReader::new(ArchiveSource::open(path.as_ref())?)
-    }
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> { SevenZReader::new(ArchiveSource::open(path.as_ref())?) }
 
-    pub fn open_with(path: impl AsRef<Path>, password: Option<Password>) -> Result<Self> {
-        SevenZReader::with_password(ArchiveSource::open(path.as_ref())?, password)
-    }
+    pub fn open_with(path: impl AsRef<Path>, password: Option<Password>) -> Result<Self> { SevenZReader::with_password(ArchiveSource::open(path.as_ref())?, password) }
 
-    pub fn volumes(&self) -> Vec<std::path::PathBuf> {
-        self.source.paths()
-    }
+    pub fn volumes(&self) -> Vec<std::path::PathBuf> { self.source.paths() }
 }
 
 impl<S: Source> SevenZReader<S> {
-    pub fn new(source: S) -> Result<Self> {
-        SevenZReader::with_password(source, None)
-    }
+    pub fn new(source: S) -> Result<Self> { SevenZReader::with_password(source, None) }
 
     pub fn with_password(source: S, password: Option<Password>) -> Result<Self> {
         let prefix = source.read_at(0, spec::SIGNATURE_HEADER_LEN as u64)?;
@@ -70,25 +62,15 @@ impl<S: Source> SevenZReader<S> {
         Ok(SevenZReader { source, signature, header, password })
     }
 
-    pub fn header(&self) -> &ArchiveHeader {
-        &self.header
-    }
+    pub fn header(&self) -> &ArchiveHeader { &self.header }
 
-    pub fn signature(&self) -> &SignatureHeader {
-        &self.signature
-    }
+    pub fn signature(&self) -> &SignatureHeader { &self.signature }
 
-    pub fn source(&self) -> &S {
-        &self.source
-    }
+    pub fn source(&self) -> &S { &self.source }
 
-    pub fn packed_stream_at(&self, index: usize) -> Result<u64> {
-        packed_offset(&self.header.streams, index)
-    }
+    pub fn packed_stream_at(&self, index: usize) -> Result<u64> { packed_offset(&self.header.streams, index) }
 
-    pub fn folder_reader(&self, index: usize) -> Result<Stream<'_>> {
-        folder_stream(&self.source, &self.header.streams, index, self.password.as_ref())
-    }
+    pub fn folder_reader(&self, index: usize) -> Result<Stream<'_>> { folder_stream(&self.source, &self.header.streams, index, self.password.as_ref()) }
 
     pub fn locations(&self) -> Result<Vec<Location>> {
         let streams = &self.header.streams;
@@ -132,14 +114,10 @@ impl<S: Source> SevenZReader<S> {
 }
 
 impl<S> std::fmt::Debug for SevenZReader<S> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SevenZReader").field("folders", &self.header.streams.folders.len()).field("files", &self.header.files.len()).field("version", &self.signature.version).finish()
-    }
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.debug_struct("SevenZReader").field("folders", &self.header.streams.folders.len()).field("files", &self.header.files.len()).field("version", &self.signature.version).finish() }
 }
 
-fn packed_offset(streams: &StreamsInfo, index: usize) -> Result<u64> {
-    streams.pack.offset_of(index)?.checked_add(spec::SIGNATURE_HEADER_LEN as u64).ok_or_else(|| Error::malformed("7z packed stream lies past the end of the file"))
-}
+fn packed_offset(streams: &StreamsInfo, index: usize) -> Result<u64> { streams.pack.offset_of(index)?.checked_add(spec::SIGNATURE_HEADER_LEN as u64).ok_or_else(|| Error::malformed("7z packed stream lies past the end of the file")) }
 
 pub fn folder_stream<'a, S: Source>(source: &'a S, streams: &StreamsInfo, index: usize, password: Option<&Password>) -> Result<Stream<'a>> {
     let folder = streams.folders.get(index).ok_or_else(|| Error::malformed(format!("7z archive has no folder {index}")))?;

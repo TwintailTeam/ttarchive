@@ -38,13 +38,9 @@ impl SignatureHeader {
         Ok(SignatureHeader { next_header_offset: cursor.u64("the header offset")?, next_header_size: cursor.u64("the header size")?, next_header_crc: cursor.u32("the header checksum")?, version })
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.next_header_size == 0
-    }
+    pub fn is_empty(&self) -> bool { self.next_header_size == 0 }
 
-    pub fn header_at(&self) -> Result<u64> {
-        self.next_header_offset.checked_add(spec::SIGNATURE_HEADER_LEN as u64).ok_or_else(|| Error::malformed("7z header offset overflows the file"))
-    }
+    pub fn header_at(&self) -> Result<u64> { self.next_header_offset.checked_add(spec::SIGNATURE_HEADER_LEN as u64).ok_or_else(|| Error::malformed("7z header offset overflows the file")) }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -101,9 +97,7 @@ pub struct FileEntry {
 }
 
 impl FileEntry {
-    pub fn is_directory(&self) -> bool {
-        !self.has_stream && !self.is_empty_file && !self.is_anti
-    }
+    pub fn is_directory(&self) -> bool { !self.has_stream && !self.is_empty_file && !self.is_anti }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -471,9 +465,7 @@ fn read_digests(cursor: &mut Cursor<'_>, len: usize, what: &str) -> Result<Vec<O
     Ok(digests)
 }
 
-fn read_id(cursor: &mut Cursor<'_>) -> Result<u64> {
-    number(cursor, "a property id")
-}
+fn read_id(cursor: &mut Cursor<'_>) -> Result<u64> { number(cursor, "a property id") }
 
 fn skip_property(cursor: &mut Cursor<'_>) -> Result<()> {
     let len = count(cursor, "an unrecognised property's bytes")?;

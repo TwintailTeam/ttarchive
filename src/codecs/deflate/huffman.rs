@@ -9,19 +9,13 @@ type Entry = u16;
 const SYMBOL_MASK: u16 = 0x0FFF;
 
 #[inline]
-const fn entry(symbol: u16, length: u8) -> Entry {
-    ((length as u16) << 12) | (symbol & SYMBOL_MASK)
-}
+const fn entry(symbol: u16, length: u8) -> Entry { ((length as u16) << 12) | (symbol & SYMBOL_MASK) }
 
 #[inline]
-const fn entry_len(e: Entry) -> u32 {
-    (e >> 12) as u32
-}
+const fn entry_len(e: Entry) -> u32 { (e >> 12) as u32 }
 
 #[inline]
-const fn entry_symbol(e: Entry) -> u16 {
-    e & SYMBOL_MASK
-}
+const fn entry_symbol(e: Entry) -> u16 { e & SYMBOL_MASK }
 
 #[derive(Debug, Clone)]
 pub(crate) struct Decoder {
@@ -127,9 +121,7 @@ impl Decoder {
 }
 
 #[inline]
-fn reverse_bits(v: u32, n: u32) -> u32 {
-    v.reverse_bits() >> (32 - n)
-}
+fn reverse_bits(v: u32, n: u32) -> u32 { v.reverse_bits() >> (32 - n) }
 
 pub(crate) fn fixed_literal_lengths() -> [u8; 288] {
     let mut l = [0u8; 288];
@@ -140,6 +132,4 @@ pub(crate) fn fixed_literal_lengths() -> [u8; 288] {
     l
 }
 
-pub(crate) fn fixed_distance_lengths() -> [u8; 32] {
-    [5u8; 32]
-}
+pub(crate) fn fixed_distance_lengths() -> [u8; 32] { [5u8; 32] }

@@ -12,15 +12,11 @@ pub struct Sha256 {
 }
 
 impl Default for Sha256 {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 impl Sha256 {
-    pub fn new() -> Self {
-        Sha256 { state: [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19], block: [0u8; BLOCK_LEN], buffered: 0, length: 0 }
-    }
+    pub fn new() -> Self { Sha256 { state: [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19], block: [0u8; BLOCK_LEN], buffered: 0, length: 0 } }
 
     pub fn update(&mut self, mut data: &[u8]) {
         self.length = self.length.wrapping_add(data.len() as u64);
@@ -65,9 +61,7 @@ impl Sha256 {
         out
     }
 
-    fn compress(&mut self, block: &[u8; BLOCK_LEN]) {
-        self.compress_all(block)
-    }
+    fn compress(&mut self, block: &[u8; BLOCK_LEN]) { self.compress_all(block) }
 
     fn compress_all(&mut self, data: &[u8]) {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
@@ -97,9 +91,7 @@ pub(crate) fn schedule(block: &[u8; BLOCK_LEN]) -> [u32; 64] {
     w
 }
 
-pub(crate) fn constants() -> &'static [u32; 64] {
-    &K
-}
+pub(crate) fn constants() -> &'static [u32; 64] { &K }
 
 pub fn software_block(state: &mut [u32; 8], block: &[u8; BLOCK_LEN]) {
     {

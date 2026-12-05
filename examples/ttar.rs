@@ -86,21 +86,13 @@ impl Args {
         Ok(args)
     }
 
-    fn value(&self, name: &str) -> Option<&str> {
-        self.valued.iter().rev().find(|(flag, _)| flag == name).map(|(_, value)| value.as_str())
-    }
+    fn value(&self, name: &str) -> Option<&str> { self.valued.iter().rev().find(|(flag, _)| flag == name).map(|(_, value)| value.as_str()) }
 
-    fn values(&self, name: &str) -> Vec<&str> {
-        self.valued.iter().filter(|(flag, _)| flag == name).map(|(_, value)| value.as_str()).collect()
-    }
+    fn values(&self, name: &str) -> Vec<&str> { self.valued.iter().filter(|(flag, _)| flag == name).map(|(_, value)| value.as_str()).collect() }
 
-    fn has(&self, name: &str) -> bool {
-        self.switches.iter().any(|flag| flag == name)
-    }
+    fn has(&self, name: &str) -> bool { self.switches.iter().any(|flag| flag == name) }
 
-    fn number<T: std::str::FromStr>(&self, name: &str) -> Result<Option<T>, Failure> {
-        self.value(name).map(|text| text.parse().map_err(|_| format!("{name} expects a number, not {text:?}").into())).transpose()
-    }
+    fn number<T: std::str::FromStr>(&self, name: &str) -> Result<Option<T>, Failure> { self.value(name).map(|text| text.parse().map_err(|_| format!("{name} expects a number, not {text:?}").into())).transpose() }
 
     fn choice<T: Copy>(&self, name: &str, choices: &[(&str, T)]) -> Result<Option<T>, Failure> {
         let Some(text) = self.value(name) else { return Ok(None) };
@@ -316,9 +308,7 @@ fn formats() -> Result<(), Failure> {
     Ok(())
 }
 
-fn encrypted(entry: &Entry) -> bool {
-    entry.zip().is_some_and(|z| z.is_encrypted())
-}
+fn encrypted(entry: &Entry) -> bool { entry.zip().is_some_and(|z| z.is_encrypted()) }
 
 fn method(entry: &Entry) -> String {
     if let Some(zip) = entry.zip() {

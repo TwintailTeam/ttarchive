@@ -37,13 +37,9 @@ pub struct Crc32 {
 }
 
 impl Crc32 {
-    pub const fn new() -> Self {
-        Crc32 { state: 0xFFFF_FFFF }
-    }
+    pub const fn new() -> Self { Crc32 { state: 0xFFFF_FFFF } }
 
-    pub const fn resume(value: u32) -> Self {
-        Crc32 { state: !value }
-    }
+    pub const fn resume(value: u32) -> Self { Crc32 { state: !value } }
 
     pub fn update(&mut self, data: &[u8]) {
         let mut crc = self.state;
@@ -61,15 +57,11 @@ impl Crc32 {
         self.state = crc;
     }
 
-    pub const fn finish(&self) -> u32 {
-        !self.state
-    }
+    pub const fn finish(&self) -> u32 { !self.state }
 }
 
 impl Default for Crc32 {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 pub fn checksum(data: &[u8]) -> u32 {

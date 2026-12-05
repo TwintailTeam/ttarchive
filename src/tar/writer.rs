@@ -18,17 +18,11 @@ pub struct TarWriter<W: Write> {
 }
 
 impl<W: Write> TarWriter<W> {
-    pub fn new(inner: W) -> Self {
-        TarWriter { inner, written: 0, format: Format::Pax, head: Header::default() }
-    }
+    pub fn new(inner: W) -> Self { TarWriter { inner, written: 0, format: Format::Pax, head: Header::default() } }
 
-    pub fn with_format(inner: W, format: Format) -> Self {
-        TarWriter { inner, written: 0, format, head: Header::default() }
-    }
+    pub fn with_format(inner: W, format: Format) -> Self { TarWriter { inner, written: 0, format, head: Header::default() } }
 
-    pub fn written(&self) -> u64 {
-        self.written
-    }
+    pub fn written(&self) -> u64 { self.written }
 
     fn emit(&mut self, bytes: &[u8]) -> Result<()> {
         self.inner.write_all(bytes)?;
@@ -62,9 +56,7 @@ impl<W: Write> TarWriter<W> {
         self.write_header(name, meta, size, linkname, kind)
     }
 
-    pub fn add_hard_link(&mut self, name: &str, meta: &EntryMeta, linkname: &str) -> Result<()> {
-        self.write_header(name, meta, 0, linkname, Kind::HardLink)
-    }
+    pub fn add_hard_link(&mut self, name: &str, meta: &EntryMeta, linkname: &str) -> Result<()> { self.write_header(name, meta, 0, linkname, Kind::HardLink) }
 
     fn write_header(&mut self, name: &str, meta: &EntryMeta, size: u64, linkname: &str, kind: Kind) -> Result<()> {
         let slashed = if kind == Kind::Directory && !name.ends_with('/') { Some(format!("{name}/")) } else { None };
@@ -164,13 +156,9 @@ impl<W: Write> TarWriter<W> {
         Ok(true)
     }
 
-    pub fn write_data(&mut self, data: &[u8]) -> Result<()> {
-        self.emit(data)
-    }
+    pub fn write_data(&mut self, data: &[u8]) -> Result<()> { self.emit(data) }
 
-    pub fn finish_entry(&mut self, size: u64) -> Result<()> {
-        self.pad_to_block(size)
-    }
+    pub fn finish_entry(&mut self, size: u64) -> Result<()> { self.pad_to_block(size) }
 
     pub fn add_entry(&mut self, name: &str, meta: &EntryMeta, data: &[u8], linkname: &str) -> Result<()> {
         self.start_entry(name, meta, data.len() as u64, linkname)?;

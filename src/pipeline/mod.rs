@@ -164,9 +164,7 @@ pub struct ExtractOptions {
 }
 
 impl Default for ExtractOptions {
-    fn default() -> Self {
-        ExtractOptions { name_policy: NamePolicy::default(), overwrite: Overwrite::default(), preserve_permissions: true, preserve_timestamps: true, ownership: Ownership::default(), restore_symlinks: true, threads: None, unsafe_entries: UnsafeEntries::default(), strip_components: 0, strip_root: false, selection: Vec::new(), password: None, cancel: None }
-    }
+    fn default() -> Self { ExtractOptions { name_policy: NamePolicy::default(), overwrite: Overwrite::default(), preserve_permissions: true, preserve_timestamps: true, ownership: Ownership::default(), restore_symlinks: true, threads: None, unsafe_entries: UnsafeEntries::default(), strip_components: 0, strip_root: false, selection: Vec::new(), password: None, cancel: None } }
 }
 
 /// Everything that can change how an archive is written.
@@ -219,9 +217,7 @@ pub struct CreateOptions {
 }
 
 impl Default for CreateOptions {
-    fn default() -> Self {
-        CreateOptions { level: Level::default(), method: None, store_symlinks: true, recursive: true, threads: None, comment: Vec::new(), sparse: false, volume_size: None, password: None, encryption: Encryption::default() }
-    }
+    fn default() -> Self { CreateOptions { level: Level::default(), method: None, store_symlinks: true, recursive: true, threads: None, comment: Vec::new(), sparse: false, volume_size: None, password: None, encryption: Encryption::default() } }
 }
 
 /// What an extraction did.
@@ -322,13 +318,9 @@ pub(crate) struct Restore {
 }
 
 impl Restore {
-    pub(crate) fn new(options: &ExtractOptions) -> Self {
-        Restore { permissions: options.preserve_permissions, timestamps: options.preserve_timestamps, ownership: options.ownership, accounts: if options.ownership == Ownership::Names { Accounts::load() } else { Accounts::default() }, refused: AtomicU64::new(0) }
-    }
+    pub(crate) fn new(options: &ExtractOptions) -> Self { Restore { permissions: options.preserve_permissions, timestamps: options.preserve_timestamps, ownership: options.ownership, accounts: if options.ownership == Ownership::Names { Accounts::load() } else { Accounts::default() }, refused: AtomicU64::new(0) } }
 
-    pub(crate) fn anything(&self) -> bool {
-        self.permissions || self.timestamps || self.ownership != Ownership::Ignore
-    }
+    pub(crate) fn anything(&self) -> bool { self.permissions || self.timestamps || self.ownership != Ownership::Ignore }
 
     pub(crate) fn apply(&self, path: &Path, meta: &EntryMeta) -> Result<()> {
         if self.ownership != Ownership::Ignore {
@@ -346,9 +338,7 @@ impl Restore {
         Ok(())
     }
 
-    pub(crate) fn refused(&self) -> u64 {
-        self.refused.load(Ordering::Relaxed)
-    }
+    pub(crate) fn refused(&self) -> u64 { self.refused.load(Ordering::Relaxed) }
 
     fn owner(&self, meta: &EntryMeta) -> (Option<u32>, Option<u32>) {
         match self.ownership {
@@ -364,14 +354,10 @@ pub(crate) struct Stopper {
 }
 
 impl Stopper {
-    pub(crate) fn new(options: &ExtractOptions) -> Self {
-        Stopper { flag: options.cancel.clone() }
-    }
+    pub(crate) fn new(options: &ExtractOptions) -> Self { Stopper { flag: options.cancel.clone() } }
 
     #[inline]
-    pub(crate) fn asked_to_stop(&self) -> bool {
-        self.flag.as_ref().is_some_and(|flag| flag.load(Ordering::Relaxed))
-    }
+    pub(crate) fn asked_to_stop(&self) -> bool { self.flag.as_ref().is_some_and(|flag| flag.load(Ordering::Relaxed)) }
 
     #[inline]
     pub(crate) fn check(&self) -> Result<()> {

@@ -5,9 +5,7 @@ use std::path::{Path, PathBuf};
 
 use ttarchive::{Archive, ArchiveType};
 
-fn fixture(group: &str, name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(group).join(name)
-}
+fn fixture(group: &str, name: &str) -> PathBuf { Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(group).join(name) }
 
 fn holes() -> Vec<u8> {
     let mut data = vec![0u8; 1024 * 1024];

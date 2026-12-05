@@ -11,9 +11,7 @@ pub(crate) const LANES: usize = 8;
 
 pub(crate) const STRIDE: usize = LANES * BLOCK_SIZE;
 
-pub(crate) fn available() -> bool {
-    is_x86_feature_detected!("aes") && is_x86_feature_detected!("sse2")
-}
+pub(crate) fn available() -> bool { is_x86_feature_detected!("aes") && is_x86_feature_detected!("sse2") }
 
 pub(crate) struct AesNi {
     round_keys: [__m128i; 15],
@@ -132,8 +130,7 @@ impl AesNi {
                 *slot = _mm_xor_si128(_mm_loadu_si128(value.as_ptr().cast()), self.round_keys[0]);
             }
 
-            for round in 1..self.rounds {
-                let key = self.round_keys[round];
+            for &key in &self.round_keys[1..self.rounds] {
                 for slot in state.iter_mut().take(blocks) {
                     *slot = _mm_aesenc_si128(*slot, key);
                 }

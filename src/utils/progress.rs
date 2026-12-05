@@ -61,9 +61,7 @@ pub trait ProgressCallback: Send + Sync {
 }
 
 impl<F: Fn(&ProgressUpdate<'_>) + Send + Sync> ProgressCallback for F {
-    fn on_progress(&self, update: &ProgressUpdate<'_>) {
-        self(update)
-    }
+    fn on_progress(&self, update: &ProgressUpdate<'_>) { self(update) }
 }
 
 const BYTE_THRESHOLD: u64 = 256 * 1024;
@@ -87,18 +85,12 @@ struct Inner {
 }
 
 impl Reporter {
-    pub fn disabled() -> Self {
-        Reporter { inner: None }
-    }
+    pub fn disabled() -> Self { Reporter { inner: None } }
 
-    pub fn new(callback: Arc<dyn ProgressCallback>, operation: Operation) -> Self {
-        Reporter { inner: Some(Arc::new(Inner { callback, operation, processed_bytes: AtomicU64::new(0), total_bytes: AtomicU64::new(0), processed_entries: AtomicU64::new(0), total_entries: AtomicU64::new(0), last_emit_bytes: AtomicU64::new(0), last_emit_micros: AtomicU64::new(0), start: Instant::now() })) }
-    }
+    pub fn new(callback: Arc<dyn ProgressCallback>, operation: Operation) -> Self { Reporter { inner: Some(Arc::new(Inner { callback, operation, processed_bytes: AtomicU64::new(0), total_bytes: AtomicU64::new(0), processed_entries: AtomicU64::new(0), total_entries: AtomicU64::new(0), last_emit_bytes: AtomicU64::new(0), last_emit_micros: AtomicU64::new(0), start: Instant::now() })) } }
 
     #[inline]
-    pub fn is_disabled(&self) -> bool {
-        self.inner.is_none()
-    }
+    pub fn is_disabled(&self) -> bool { self.inner.is_none() }
 
     pub fn set_totals(&self, total_bytes: u64, total_entries: u64) {
         let Some(inner) = &self.inner else { return };
@@ -142,11 +134,7 @@ impl Inner {
 
         let now = self.start.elapsed().as_micros() as u64;
         let last_time = self.last_emit_micros.load(Ordering::Relaxed);
-        if now.saturating_sub(last_time) >= TIME_THRESHOLD.as_micros() as u64 && self.last_emit_micros.compare_exchange(last_time, now, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
-            return true;
-        }
-
-        false
+        now.saturating_sub(last_time) >= TIME_THRESHOLD.as_micros() as u64 && self.last_emit_micros.compare_exchange(last_time, now, Ordering::Relaxed, Ordering::Relaxed).is_ok()
     }
 
     fn emit(&self, current_entry: Option<&str>) {
@@ -156,7 +144,5 @@ impl Inner {
 }
 
 impl std::fmt::Debug for Reporter {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Reporter").field("enabled", &self.inner.is_some()).finish()
-    }
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.debug_struct("Reporter").field("enabled", &self.inner.is_some()).finish() }
 }

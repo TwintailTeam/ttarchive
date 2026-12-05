@@ -10,9 +10,7 @@ use ttarchive::codecs::Level;
 use ttarchive::utils::crc32::Crc32;
 use ttarchive::{Archive, ArchiveType, EncryptionMethod};
 
-fn payload_mb() -> u64 {
-    std::env::var("TTARCHIVE_LARGE_MB").ok().and_then(|v| v.parse().ok()).unwrap_or(1024)
-}
+fn payload_mb() -> u64 { std::env::var("TTARCHIVE_LARGE_MB").ok().and_then(|v| v.parse().ok()).unwrap_or(1024) }
 
 fn scratch_base() -> PathBuf {
     let dir = std::env::var("TTARCHIVE_LARGE_DIR").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/large-tests"));
@@ -20,13 +18,9 @@ fn scratch_base() -> PathBuf {
     dir
 }
 
-fn scratch(tag: &str) -> TempDir {
-    TempDir::new_in(scratch_base(), tag)
-}
+fn scratch(tag: &str) -> TempDir { TempDir::new_in(scratch_base(), tag) }
 
-fn huge_enabled() -> bool {
-    std::env::var("TTARCHIVE_HUGE").is_ok_and(|v| v == "1")
-}
+fn huge_enabled() -> bool { std::env::var("TTARCHIVE_HUGE").is_ok_and(|v| v == "1") }
 
 fn write_noise(path: &Path, bytes: u64, seed: u32) -> u32 {
     let mut out = BufWriter::with_capacity(1 << 20, File::create(path).expect("create"));

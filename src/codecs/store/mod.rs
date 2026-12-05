@@ -10,9 +10,7 @@ pub struct StoreEncoder<W> {
 }
 
 impl<W: Write> StoreEncoder<W> {
-    pub fn new(inner: W) -> Self {
-        StoreEncoder { inner, written: 0 }
-    }
+    pub fn new(inner: W) -> Self { StoreEncoder { inner, written: 0 } }
 }
 
 impl<W: Write> Write for StoreEncoder<W> {
@@ -22,9 +20,7 @@ impl<W: Write> Write for StoreEncoder<W> {
         Ok(n)
     }
 
-    fn flush(&mut self) -> io::Result<()> {
-        self.inner.flush()
-    }
+    fn flush(&mut self) -> io::Result<()> { self.inner.flush() }
 
     fn write_all(&mut self, buf: &[u8]) -> io::Result<()> {
         self.inner.write_all(buf)?;

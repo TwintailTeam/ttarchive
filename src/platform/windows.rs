@@ -60,9 +60,7 @@ pub fn describe(md: &fs::Metadata) -> Result<EntryMeta> {
     Ok(EntryMeta { kind, unix_mode: Some(unix_mode), dos_attrs: Some(dos_attrs), mtime: unix_time(md.last_write_time()), atime: unix_time(md.last_access_time()), ctime: unix_time(md.creation_time()), uid: None, gid: None, user: None, group: None })
 }
 
-pub fn identity(_md: &fs::Metadata) -> Option<(u64, u64)> {
-    None
-}
+pub fn identity(_md: &fs::Metadata) -> Option<(u64, u64)> { None }
 
 pub fn create_hard_link(target: &Path, path: &Path) -> Result<()> {
     match fs::remove_file(path) {
@@ -121,9 +119,7 @@ pub fn apply_permissions(path: &Path, meta: &EntryMeta) -> Result<()> {
     Ok(())
 }
 
-pub fn apply_owner(_path: &Path, _meta: &EntryMeta, uid: Option<u32>, gid: Option<u32>) -> Result<bool> {
-    Ok(uid.is_none() && gid.is_none())
-}
+pub fn apply_owner(_path: &Path, _meta: &EntryMeta, uid: Option<u32>, gid: Option<u32>) -> Result<bool> { Ok(uid.is_none() && gid.is_none()) }
 
 const FILE_WRITE_ATTRIBUTES: u32 = 0x0000_0100;
 
@@ -144,6 +140,4 @@ pub fn apply_times(path: &Path, meta: &EntryMeta) -> Result<()> {
     }
 }
 
-pub fn scratch_dir_mode() -> u32 {
-    0o755
-}
+pub fn scratch_dir_mode() -> u32 { 0o755 }

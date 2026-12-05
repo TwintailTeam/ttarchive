@@ -9,21 +9,13 @@ pub struct Attributes {
 }
 
 impl Attributes {
-    pub fn is_empty(&self) -> bool {
-        self.fields.is_empty()
-    }
+    pub fn is_empty(&self) -> bool { self.fields.is_empty() }
 
-    pub fn get(&self, key: &str) -> Option<&[u8]> {
-        self.fields.get(key).map(|v| v.as_slice())
-    }
+    pub fn get(&self, key: &str) -> Option<&[u8]> { self.fields.get(key).map(|v| v.as_slice()) }
 
-    pub fn text(&self, key: &str) -> Option<String> {
-        self.get(key).map(|v| String::from_utf8_lossy(v).into_owned())
-    }
+    pub fn text(&self, key: &str) -> Option<String> { self.get(key).map(|v| String::from_utf8_lossy(v).into_owned()) }
 
-    pub fn number(&self, key: &str) -> Option<u64> {
-        self.text(key).and_then(|v| v.parse().ok())
-    }
+    pub fn number(&self, key: &str) -> Option<u64> { self.text(key).and_then(|v| v.parse().ok()) }
 
     pub fn seconds(&self, key: &str) -> Option<i64> {
         let text = self.text(key)?;
@@ -37,9 +29,7 @@ impl Attributes {
         self.fields.insert(key.to_owned(), value);
     }
 
-    pub fn all(&self, key: &str) -> impl Iterator<Item = &[u8]> {
-        self.records.iter().filter(move |(k, _)| k == key).map(|(_, v)| v.as_slice())
-    }
+    pub fn all(&self, key: &str) -> impl Iterator<Item = &[u8]> { self.records.iter().filter(move |(k, _)| k == key).map(|(_, v)| v.as_slice()) }
 
     pub fn merge(&mut self, other: &Attributes) {
         self.records.extend(other.records.iter().cloned());

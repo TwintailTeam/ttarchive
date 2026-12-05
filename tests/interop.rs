@@ -29,9 +29,7 @@ struct FileDigest {
 }
 
 impl FileDigest {
-    fn of(bytes: &[u8]) -> Self {
-        FileDigest { len: bytes.len(), crc: ttarchive::utils::crc32::checksum(bytes) }
-    }
+    fn of(bytes: &[u8]) -> Self { FileDigest { len: bytes.len(), crc: ttarchive::utils::crc32::checksum(bytes) } }
 }
 
 fn snapshot(root: &Path) -> BTreeMap<String, FileDigest> {

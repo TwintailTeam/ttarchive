@@ -22,13 +22,9 @@ pub(crate) struct Map {
 }
 
 impl Map {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.segments.is_empty()
-    }
+    pub(crate) fn is_empty(&self) -> bool { self.segments.is_empty() }
 
-    pub(crate) fn stored_size(&self) -> u64 {
-        self.segments.iter().map(|s| s.length).sum()
-    }
+    pub(crate) fn stored_size(&self) -> u64 { self.segments.iter().map(|s| s.length).sum() }
 
     pub(crate) fn validate(&self) -> Result<()> {
         let mut reach = 0u64;
@@ -87,9 +83,7 @@ pub(crate) fn from_pax(attributes: &Attributes) -> Result<Option<Map>> {
     Ok(Some(map))
 }
 
-fn numbers_of(attributes: &Attributes, key: &str) -> Result<Vec<u64>> {
-    attributes.all(key).map(|raw| std::str::from_utf8(raw).ok().and_then(|text| text.trim().parse::<u64>().ok()).ok_or_else(|| Error::malformed(format!("tar sparse record {key} is not a number")))).collect()
-}
+fn numbers_of(attributes: &Attributes, key: &str) -> Result<Vec<u64>> { attributes.all(key).map(|raw| std::str::from_utf8(raw).ok().and_then(|text| text.trim().parse::<u64>().ok()).ok_or_else(|| Error::malformed(format!("tar sparse record {key} is not a number")))).collect() }
 
 pub(crate) fn from_data(data: &[u8], real_size: u64) -> Result<(Map, usize)> {
     let mut at = 0usize;
@@ -153,9 +147,7 @@ pub(crate) fn scan(data: &[u8]) -> Map {
     Map { segments, real_size: data.len() as u64, in_data: false, stored: 0 }
 }
 
-fn zeros_from(data: &[u8], at: usize) -> usize {
-    data[at..].iter().take_while(|&&b| b == 0).count()
-}
+fn zeros_from(data: &[u8], at: usize) -> usize { data[at..].iter().take_while(|&&b| b == 0).count() }
 
 pub(crate) fn to_data(map: &Map) -> Vec<u8> {
     let mut out = Vec::new();

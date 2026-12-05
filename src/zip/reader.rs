@@ -41,41 +41,23 @@ impl<R: Read + Seek> ZipReader<R> {
         Ok(ZipReader { source, entries, comment: directory.comment, zip64: directory.zip64, layout })
     }
 
-    pub fn layout(&self) -> &VolumeLayout {
-        &self.layout
-    }
+    pub fn layout(&self) -> &VolumeLayout { &self.layout }
 
-    pub fn entries(&self) -> &[Entry] {
-        &self.entries
-    }
+    pub fn entries(&self) -> &[Entry] { &self.entries }
 
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
+    pub fn len(&self) -> usize { self.entries.len() }
 
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
+    pub fn is_empty(&self) -> bool { self.entries.is_empty() }
 
-    pub fn comment(&self) -> &[u8] {
-        &self.comment
-    }
+    pub fn comment(&self) -> &[u8] { &self.comment }
 
-    pub fn is_zip64(&self) -> bool {
-        self.zip64
-    }
+    pub fn is_zip64(&self) -> bool { self.zip64 }
 
-    pub fn index_of(&self, name: &str) -> Option<usize> {
-        self.entries.iter().position(|e| e.name == name)
-    }
+    pub fn index_of(&self, name: &str) -> Option<usize> { self.entries.iter().position(|e| e.name == name) }
 
-    pub fn total_uncompressed_size(&self) -> u64 {
-        self.entries.iter().map(|e| e.size).sum()
-    }
+    pub fn total_uncompressed_size(&self) -> u64 { self.entries.iter().map(|e| e.size).sum() }
 
-    pub fn into_inner(self) -> R {
-        self.source
-    }
+    pub fn into_inner(self) -> R { self.source }
 
     pub fn check_readable(entry: &Entry, password: Option<&Password>) -> Result<Method> {
         let zip = zip_detail(entry)?;
@@ -116,9 +98,7 @@ impl<R: Read + Seek> ZipReader<R> {
         Ok(EntryRange { offset: header.data_offset, compressed_size, uncompressed_size: entry.size, crc32: zip.crc32, method_code: zip.effective_method_code(), encryption: Self::encryption_of(entry), check_byte, verify_crc, flags: zip.flags })
     }
 
-    pub fn entry_reader(&mut self, index: usize) -> Result<EntryReader<'_>> {
-        self.entry_reader_with(index, None)
-    }
+    pub fn entry_reader(&mut self, index: usize) -> Result<EntryReader<'_>> { self.entry_reader_with(index, None) }
 
     pub fn entry_reader_with(&mut self, index: usize, password: Option<&Password>) -> Result<EntryReader<'_>> {
         let entry = self.entries.get(index).ok_or_else(|| Error::malformed(format!("entry index {index} out of range")))?.clone();
@@ -133,9 +113,7 @@ impl<R: Read + Seek> ZipReader<R> {
         Ok(EntryReader { inner: CrcReader::new(decoded), expected_crc: range.crc32, expected_size: entry.size, name: entry.name, verify_crc: range.verify_crc, finished: false })
     }
 
-    pub fn read_entry(&mut self, index: usize) -> Result<Vec<u8>> {
-        self.read_entry_with(index, None)
-    }
+    pub fn read_entry(&mut self, index: usize) -> Result<Vec<u8>> { self.read_entry_with(index, None) }
 
     pub fn read_entry_with(&mut self, index: usize, password: Option<&Password>) -> Result<Vec<u8>> {
         let capacity = self.entries[index].size.min(64 * 1024 * 1024) as usize;
@@ -252,6 +230,4 @@ fn open_decrypted<'a, R: Read + 'a>(source: R, range: &EntryRange, password: Opt
     }
 }
 
-fn zip_detail(entry: &Entry) -> Result<&ZipDetail> {
-    entry.zip().ok_or_else(|| Error::malformed(format!("entry {:?} is not a zip entry", entry.name)))
-}
+fn zip_detail(entry: &Entry) -> Result<&ZipDetail> { entry.zip().ok_or_else(|| Error::malformed(format!("entry {:?} is not a zip entry", entry.name))) }

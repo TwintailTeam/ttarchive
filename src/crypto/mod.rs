@@ -70,31 +70,21 @@ pub struct Password(Vec<u8>);
 
 impl Password {
     /// Take a password from any bytes.
-    pub fn new(bytes: impl Into<Vec<u8>>) -> Self {
-        Password(bytes.into())
-    }
+    pub fn new(bytes: impl Into<Vec<u8>>) -> Self { Password(bytes.into()) }
 
     /// The password's bytes.
-    pub fn as_bytes(&self) -> &[u8] {
-        &self.0
-    }
+    pub fn as_bytes(&self) -> &[u8] { &self.0 }
 
     /// Whether the password is empty, which counts as having none.
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
+    pub fn is_empty(&self) -> bool { self.0.is_empty() }
 }
 
 impl From<&str> for Password {
-    fn from(s: &str) -> Self {
-        Password(s.as_bytes().to_vec())
-    }
+    fn from(s: &str) -> Self { Password(s.as_bytes().to_vec()) }
 }
 
 impl From<String> for Password {
-    fn from(s: String) -> Self {
-        Password(s.into_bytes())
-    }
+    fn from(s: String) -> Self { Password(s.into_bytes()) }
 }
 
 impl Drop for Password {
@@ -107,7 +97,5 @@ impl Drop for Password {
 }
 
 impl fmt::Debug for Password {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Password({} bytes, redacted)", self.0.len())
-    }
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "Password({} bytes, redacted)", self.0.len()) }
 }

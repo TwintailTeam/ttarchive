@@ -77,9 +77,7 @@ const fn build_dist_codes() -> [u8; 512] {
 }
 
 #[inline]
-fn dist_code(dist: usize) -> usize {
-    if dist <= 256 { DIST_CODE[dist - 1] as usize } else { DIST_CODE[256 + ((dist - 1) >> 7)] as usize }
-}
+fn dist_code(dist: usize) -> usize { if dist <= 256 { DIST_CODE[dist - 1] as usize } else { DIST_CODE[256 + ((dist - 1) >> 7)] as usize } }
 
 fn canonical_codes(lengths: &[u8]) -> Vec<u16> {
     let mut counts = [0u16; MAX_BITS + 1];
@@ -230,7 +228,7 @@ impl DynamicHeader {
         }
 
         let hlit = lit_lengths.iter().rposition(|&l| l != 0).map_or(256, |p| p.max(256)) + 1;
-        let hdist = dist_lengths.iter().rposition(|&l| l != 0).map_or(0, |p| p) + 1;
+        let hdist = dist_lengths.iter().rposition(|&l| l != 0).unwrap_or(0) + 1;
         lit_lengths.truncate(hlit);
         dist_lengths.truncate(hdist);
 
@@ -443,9 +441,7 @@ pub struct DeflateEncoder<W: Write> {
 }
 
 impl<W: Write> DeflateEncoder<W> {
-    pub fn new(inner: W, level: Level) -> Self {
-        DeflateEncoder { inner, level, blocks: BlockWriter::new(level), pending: Vec::with_capacity(BLOCK_SIZE), written: 0 }
-    }
+    pub fn new(inner: W, level: Level) -> Self { DeflateEncoder { inner, level, blocks: BlockWriter::new(level), pending: Vec::with_capacity(BLOCK_SIZE), written: 0 } }
 
     pub fn finish_inner(mut self) -> Result<W> {
         let block = std::mem::take(&mut self.pending);
@@ -487,9 +483,7 @@ impl<W: Write> Write for DeflateEncoder<W> {
         Ok(buf.len())
     }
 
-    fn flush(&mut self) -> io::Result<()> {
-        self.inner.flush()
-    }
+    fn flush(&mut self) -> io::Result<()> { self.inner.flush() }
 }
 
 impl<W: Write> Encoder for DeflateEncoder<W> {

@@ -38,9 +38,7 @@ fn build_source(tag: &str) -> TempDir {
     src
 }
 
-fn volume_files(archive: &Path) -> Vec<PathBuf> {
-    VolumeSet::discover(archive).expect("discover").paths().to_vec()
-}
+fn volume_files(archive: &Path) -> Vec<PathBuf> { VolumeSet::discover(archive).expect("discover").paths().to_vec() }
 
 #[test]
 fn creates_named_split_volumes() {

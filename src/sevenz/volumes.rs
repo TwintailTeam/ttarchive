@@ -67,21 +67,13 @@ impl VolumeSet {
         Ok(VolumeSet { paths, starts, lengths })
     }
 
-    pub fn paths(&self) -> &[PathBuf] {
-        &self.paths
-    }
+    pub fn paths(&self) -> &[PathBuf] { &self.paths }
 
-    pub fn len(&self) -> usize {
-        self.paths.len()
-    }
+    pub fn len(&self) -> usize { self.paths.len() }
 
-    pub fn is_empty(&self) -> bool {
-        self.paths.is_empty()
-    }
+    pub fn is_empty(&self) -> bool { self.paths.is_empty() }
 
-    pub fn total_len(&self) -> u64 {
-        self.starts.last().copied().unwrap_or(0) + self.lengths.last().copied().unwrap_or(0)
-    }
+    pub fn total_len(&self) -> u64 { self.starts.last().copied().unwrap_or(0) + self.lengths.last().copied().unwrap_or(0) }
 
     fn locate(&self, global: u64) -> (usize, u64) {
         let index = self.starts.partition_point(|&start| start <= global).saturating_sub(1);
@@ -95,13 +87,9 @@ pub struct VolumeSource {
 }
 
 impl VolumeSource {
-    pub fn new(set: VolumeSet) -> Self {
-        VolumeSource { set }
-    }
+    pub fn new(set: VolumeSet) -> Self { VolumeSource { set } }
 
-    pub fn set(&self) -> &VolumeSet {
-        &self.set
-    }
+    pub fn set(&self) -> &VolumeSet { &self.set }
 }
 
 impl Source for VolumeSource {
@@ -128,9 +116,7 @@ impl Source for VolumeSource {
         Ok(Box::new(BufReader::with_capacity(crate::sevenz::source::STREAM_BUFFER.min(len.max(1) as usize), span)))
     }
 
-    fn size(&self) -> u64 {
-        self.set.total_len()
-    }
+    fn size(&self) -> u64 { self.set.total_len() }
 }
 
 struct SpanReader {
@@ -232,9 +218,7 @@ impl VolumeSink {
         Ok(())
     }
 
-    fn total_len(&self) -> u64 {
-        self.lengths.iter().sum()
-    }
+    fn total_len(&self) -> u64 { self.lengths.iter().sum() }
 
     fn file_for(&mut self, index: usize) -> io::Result<&mut File> {
         if self.open.as_ref().is_none_or(|(open, _)| *open != index) {

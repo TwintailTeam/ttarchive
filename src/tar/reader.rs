@@ -33,9 +33,7 @@ impl TarEntry {
         }
     }
 
-    pub fn is_sparse(&self) -> bool {
-        self.sparse.as_ref().is_some_and(|map| !map.is_empty() || map.in_data)
-    }
+    pub fn is_sparse(&self) -> bool { self.sparse.as_ref().is_some_and(|map| !map.is_empty() || map.in_data) }
 
     pub fn entry_kind(&self) -> EntryKind {
         match self.kind {
@@ -54,17 +52,11 @@ pub struct TarReader<R> {
 }
 
 impl<R: Read> TarReader<R> {
-    pub fn new(inner: R) -> Self {
-        TarReader { inner, position: 0, global: Attributes::default(), finished: false }
-    }
+    pub fn new(inner: R) -> Self { TarReader { inner, position: 0, global: Attributes::default(), finished: false } }
 
-    pub fn into_inner(self) -> R {
-        self.inner
-    }
+    pub fn into_inner(self) -> R { self.inner }
 
-    pub fn position(&self) -> u64 {
-        self.position
-    }
+    pub fn position(&self) -> u64 { self.position }
 
     fn read_exact_tracked(&mut self, buf: &mut [u8]) -> Result<bool> {
         let mut filled = 0usize;

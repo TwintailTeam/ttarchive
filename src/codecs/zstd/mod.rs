@@ -142,18 +142,14 @@ pub fn decompress_within(data: &[u8], size_hint: usize, window: u64) -> Result<V
 /// bounded by the window the frames declare; cap that with
 /// [`Reader::limit_window`] when the stream comes from somewhere you do not
 /// trust.
-pub fn decompress_to<R: Read, W: std::io::Write>(input: R, output: &mut W) -> Result<u64> {
-    Reader::new(input, 0).drain_to(output)
-}
+pub fn decompress_to<R: Read, W: std::io::Write>(input: R, output: &mut W) -> Result<u64> { Reader::new(input, 0).drain_to(output) }
 
 /// Decode the whole stream into `output`, refusing any frame that declares a
 /// window larger than `window`.
 ///
 /// The same as [`decompress_to`] otherwise. Build a [`Reader`] and call
 /// [`Reader::drain_to`] instead when you want to set more than the limit.
-pub fn decompress_to_within<R: Read, W: std::io::Write>(input: R, output: &mut W, window: u64) -> Result<u64> {
-    Reader::new(input, 0).limit_window(window).drain_to(output)
-}
+pub fn decompress_to_within<R: Read, W: std::io::Write>(input: R, output: &mut W, window: u64) -> Result<u64> { Reader::new(input, 0).limit_window(window).drain_to(output) }
 
 struct Open {
     window_size: u64,
@@ -194,9 +190,7 @@ impl<R: Read> Reader<R> {
     }
 
     /// How many bytes this reader has produced so far.
-    pub fn produced(&self) -> u64 {
-        self.produced
-    }
+    pub fn produced(&self) -> u64 { self.produced }
 
     /// Decode the rest of the stream into `output`, returning how many bytes
     /// were written.

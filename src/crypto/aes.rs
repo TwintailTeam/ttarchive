@@ -8,14 +8,10 @@ static SBOX: [u8; 256] = [
 static RCON: [u8; 11] = [0x00, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36];
 
 #[inline]
-const fn xtime(b: u8) -> u8 {
-    (b << 1) ^ (((b >> 7) & 1) * 0x1b)
-}
+const fn xtime(b: u8) -> u8 { (b << 1) ^ (((b >> 7) & 1) * 0x1b) }
 
 #[inline]
-const fn mul3(b: u8) -> u8 {
-    xtime(b) ^ b
-}
+const fn mul3(b: u8) -> u8 { xtime(b) ^ b }
 
 static T: [[u32; 256]; 4] = build_tables();
 
@@ -151,13 +147,9 @@ impl Aes {
         Some(Aes { round_keys, rounds })
     }
 
-    pub fn rounds(&self) -> usize {
-        self.rounds
-    }
+    pub fn rounds(&self) -> usize { self.rounds }
 
-    pub fn round_key_bytes(&self) -> &[u8; 240] {
-        &self.round_keys
-    }
+    pub fn round_key_bytes(&self) -> &[u8; 240] { &self.round_keys }
 
     #[inline]
     fn round_key(&self, index: usize) -> u32 {

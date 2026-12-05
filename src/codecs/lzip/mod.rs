@@ -14,9 +14,7 @@ const LC: u32 = 3;
 const LP: u32 = 0;
 const PB: u32 = 2;
 
-pub fn is_lzip(prefix: &[u8]) -> bool {
-    prefix.len() >= 4 && prefix[..4] == MAGIC
-}
+pub fn is_lzip(prefix: &[u8]) -> bool { prefix.len() >= 4 && prefix[..4] == MAGIC }
 
 fn dictionary_code(wanted: u32) -> u8 {
     for exponent in 12..=29u32 {
@@ -57,9 +55,7 @@ impl<R: Read> Read for Pending<R> {
 }
 
 impl<R: Read> Pending<R> {
-    fn new(inner: R) -> Self {
-        Pending { held: Vec::new(), at: 0, inner }
-    }
+    fn new(inner: R) -> Self { Pending { held: Vec::new(), at: 0, inner } }
 
     fn put_back(&mut self, bytes: Vec<u8>) {
         self.held = bytes;
@@ -92,9 +88,7 @@ pub struct Reader<R> {
 }
 
 impl<R: Read> Reader<R> {
-    pub fn new(inner: R) -> Self {
-        Reader { stage: Stage::Between(Pending::new(inner)) }
-    }
+    pub fn new(inner: R) -> Self { Reader { stage: Stage::Between(Pending::new(inner)) } }
 
     fn start_member(&mut self, mut source: Pending<R>) -> Result<()> {
         let mut header = [0u8; HEADER_LEN];

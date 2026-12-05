@@ -41,23 +41,15 @@ pub struct Crc64 {
 }
 
 impl Default for Crc64 {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 impl Crc64 {
-    pub const fn new() -> Self {
-        Crc64 { state: u64::MAX }
-    }
+    pub const fn new() -> Self { Crc64 { state: u64::MAX } }
 
-    pub fn update(&mut self, data: &[u8]) {
-        self.state = update(self.state, data);
-    }
+    pub fn update(&mut self, data: &[u8]) { self.state = update(self.state, data); }
 
-    pub const fn finish(&self) -> u64 {
-        !self.state
-    }
+    pub const fn finish(&self) -> u64 { !self.state }
 }
 
 pub fn checksum(data: &[u8]) -> u64 {
@@ -128,9 +120,7 @@ pub fn sliced(mut crc: u64, data: &[u8]) -> u64 {
 pub const ONE: u64 = 1 << 63;
 
 #[inline]
-pub const fn times_x(value: u64) -> u64 {
-    (value >> 1) ^ (POLYNOMIAL & 0u64.wrapping_sub(value & 1))
-}
+pub const fn times_x(value: u64) -> u64 { (value >> 1) ^ (POLYNOMIAL & 0u64.wrapping_sub(value & 1)) }
 
 pub const fn over_x(value: u64) -> u64 {
     let carried = value >> 63;

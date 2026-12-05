@@ -7,13 +7,9 @@ use std::process::Command;
 use common::{Shape, TempDir, have, shapes, snapshot, write_shape};
 use ttarchive::{Archive, ArchiveType, Method};
 
-fn shape(name: &str) -> Shape {
-    shapes().into_iter().find(|s| s.name == name).unwrap_or_else(|| panic!("no shape {name}"))
-}
+fn shape(name: &str) -> Shape { shapes().into_iter().find(|s| s.name == name).unwrap_or_else(|| panic!("no shape {name}")) }
 
-fn expected(shape: &Shape) -> BTreeMap<String, Vec<u8>> {
-    shape.files.iter().cloned().collect()
-}
+fn expected(shape: &Shape) -> BTreeMap<String, Vec<u8>> { shape.files.iter().cloned().collect() }
 
 fn compare(label: &str, found: &BTreeMap<String, Vec<u8>>, wanted: &BTreeMap<String, Vec<u8>>) {
     let missing: Vec<&String> = wanted.keys().filter(|k| !found.contains_key(*k)).collect();
@@ -54,34 +50,22 @@ fn through_every_writable_format(name: &str) {
 }
 
 #[test]
-fn stored_chunks_survive_every_writable_format() {
-    through_every_writable_format("stored-chunks");
-}
+fn stored_chunks_survive_every_writable_format() { through_every_writable_format("stored-chunks"); }
 
 #[test]
-fn many_small_files_survive_every_writable_format() {
-    through_every_writable_format("many-small");
-}
+fn many_small_files_survive_every_writable_format() { through_every_writable_format("many-small"); }
 
 #[test]
-fn sizes_on_every_chunk_boundary_survive_every_writable_format() {
-    through_every_writable_format("edge-sizes");
-}
+fn sizes_on_every_chunk_boundary_survive_every_writable_format() { through_every_writable_format("edge-sizes"); }
 
 #[test]
-fn pathological_runs_survive_every_writable_format() {
-    through_every_writable_format("pathological");
-}
+fn pathological_runs_survive_every_writable_format() { through_every_writable_format("pathological"); }
 
 #[test]
-fn data_shaped_like_branch_instructions_survives_every_writable_format() {
-    through_every_writable_format("filter-bait");
-}
+fn data_shaped_like_branch_instructions_survives_every_writable_format() { through_every_writable_format("filter-bait"); }
 
 #[test]
-fn already_compressed_data_survives_every_writable_format() {
-    through_every_writable_format("already-compressed");
-}
+fn already_compressed_data_survives_every_writable_format() { through_every_writable_format("already-compressed"); }
 
 #[test]
 fn every_shape_survives_every_7z_coder_encryption_and_volumes() {

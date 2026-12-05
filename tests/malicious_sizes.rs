@@ -12,13 +12,9 @@ use ttarchive::utils::crc32;
 use ttarchive::utils::limits::{MAX_CODEC_MEMORY, PREALLOC_MAX, codec_memory, prealloc, zeroed};
 use ttarchive::{Archive, Error};
 
-fn legacy(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/methods/legacy").join(name)
-}
+fn legacy(name: &str) -> PathBuf { Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/methods/legacy").join(name) }
 
-fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack.windows(needle.len()).position(|w| w == needle)
-}
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> { haystack.windows(needle.len()).position(|w| w == needle) }
 
 fn plain_header_ppmd(dir: &TempDir) -> PathBuf {
     dir.write("src/prose.txt", compressible(20_000));

@@ -11,9 +11,7 @@ pub fn describe(md: &fs::Metadata) -> Result<EntryMeta> {
     Ok(EntryMeta { kind, ..EntryMeta::file() })
 }
 
-pub fn identity(_md: &fs::Metadata) -> Option<(u64, u64)> {
-    None
-}
+pub fn identity(_md: &fs::Metadata) -> Option<(u64, u64)> { None }
 
 pub fn create_hard_link(target: &Path, path: &Path) -> Result<()> {
     match fs::remove_file(path) {
@@ -25,21 +23,13 @@ pub fn create_hard_link(target: &Path, path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn read_symlink_target(_path: &Path) -> Result<Vec<u8>> {
-    Err(Error::Unsupported(Unsupported::Other("symlinks on this platform")))
-}
+pub fn read_symlink_target(_path: &Path) -> Result<Vec<u8>> { Err(Error::Unsupported(Unsupported::Other("symlinks on this platform"))) }
 
-pub fn create_symlink(_target: &str, _path: &Path) -> Result<()> {
-    Err(Error::Unsupported(Unsupported::Other("symlinks on this platform")))
-}
+pub fn create_symlink(_target: &str, _path: &Path) -> Result<()> { Err(Error::Unsupported(Unsupported::Other("symlinks on this platform"))) }
 
-pub fn apply_permissions(_path: &Path, _meta: &EntryMeta) -> Result<()> {
-    Ok(())
-}
+pub fn apply_permissions(_path: &Path, _meta: &EntryMeta) -> Result<()> { Ok(()) }
 
-pub fn apply_owner(_path: &Path, _meta: &EntryMeta, uid: Option<u32>, gid: Option<u32>) -> Result<bool> {
-    Ok(uid.is_none() && gid.is_none())
-}
+pub fn apply_owner(_path: &Path, _meta: &EntryMeta, uid: Option<u32>, gid: Option<u32>) -> Result<bool> { Ok(uid.is_none() && gid.is_none()) }
 
 pub fn apply_times(path: &Path, meta: &EntryMeta) -> Result<()> {
     if meta.kind == EntryKind::Symlink {
@@ -53,6 +43,4 @@ pub fn apply_times(path: &Path, meta: &EntryMeta) -> Result<()> {
     }
 }
 
-pub fn scratch_dir_mode() -> u32 {
-    0o755
-}
+pub fn scratch_dir_mode() -> u32 { 0o755 }

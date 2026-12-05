@@ -22,6 +22,7 @@
 //! list the settings.
 
 #![warn(missing_docs)]
+#![allow(clippy::chunks_exact_to_as_chunks, reason = "the digest, CRC and AES loops are measured hot paths and as_chunks changes their codegen")]
 #[doc(hidden)]
 pub mod codecs;
 #[doc(hidden)]
@@ -235,9 +236,7 @@ pub struct Archive {
 
 impl Archive {
     /// Name the archive at `path`. Nothing is opened yet.
-    pub fn new(path: impl Into<PathBuf>) -> Self {
-        Archive { path: path.into(), kind: None, extract_options: ExtractOptions::default(), create_options: CreateOptions::default(), callback: None }
-    }
+    pub fn new(path: impl Into<PathBuf>) -> Self { Archive { path: path.into(), kind: None, extract_options: ExtractOptions::default(), create_options: CreateOptions::default(), callback: None } }
 
     /// Use this format instead of detecting one.
     pub fn set_type(mut self, kind: ArchiveType) -> Self {
@@ -468,9 +467,7 @@ impl Archive {
     }
 
     /// The path this archive was named with.
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
+    pub fn path(&self) -> &Path { &self.path }
 
     /// List what the archive holds, without extracting it.
     ///
@@ -498,9 +495,7 @@ impl Archive {
     /// [`ExtractSummary::bytes`] reports after the fact. Reading it costs one
     /// pass over the archive's index, so progress can be scaled from the first
     /// tick. Directories and links count as the zero bytes they hold.
-    pub fn unpacked_size(&self) -> Result<u64> {
-        Ok(self.entries()?.iter().filter(|entry| entry.is_file()).map(|entry| entry.size).sum())
-    }
+    pub fn unpacked_size(&self) -> Result<u64> { Ok(self.entries()?.iter().filter(|entry| entry.is_file()).map(|entry| entry.size).sum()) }
 
     /// Every file this archive is spread across, in order.
     ///
@@ -614,13 +609,9 @@ impl Archive {
         })
     }
 
-    fn resolve_for_write(&self) -> Result<ArchiveType> {
-        self.kind.or_else(|| ArchiveType::from_extension(&self.path)).ok_or_else(|| Error::UnknownFormat { path: Some(self.path.clone()) })
-    }
+    fn resolve_for_write(&self) -> Result<ArchiveType> { self.kind.or_else(|| ArchiveType::from_extension(&self.path)).ok_or_else(|| Error::UnknownFormat { path: Some(self.path.clone()) }) }
 }
 
 impl std::fmt::Debug for Archive {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Archive").field("path", &self.path).field("kind", &self.kind).field("progress", &self.callback.is_some()).finish()
-    }
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.debug_struct("Archive").field("path", &self.path).field("kind", &self.kind).field("progress", &self.callback.is_some()).finish() }
 }

@@ -100,21 +100,13 @@ impl Folder {
         Ok(Folder { coders, bind_pairs, packed_indices, unpack_sizes: Vec::new(), crc: None })
     }
 
-    pub fn total_in_streams(&self) -> usize {
-        self.coders.iter().map(|coder| coder.in_streams).sum()
-    }
+    pub fn total_in_streams(&self) -> usize { self.coders.iter().map(|coder| coder.in_streams).sum() }
 
-    pub fn total_out_streams(&self) -> usize {
-        self.coders.iter().map(|coder| coder.out_streams).sum()
-    }
+    pub fn total_out_streams(&self) -> usize { self.coders.iter().map(|coder| coder.out_streams).sum() }
 
-    pub fn first_in_stream_of(&self, coder: usize) -> usize {
-        self.coders[..coder].iter().map(|c| c.in_streams).sum()
-    }
+    pub fn first_in_stream_of(&self, coder: usize) -> usize { self.coders[..coder].iter().map(|c| c.in_streams).sum() }
 
-    pub fn first_out_stream_of(&self, coder: usize) -> usize {
-        self.coders[..coder].iter().map(|c| c.out_streams).sum()
-    }
+    pub fn first_out_stream_of(&self, coder: usize) -> usize { self.coders[..coder].iter().map(|c| c.out_streams).sum() }
 
     pub fn coder_of_out_stream(&self, out_index: usize) -> Result<usize> {
         let mut seen = 0usize;
@@ -127,30 +119,20 @@ impl Folder {
         Err(Error::malformed("7z folder references an output stream past its last coder"))
     }
 
-    pub fn bind_pair_for_in_stream(&self, in_index: usize) -> Option<&BindPair> {
-        self.bind_pairs.iter().find(|pair| pair.in_index == in_index)
-    }
+    pub fn bind_pair_for_in_stream(&self, in_index: usize) -> Option<&BindPair> { self.bind_pairs.iter().find(|pair| pair.in_index == in_index) }
 
-    pub fn bind_pair_for_out_stream(&self, out_index: usize) -> Option<&BindPair> {
-        self.bind_pairs.iter().find(|pair| pair.out_index == out_index)
-    }
+    pub fn bind_pair_for_out_stream(&self, out_index: usize) -> Option<&BindPair> { self.bind_pairs.iter().find(|pair| pair.out_index == out_index) }
 
-    pub fn main_out_stream(&self) -> Result<usize> {
-        (0..self.total_out_streams()).find(|&index| self.bind_pair_for_out_stream(index).is_none()).ok_or_else(|| Error::malformed("7z folder binds every output stream, so it produces nothing"))
-    }
+    pub fn main_out_stream(&self) -> Result<usize> { (0..self.total_out_streams()).find(|&index| self.bind_pair_for_out_stream(index).is_none()).ok_or_else(|| Error::malformed("7z folder binds every output stream, so it produces nothing")) }
 
     pub fn unpack_size(&self) -> Result<u64> {
         let main = self.main_out_stream()?;
         self.unpack_sizes.get(main).copied().ok_or_else(|| Error::malformed("7z folder is missing the unpacked size of its output stream"))
     }
 
-    pub fn packed_stream_at(&self, in_index: usize) -> Option<usize> {
-        self.packed_indices.iter().position(|&i| i == in_index)
-    }
+    pub fn packed_stream_at(&self, in_index: usize) -> Option<usize> { self.packed_indices.iter().position(|&i| i == in_index) }
 
-    pub fn is_linear(&self) -> bool {
-        self.coders.iter().all(|coder| coder.in_streams == 1 && coder.out_streams == 1)
-    }
+    pub fn is_linear(&self) -> bool { self.coders.iter().all(|coder| coder.in_streams == 1 && coder.out_streams == 1) }
 }
 
 pub fn read_unpack_sizes(cursor: &mut Cursor<'_>, folders: &mut [Folder]) -> Result<()> {

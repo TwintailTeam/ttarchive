@@ -31,9 +31,7 @@ pub struct RangeEncoder<W> {
 }
 
 impl<W: Write> RangeEncoder<W> {
-    pub fn new(out: W) -> Self {
-        RangeEncoder { out, low: 0, range: u32::MAX, cache: 0, pending: 1 }
-    }
+    pub fn new(out: W) -> Self { RangeEncoder { out, low: 0, range: u32::MAX, cache: 0, pending: 1 } }
 
     fn shift_low(&mut self) -> Result<()> {
         if self.low < 0xFF00_0000 || self.low > 0xFFFF_FFFF {
@@ -130,9 +128,7 @@ struct LenEncoder {
 }
 
 impl LenEncoder {
-    fn new() -> Self {
-        LenEncoder { choice: PROB_INIT, choice2: PROB_INIT, low: probs((1 << MAX_POS_BITS) * 8), mid: probs((1 << MAX_POS_BITS) * 8), high: probs(256) }
-    }
+    fn new() -> Self { LenEncoder { choice: PROB_INIT, choice2: PROB_INIT, low: probs((1 << MAX_POS_BITS) * 8), mid: probs((1 << MAX_POS_BITS) * 8), high: probs(256) } }
 
     fn encode<W: Write>(&mut self, rc: &mut RangeEncoder<W>, symbol: u32, pos_state: usize) -> Result<()> {
         if symbol < 8 {
@@ -168,9 +164,7 @@ struct Model {
 }
 
 impl Model {
-    fn new(props: Properties) -> Self {
-        Model { literal: probs(0x300 << (props.lc + props.lp)), is_match: probs(STATES << MAX_POS_BITS), is_rep: probs(STATES), is_rep_g0: probs(STATES), is_rep_g1: probs(STATES), is_rep_g2: probs(STATES), is_rep0_long: probs(STATES << MAX_POS_BITS), pos_slot: probs(LEN_TO_POS_STATES * 64), pos_special: probs(1 + FULL_DISTANCES as usize - END_POS_MODEL_INDEX as usize), pos_align: probs(1 << ALIGN_BITS), len: LenEncoder::new(), rep_len: LenEncoder::new() }
-    }
+    fn new(props: Properties) -> Self { Model { literal: probs(0x300 << (props.lc + props.lp)), is_match: probs(STATES << MAX_POS_BITS), is_rep: probs(STATES), is_rep_g0: probs(STATES), is_rep_g1: probs(STATES), is_rep_g2: probs(STATES), is_rep0_long: probs(STATES << MAX_POS_BITS), pos_slot: probs(LEN_TO_POS_STATES * 64), pos_special: probs(1 + FULL_DISTANCES as usize - END_POS_MODEL_INDEX as usize), pos_align: probs(1 << ALIGN_BITS), len: LenEncoder::new(), rep_len: LenEncoder::new() } }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -285,9 +279,7 @@ pub struct Encoder {
 }
 
 impl Encoder {
-    pub fn new(props: Properties) -> Self {
-        Encoder { props, model: Model::new(props), state: 0, reps: [0; 4] }
-    }
+    pub fn new(props: Properties) -> Self { Encoder { props, model: Model::new(props), state: 0, reps: [0; 4] } }
 
     fn literal_state(state: usize) -> usize {
         if state < 4 {
@@ -504,9 +496,7 @@ impl Encoder {
     }
 }
 
-pub fn dictionary_for(len: usize) -> u32 {
-    dictionary_at(len, Level::Default)
-}
+pub fn dictionary_for(len: usize) -> u32 { dictionary_at(len, Level::Default) }
 
 pub fn dictionary_at(len: usize, level: Level) -> u32 {
     let ceiling = match level {
@@ -518,9 +508,7 @@ pub fn dictionary_at(len: usize, level: Level) -> u32 {
     wanted.max(1 << 12)
 }
 
-pub fn properties_byte(props: Properties) -> u8 {
-    ((props.pb * 5 + props.lp) * 9 + props.lc) as u8
-}
+pub fn properties_byte(props: Properties) -> u8 { ((props.pb * 5 + props.lp) * 9 + props.lc) as u8 }
 
 pub fn compress_raw(data: &[u8], props: Properties, depth: usize) -> Result<Vec<u8>> {
     let mut encoder = Encoder::new(props);

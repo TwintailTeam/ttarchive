@@ -1,15 +1,15 @@
 use crate::utils::error::{Error, Result};
 
 #[cold]
-fn too_far(distance: usize, held: usize, what: &str) -> Error {
-    Error::malformed(format!("lzma {what} reaches {distance} bytes back, past the {held} held"))
-}
+fn too_far(distance: usize, held: usize, what: &str) -> Error { Error::malformed(format!("lzma {what} reaches {distance} bytes back, past the {held} held")) }
 
 const DRAIN_THRESHOLD: usize = 64 * 1024;
 
 const SLACK: usize = 32;
 
 const WILD: usize = 16;
+
+const GROWTH: usize = 64 * 1024;
 
 pub(crate) struct Window {
     buf: Vec<u8>,
@@ -21,34 +21,20 @@ pub(crate) struct Window {
 }
 
 impl Window {
-    pub(crate) fn new(dict_size: usize) -> Self {
-        Window { buf: vec![0u8; SLACK], filled: 0, read: 0, total: 0, dict_size, floor: 0 }
-    }
+    pub(crate) fn new(dict_size: usize) -> Self { Window { buf: vec![0u8; SLACK], filled: 0, read: 0, total: 0, dict_size, floor: 0 } }
 
-    pub(crate) fn total(&self) -> u64 {
-        self.total
-    }
+    pub(crate) fn total(&self) -> u64 { self.total }
 
-    pub(crate) fn pending(&self) -> usize {
-        self.filled - self.read
-    }
+    pub(crate) fn pending(&self) -> usize { self.filled - self.read }
 
-    pub(crate) fn is_empty(&self) -> bool {
-        self.history() == 0
-    }
+    pub(crate) fn is_empty(&self) -> bool { self.history() == 0 }
 
-    pub(crate) fn reset_dictionary(&mut self) {
-        self.floor = self.filled;
-    }
+    pub(crate) fn reset_dictionary(&mut self) { self.floor = self.filled; }
 
     #[inline]
-    pub(crate) fn history(&self) -> usize {
-        self.filled - self.floor
-    }
+    pub(crate) fn history(&self) -> usize { self.filled - self.floor }
 
-    pub(crate) fn set_dictionary_size(&mut self, size: usize) {
-        self.dict_size = size;
-    }
+    pub(crate) fn set_dictionary_size(&mut self, size: usize) { self.dict_size = size; }
 
     pub(crate) fn since(&self, from: u64) -> &[u8] {
         let behind = (self.total - from) as usize;
@@ -67,7 +53,7 @@ impl Window {
         let droppable = self.filled - keep;
         let removable = self.read.min(droppable);
 
-        let threshold = (self.dict_size / 4).clamp(DRAIN_THRESHOLD, 16 * 1024 * 1024);
+        let threshold = self.dict_size.clamp(DRAIN_THRESHOLD, 16 * 1024 * 1024);
         if removable >= threshold {
             self.buf.drain(..removable);
             self.filled -= removable;
@@ -80,9 +66,13 @@ impl Window {
     fn room(&mut self, extra: usize) {
         let want = self.filled + extra + SLACK;
         if self.buf.len() < want {
-            self.buf.resize(want, 0);
+            self.grow(want);
         }
     }
+
+    #[cold]
+    #[inline(never)]
+    fn grow(&mut self, want: usize) { self.buf.resize(want.max(self.buf.len() + self.buf.len().clamp(SLACK, GROWTH)), 0); }
 
     #[inline]
     pub(crate) fn push(&mut self, byte: u8) {
@@ -92,9 +82,7 @@ impl Window {
         self.total += 1;
     }
 
-    pub(crate) fn reserve(&mut self, extra: usize) {
-        self.buf.reserve(extra + SLACK);
-    }
+    pub(crate) fn reserve(&mut self, extra: usize) { self.buf.reserve(extra + SLACK); }
 
     pub(crate) fn repeat(&mut self, byte: u8, count: usize) {
         self.room(count);
@@ -144,9 +132,7 @@ impl Window {
     }
 
     #[inline]
-    pub(crate) fn last(&self) -> u8 {
-        if self.history() == 0 { 0 } else { self.buf[self.filled - 1] }
-    }
+    pub(crate) fn last(&self) -> u8 { if self.history() == 0 { 0 } else { self.buf[self.filled - 1] } }
 
     #[inline(always)]
     pub(crate) fn copy_match(&mut self, distance: u32, len: u32) -> Result<()> {

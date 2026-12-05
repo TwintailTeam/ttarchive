@@ -30,9 +30,7 @@ impl Watchdog {
 }
 
 impl Drop for Watchdog {
-    fn drop(&mut self) {
-        self.done.store(true, std::sync::atomic::Ordering::Relaxed);
-    }
+    fn drop(&mut self) { self.done.store(true, std::sync::atomic::Ordering::Relaxed); }
 }
 
 struct Rng(u64);
@@ -45,9 +43,7 @@ impl Rng {
         self.0
     }
 
-    fn below(&mut self, limit: usize) -> usize {
-        (self.next() % limit.max(1) as u64) as usize
-    }
+    fn below(&mut self, limit: usize) -> usize { (self.next() % limit.max(1) as u64) as usize }
 }
 
 fn mutants(data: &[u8], seed: u64, multi: usize) -> Vec<(String, Vec<u8>)> {

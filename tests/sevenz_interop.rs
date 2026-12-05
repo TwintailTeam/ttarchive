@@ -93,13 +93,9 @@ fn build(dir: &TempDir, name: &str, switches: &[&str]) -> PathBuf {
     dir.join(name)
 }
 
-fn open(path: &Path) -> SevenZReader<ArchiveSource> {
-    SevenZReader::open(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
-}
+fn open(path: &Path) -> SevenZReader<ArchiveSource> { SevenZReader::open(path).unwrap_or_else(|e| panic!("{}: {e}", path.display())) }
 
-fn open_with(path: &Path, password: &str) -> SevenZReader<ArchiveSource> {
-    SevenZReader::open_with(path, Some(Password::from(password))).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
-}
+fn open_with(path: &Path, password: &str) -> SevenZReader<ArchiveSource> { SevenZReader::open_with(path, Some(Password::from(password))).unwrap_or_else(|e| panic!("{}: {e}", path.display())) }
 
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Listed {
@@ -137,9 +133,7 @@ fn listing(dir: &Path, name: &str) -> Vec<(String, Listed)> {
     out
 }
 
-fn ours(entry: &FileEntry, size: u64, crc: Option<u32>) -> (String, Listed) {
-    (entry.name.replace('\\', "/"), Listed { size, crc, directory: entry.is_directory() })
-}
+fn ours(entry: &FileEntry, size: u64, crc: Option<u32>) -> (String, Listed) { (entry.name.replace('\\', "/"), Listed { size, crc, directory: entry.is_directory() }) }
 
 fn parsed(reader: &SevenZReader<ArchiveSource>) -> Vec<(String, Listed)> {
     let header = reader.header();
@@ -438,9 +432,7 @@ fn a_wrong_password_never_passes_for_the_right_one() {
     assert!(outcome.is_err() || got != expected, "the wrong password produced the right bytes");
 }
 
-fn check_every_file_decodes(dir: &TempDir, name: &str) {
-    check_folders_decode(&open(&dir.join(name)), dir, name)
-}
+fn check_every_file_decodes(dir: &TempDir, name: &str) { check_folders_decode(&open(&dir.join(name)), dir, name) }
 
 fn check_folders_decode(reader: &SevenZReader<ArchiveSource>, dir: &TempDir, name: &str) {
     let files = &reader.header().files;

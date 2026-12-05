@@ -58,9 +58,7 @@ fn tree(dir: &TempDir) -> PathBuf {
     dir.join("src")
 }
 
-fn extract_to(archive: &Path, dest: &Path, options: &ExtractOptions) -> ttarchive::ExtractSummary {
-    sevenz::extract(archive, dest, options, &Reporter::disabled()).unwrap_or_else(|e| panic!("{}: {e}", archive.display()))
-}
+fn extract_to(archive: &Path, dest: &Path, options: &ExtractOptions) -> ttarchive::ExtractSummary { sevenz::extract(archive, dest, options, &Reporter::disabled()).unwrap_or_else(|e| panic!("{}: {e}", archive.display())) }
 
 #[test]
 fn a_seven_zip_archive_extracts_to_the_tree_it_was_made_from() {

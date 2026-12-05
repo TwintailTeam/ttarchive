@@ -32,54 +32,34 @@ pub enum EntryDetail {
 
 impl Entry {
     /// Whether the entry is a file, a directory or a symbolic link.
-    pub fn kind(&self) -> EntryKind {
-        self.meta.kind
-    }
+    pub fn kind(&self) -> EntryKind { self.meta.kind }
 
     /// Modification time as Unix epoch seconds.
-    pub fn mtime(&self) -> i64 {
-        self.meta.mtime.unwrap_or(0)
-    }
+    pub fn mtime(&self) -> i64 { self.meta.mtime.unwrap_or(0) }
 
     /// Unix permission bits, when the archive recorded them.
-    pub fn mode(&self) -> Option<u32> {
-        self.meta.unix_mode
-    }
+    pub fn mode(&self) -> Option<u32> { self.meta.unix_mode }
 
     /// Owning user id, when the archive recorded one.
-    pub fn uid(&self) -> Option<u32> {
-        self.meta.uid
-    }
+    pub fn uid(&self) -> Option<u32> { self.meta.uid }
 
     /// Owning group id, when the archive recorded one.
-    pub fn gid(&self) -> Option<u32> {
-        self.meta.gid
-    }
+    pub fn gid(&self) -> Option<u32> { self.meta.gid }
 
     /// Owning user name, when the archive recorded one. Tar only.
-    pub fn user(&self) -> Option<&str> {
-        self.meta.user.as_deref()
-    }
+    pub fn user(&self) -> Option<&str> { self.meta.user.as_deref() }
 
     /// Owning group name, when the archive recorded one. Tar only.
-    pub fn group(&self) -> Option<&str> {
-        self.meta.group.as_deref()
-    }
+    pub fn group(&self) -> Option<&str> { self.meta.group.as_deref() }
 
     /// True when this entry is a directory.
-    pub fn is_dir(&self) -> bool {
-        self.meta.kind == EntryKind::Directory
-    }
+    pub fn is_dir(&self) -> bool { self.meta.kind == EntryKind::Directory }
 
     /// True when this entry is a symbolic link, whose data is the link target.
-    pub fn is_symlink(&self) -> bool {
-        self.meta.kind == EntryKind::Symlink
-    }
+    pub fn is_symlink(&self) -> bool { self.meta.kind == EntryKind::Symlink }
 
     /// True when this entry is an ordinary file.
-    pub fn is_file(&self) -> bool {
-        self.meta.kind == EntryKind::File
-    }
+    pub fn is_file(&self) -> bool { self.meta.kind == EntryKind::File }
 
     /// The ZIP-specific fields, when this entry came from a ZIP archive.
     pub fn zip(&self) -> Option<&ZipDetail> {
@@ -182,9 +162,7 @@ impl ZipDetail {
     ///
     /// An AE-x encrypted entry stores 99 as its method and keeps the real one
     /// in an extra field. This returns the real one.
-    pub fn method(&self) -> crate::Result<crate::codecs::Method> {
-        crate::codecs::Method::from_code(self.effective_method_code())
-    }
+    pub fn method(&self) -> crate::Result<crate::codecs::Method> { crate::codecs::Method::from_code(self.effective_method_code()) }
 
     /// The compression method number actually used for the data.
     pub fn effective_method_code(&self) -> u16 {
@@ -195,24 +173,16 @@ impl ZipDetail {
     }
 
     /// True when the entry uses WinZip AES rather than traditional encryption.
-    pub fn is_aes(&self) -> bool {
-        self.aes.is_some()
-    }
+    pub fn is_aes(&self) -> bool { self.aes.is_some() }
 
     /// True when the entry is encrypted.
-    pub fn is_encrypted(&self) -> bool {
-        self.flags & flags::ENCRYPTED != 0
-    }
+    pub fn is_encrypted(&self) -> bool { self.flags & flags::ENCRYPTED != 0 }
 
     /// True when sizes and CRC live in a data descriptor after the data.
-    pub fn has_data_descriptor(&self) -> bool {
-        self.flags & flags::DATA_DESCRIPTOR != 0
-    }
+    pub fn has_data_descriptor(&self) -> bool { self.flags & flags::DATA_DESCRIPTOR != 0 }
 
     /// True when the name and comment are UTF-8.
-    pub fn is_utf8(&self) -> bool {
-        self.flags & flags::UTF8 != 0
-    }
+    pub fn is_utf8(&self) -> bool { self.flags & flags::UTF8 != 0 }
 }
 
 /// What a tar entry carries that others do not.

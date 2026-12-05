@@ -22,15 +22,11 @@ pub(crate) struct Crc {
 }
 
 impl Default for Crc {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 impl Crc {
-    pub(crate) fn new() -> Self {
-        Crc { state: 0xFFFF_FFFF }
-    }
+    pub(crate) fn new() -> Self { Crc { state: 0xFFFF_FFFF } }
 
     pub(crate) fn update(&mut self, data: &[u8]) {
         for &b in data {
@@ -46,11 +42,7 @@ impl Crc {
         }
     }
 
-    pub(crate) fn finish(&self) -> u32 {
-        !self.state
-    }
+    pub(crate) fn finish(&self) -> u32 { !self.state }
 }
 
-pub(crate) fn combine(running: u32, block: u32) -> u32 {
-    running.rotate_left(1) ^ block
-}
+pub(crate) fn combine(running: u32, block: u32) -> u32 { running.rotate_left(1) ^ block }
