@@ -99,8 +99,6 @@ impl Kind {
     }
 
     pub fn carries_data(self) -> bool { !matches!(self, Kind::Directory | Kind::Symlink | Kind::HardLink | Kind::CharDevice | Kind::BlockDevice | Kind::Fifo) }
-
-    pub fn is_metadata(self) -> bool { matches!(self, Kind::PaxNext | Kind::PaxGlobal | Kind::GnuLongName | Kind::GnuLongLink | Kind::GnuVolume) }
 }
 
 #[derive(Debug, Clone)]

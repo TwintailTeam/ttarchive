@@ -139,5 +139,3 @@ pub fn apply_times(path: &Path, meta: &EntryMeta) -> Result<()> {
         other => Ok(other?),
     }
 }
-
-pub fn scratch_dir_mode() -> u32 { 0o755 }

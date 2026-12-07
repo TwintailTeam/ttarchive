@@ -124,9 +124,9 @@ pub fn cbc_encrypt(plain: &[u8], key: &[u8], iv: [u8; BLOCK_SIZE]) -> Result<Vec
 
 /// Decrypt AES-CBC, returning every byte the blocks hold.
 ///
-/// Nothing is stripped: 7z pads the last block with zeros and records the real
-/// size elsewhere, so that is the caller's to apply. Use
-/// [`cbc_decrypt_pkcs7`] for data that carries PKCS#7 padding instead.
+/// Nothing is stripped. 7z pads the last block with zeros and records the real
+/// size elsewhere, so the caller applies it. Use [`cbc_decrypt_pkcs7`] for data
+/// that carries PKCS#7 padding.
 pub fn cbc_decrypt(data: &[u8], key: &[u8], iv: [u8; BLOCK_SIZE]) -> Result<Vec<u8>> {
     if !data.len().is_multiple_of(BLOCK_SIZE) {
         return Err(Error::malformed(format!("AES-CBC was handed {} bytes, which is not whole blocks", data.len())));
@@ -140,9 +140,8 @@ pub fn cbc_decrypt(data: &[u8], key: &[u8], iv: [u8; BLOCK_SIZE]) -> Result<Vec<
 
 /// Decrypt AES-CBC and remove the PKCS#7 padding its last block carries.
 ///
-/// Fails when the padding byte is zero, longer than a block, or not repeated
-/// the number of times it claims, which is what a wrong key usually looks
-/// like.
+/// Fails when the padding byte is zero, longer than a block, or not repeated as
+/// many times as it claims, which is the usual sign of a wrong key.
 pub fn cbc_decrypt_pkcs7(data: &[u8], key: &[u8], iv: [u8; BLOCK_SIZE]) -> Result<Vec<u8>> {
     let mut plain = cbc_decrypt(data, key, iv)?;
 
@@ -160,8 +159,8 @@ pub fn cbc_decrypt_pkcs7(data: &[u8], key: &[u8], iv: [u8; BLOCK_SIZE]) -> Resul
 
 /// Encrypt AES-CBC with PKCS#7 padding, which [`cbc_decrypt_pkcs7`] undoes.
 ///
-/// A whole block of padding is added when the input already fills its last
-/// block, as the scheme requires.
+/// As the scheme requires, a whole block of padding is added when the input
+/// already fills its last block.
 pub fn cbc_encrypt_pkcs7(plain: &[u8], key: &[u8], iv: [u8; BLOCK_SIZE]) -> Result<Vec<u8>> {
     let padding = BLOCK_SIZE - (plain.len() % BLOCK_SIZE);
     let mut padded = Vec::with_capacity(plain.len() + padding);

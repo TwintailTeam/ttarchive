@@ -1,6 +1,8 @@
 pub mod bytes;
 pub mod cp437;
+pub(crate) mod cpu;
 pub mod crc32;
+pub mod crc32_ni;
 pub mod crc64;
 pub mod crc64_ni;
 pub mod datetime;

@@ -4,7 +4,7 @@ use std::time::Instant;
 use ttarchive::crypto::aes::{Aes, AesCtr, AesDecrypt, BLOCK_SIZE};
 use ttarchive::crypto::hmac::pbkdf2_sha1;
 use ttarchive::crypto::sevenz_aes;
-use ttarchive::crypto::{Password, sha1, sha256};
+use ttarchive::crypto::{Password, sha1, sha256, sha512};
 
 const BYTES: usize = 64 * 1024 * 1024;
 
@@ -35,6 +35,9 @@ fn main() {
     });
     timed("sha1", BYTES, || {
         let _ = sha1::digest(&data);
+    });
+    timed("sha512", BYTES, || {
+        let _ = sha512::digest(&data);
     });
 
     println!();

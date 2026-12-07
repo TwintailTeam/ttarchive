@@ -5,17 +5,17 @@ use std::path::PathBuf;
 /// A `Result` whose error is this crate's [`Error`].
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Everything that can go wrong reading or writing an archive.
+/// Anything that can go wrong reading or writing an archive.
 #[derive(Debug)]
 pub enum Error {
-    /// The file system said no.
+    /// An error from the file system.
     Io(io::Error),
 
-    /// The archive does not say what the format says it should.
+    /// The archive does not match what its format requires.
     Malformed {
         /// What was wrong.
         detail: String,
-        /// Where in the file, when that is known.
+        /// The offset in the file, when known.
         at: Option<u64>,
     },
 
@@ -28,7 +28,7 @@ pub enum Error {
         entry: String,
         /// The checksum the archive recorded.
         expected: u32,
-        /// The checksum its bytes actually have.
+        /// The checksum its bytes produce.
         found: u32,
     },
 
@@ -38,7 +38,7 @@ pub enum Error {
         entry: String,
         /// The length the archive recorded.
         expected: u64,
-        /// The length it actually produced.
+        /// The length its bytes produce.
         found: u64,
     },
 
@@ -50,8 +50,7 @@ pub enum Error {
         reason: PathRejection,
     },
 
-    /// Neither the name nor the leading bytes identify a format this build
-    /// knows.
+    /// Neither the name nor the leading bytes identify a known format.
     UnknownFormat {
         /// The path that could not be identified.
         path: Option<PathBuf>,
@@ -60,7 +59,7 @@ pub enum Error {
     /// A worker thread panicked, so the result cannot be trusted.
     WorkerPanic,
 
-    /// The caller asked for the work to stop through its cancel flag.
+    /// The cancel flag was set while the work ran.
     Cancelled,
 
     /// An entry is encrypted and no password was given.
@@ -72,11 +71,11 @@ pub enum Error {
     /// The password is wrong.
     WrongPassword,
 
-    /// The password was right but the data has been tampered with.
+    /// The password is right, but the data fails its authentication check.
     AuthenticationFailed,
 }
 
-/// What exactly this build cannot handle.
+/// What this build cannot handle.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unsupported {
     /// A compression method, by its number.
@@ -87,7 +86,7 @@ pub enum Unsupported {
     StrongEncryption,
     /// A split archive in a shape this build cannot follow.
     SplitArchive,
-    /// Something else, described in place.
+    /// Anything else, named by the text.
     Other(&'static str),
 }
 
@@ -96,9 +95,9 @@ pub enum Unsupported {
 pub enum PathRejection {
     /// The name is an absolute path, or names a drive.
     Absolute,
-    /// The name climbs out of the destination with `..`.
+    /// The name escapes the destination with `..`.
     ParentTraversal,
-    /// The name holds a character the platform will not accept.
+    /// The name holds a character the platform rejects.
     IllegalCharacter,
     /// The name is empty.
     Empty,
@@ -111,10 +110,10 @@ impl Error {
 
     pub(crate) fn malformed_at(detail: impl Into<String>, at: u64) -> Self { Error::Malformed { detail: detail.into(), at: Some(at) } }
 
-    /// Whether this is a missing feature rather than a broken archive.
+    /// Whether the cause is a missing feature rather than a broken archive.
     pub fn is_unsupported(&self) -> bool { matches!(self, Error::Unsupported(_)) }
 
-    /// Whether the right password is all that was missing.
+    /// Whether a correct password is all that is missing.
     pub fn needs_password(&self) -> bool { matches!(self, Error::PasswordRequired { .. } | Error::WrongPassword) }
 }
 

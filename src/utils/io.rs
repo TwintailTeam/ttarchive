@@ -210,18 +210,3 @@ impl<R: Read + Seek> Seek for SectionReader<R> {
         Ok(target)
     }
 }
-
-pub fn copy_buffered<R: Read + ?Sized, W: Write + ?Sized>(reader: &mut R, writer: &mut W, buf: &mut [u8]) -> io::Result<u64> {
-    let mut total = 0u64;
-    loop {
-        let n = match reader.read(buf) {
-            Ok(0) => break,
-            Ok(n) => n,
-            Err(ref e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e),
-        };
-        writer.write_all(&buf[..n])?;
-        total += n as u64;
-    }
-    Ok(total)
-}

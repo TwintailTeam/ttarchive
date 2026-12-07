@@ -16,7 +16,6 @@ pub struct ZipReader<R> {
     source: R,
     entries: Vec<Entry>,
     comment: Vec<u8>,
-    zip64: bool,
     layout: VolumeLayout,
 }
 
@@ -38,7 +37,7 @@ impl<R: Read + Seek> ZipReader<R> {
 
         let entries = central::parse_all(&buf, directory_offset, directory.entries)?;
 
-        Ok(ZipReader { source, entries, comment: directory.comment, zip64: directory.zip64, layout })
+        Ok(ZipReader { source, entries, comment: directory.comment, layout })
     }
 
     pub fn layout(&self) -> &VolumeLayout { &self.layout }
@@ -51,11 +50,7 @@ impl<R: Read + Seek> ZipReader<R> {
 
     pub fn comment(&self) -> &[u8] { &self.comment }
 
-    pub fn is_zip64(&self) -> bool { self.zip64 }
-
     pub fn index_of(&self, name: &str) -> Option<usize> { self.entries.iter().position(|e| e.name == name) }
-
-    pub fn total_uncompressed_size(&self) -> u64 { self.entries.iter().map(|e| e.size).sum() }
 
     pub fn into_inner(self) -> R { self.source }
 
@@ -93,7 +88,7 @@ impl<R: Read + Seek> ZipReader<R> {
 
         let check_byte = if zip.has_data_descriptor() { (header.mod_time >> 8) as u8 } else { (zip.crc32 >> 24) as u8 };
 
-        let verify_crc = zip.aes.as_ref().is_none_or(|aes| aes.crc_is_meaningful());
+        let verify_crc = zip.aes.as_ref().is_none_or(|aes| aes.version == 1);
 
         Ok(EntryRange { offset: header.data_offset, compressed_size, uncompressed_size: entry.size, crc32: zip.crc32, method_code: zip.effective_method_code(), encryption: Self::encryption_of(entry), check_byte, verify_crc, flags: zip.flags })
     }
@@ -111,15 +106,6 @@ impl<R: Read + Seek> ZipReader<R> {
         let decoded = codecs::decoder(method, plain, entry.size, range.flags)?;
 
         Ok(EntryReader { inner: CrcReader::new(decoded), expected_crc: range.crc32, expected_size: entry.size, name: entry.name, verify_crc: range.verify_crc, finished: false })
-    }
-
-    pub fn read_entry(&mut self, index: usize) -> Result<Vec<u8>> { self.read_entry_with(index, None) }
-
-    pub fn read_entry_with(&mut self, index: usize, password: Option<&Password>) -> Result<Vec<u8>> {
-        let capacity = self.entries[index].size.min(64 * 1024 * 1024) as usize;
-        let mut out = Vec::with_capacity(capacity);
-        self.entry_reader_with(index, password)?.read_to_end(&mut out)?;
-        Ok(out)
     }
 }
 

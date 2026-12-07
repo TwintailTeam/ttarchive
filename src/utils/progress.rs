@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-/// Which way the work is going.
+/// Whether an archive is being read or written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Operation {
     /// An archive is being extracted.
@@ -11,37 +11,36 @@ pub enum Operation {
     Create,
 }
 
-/// How far along the work is, as handed to a progress callback.
+/// The progress figures handed to a callback.
 #[derive(Debug, Clone, Copy)]
 pub struct ProgressUpdate<'a> {
-    /// Which way the work is going.
+    /// Whether the archive is being extracted or created.
     pub operation: Operation,
 
     /// Uncompressed bytes handled so far, across every entry.
     pub processed_bytes: u64,
 
-    /// How many uncompressed bytes are expected in total.
+    /// Uncompressed bytes expected in total.
     ///
-    /// Zero when that cannot be known yet, as in a streamed archive whose
-    /// sizes come after the data. [`ProgressUpdate::percent`] handles that
-    /// case for you.
+    /// Zero while the total is unknown, as in a streamed archive that records
+    /// sizes after the data. [`ProgressUpdate::percent`] returns `None` then.
     pub total_bytes: u64,
 
-    /// How many entries are completely done.
+    /// Entries finished so far.
     pub processed_entries: u64,
 
-    /// How many entries there are in total, or zero when not yet known.
+    /// Entries in total, or zero while unknown.
     pub total_entries: u64,
 
     /// The name of an entry being worked on, if any.
     ///
-    /// Workers run several entries at once, so this is the most recently
-    /// started one. Show it; do not count on it.
+    /// Workers handle several entries at once, so this is whichever started
+    /// most recently, not a position in the archive.
     pub current_entry: Option<&'a str>,
 }
 
 impl ProgressUpdate<'_> {
-    /// How far along, from `0.0` to `100.0`, or `None` if the total is unknown.
+    /// Progress from `0.0` to `100.0`, or `None` when the total is unknown.
     pub fn percent(&self) -> Option<f64> {
         if self.total_bytes == 0 {
             return None;
@@ -51,10 +50,10 @@ impl ProgressUpdate<'_> {
     }
 }
 
-/// Something that can receive progress updates.
+/// A receiver for progress updates.
 ///
-/// Implemented for any `Fn(&ProgressUpdate<'_>) + Send + Sync`, so a closure
-/// will do.
+/// Implemented for every `Fn(&ProgressUpdate<'_>) + Send + Sync`, so a closure
+/// can be passed directly.
 pub trait ProgressCallback: Send + Sync {
     /// Called as the work progresses.
     fn on_progress(&self, update: &ProgressUpdate<'_>);
@@ -88,9 +87,6 @@ impl Reporter {
     pub fn disabled() -> Self { Reporter { inner: None } }
 
     pub fn new(callback: Arc<dyn ProgressCallback>, operation: Operation) -> Self { Reporter { inner: Some(Arc::new(Inner { callback, operation, processed_bytes: AtomicU64::new(0), total_bytes: AtomicU64::new(0), processed_entries: AtomicU64::new(0), total_entries: AtomicU64::new(0), last_emit_bytes: AtomicU64::new(0), last_emit_micros: AtomicU64::new(0), start: Instant::now() })) } }
-
-    #[inline]
-    pub fn is_disabled(&self) -> bool { self.inner.is_none() }
 
     pub fn set_totals(&self, total_bytes: u64, total_entries: u64) {
         let Some(inner) = &self.inner else { return };

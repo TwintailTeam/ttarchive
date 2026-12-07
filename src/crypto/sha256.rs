@@ -31,7 +31,7 @@ impl Sha256 {
                 return;
             }
             let block = self.block;
-            self.compress(&block);
+            self.compress_all(&block);
             self.buffered = 0;
         }
 
@@ -52,7 +52,7 @@ impl Sha256 {
         }
         self.block[BLOCK_LEN - 8..].copy_from_slice(&bits.to_be_bytes());
         let block = self.block;
-        self.compress(&block);
+        self.compress_all(&block);
 
         let mut out = [0u8; DIGEST_LEN];
         for (chunk, word) in out.chunks_exact_mut(4).zip(self.state) {
@@ -60,8 +60,6 @@ impl Sha256 {
         }
         out
     }
-
-    fn compress(&mut self, block: &[u8; BLOCK_LEN]) { self.compress_all(block) }
 
     fn compress_all(&mut self, data: &[u8]) {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]

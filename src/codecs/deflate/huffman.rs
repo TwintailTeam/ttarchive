@@ -11,12 +11,6 @@ const SYMBOL_MASK: u16 = 0x0FFF;
 #[inline]
 const fn entry(symbol: u16, length: u8) -> Entry { ((length as u16) << 12) | (symbol & SYMBOL_MASK) }
 
-#[inline]
-const fn entry_len(e: Entry) -> u32 { (e >> 12) as u32 }
-
-#[inline]
-const fn entry_symbol(e: Entry) -> u16 { e & SYMBOL_MASK }
-
 #[derive(Debug, Clone)]
 pub(crate) struct Decoder {
     fast: Box<[Entry]>,
@@ -93,7 +87,7 @@ impl Decoder {
     pub(crate) fn decode(&self, bits: u64) -> Result<(u16, u32)> {
         let e = self.fast[(bits & ((1 << FAST_BITS) - 1)) as usize];
         if e != 0 {
-            return Ok((entry_symbol(e), entry_len(e)));
+            return Ok((e & SYMBOL_MASK, (e >> 12) as u32));
         }
         self.decode_slow(bits)
     }

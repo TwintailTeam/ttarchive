@@ -106,8 +106,6 @@ impl Folder {
 
     pub fn first_in_stream_of(&self, coder: usize) -> usize { self.coders[..coder].iter().map(|c| c.in_streams).sum() }
 
-    pub fn first_out_stream_of(&self, coder: usize) -> usize { self.coders[..coder].iter().map(|c| c.out_streams).sum() }
-
     pub fn coder_of_out_stream(&self, out_index: usize) -> Result<usize> {
         let mut seen = 0usize;
         for (index, coder) in self.coders.iter().enumerate() {
@@ -121,9 +119,7 @@ impl Folder {
 
     pub fn bind_pair_for_in_stream(&self, in_index: usize) -> Option<&BindPair> { self.bind_pairs.iter().find(|pair| pair.in_index == in_index) }
 
-    pub fn bind_pair_for_out_stream(&self, out_index: usize) -> Option<&BindPair> { self.bind_pairs.iter().find(|pair| pair.out_index == out_index) }
-
-    pub fn main_out_stream(&self) -> Result<usize> { (0..self.total_out_streams()).find(|&index| self.bind_pair_for_out_stream(index).is_none()).ok_or_else(|| Error::malformed("7z folder binds every output stream, so it produces nothing")) }
+    pub fn main_out_stream(&self) -> Result<usize> { (0..self.total_out_streams()).find(|&index| !self.bind_pairs.iter().any(|pair| pair.out_index == index)).ok_or_else(|| Error::malformed("7z folder binds every output stream, so it produces nothing")) }
 
     pub fn unpack_size(&self) -> Result<u64> {
         let main = self.main_out_stream()?;

@@ -204,7 +204,7 @@ impl SegmentedReader {
         if offset >= self.layout.total_len() {
             return None;
         }
-        Some(self.layout.locate_index(offset))
+        Some(self.layout.starts.partition_point(|&start| start <= offset).saturating_sub(1))
     }
 
     fn focus(&mut self, index: usize, local: u64) -> io::Result<&mut File> {
@@ -219,9 +219,7 @@ impl SegmentedReader {
     }
 }
 
-impl VolumeLayout {
-    fn locate_index(&self, global: u64) -> usize { self.starts.partition_point(|&s| s <= global).saturating_sub(1) }
-}
+impl VolumeLayout {}
 
 impl Read for SegmentedReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {

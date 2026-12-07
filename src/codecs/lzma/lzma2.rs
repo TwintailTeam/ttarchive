@@ -256,12 +256,11 @@ impl<W: Write> Writer<W> {
     }
 }
 
-/// Decode a raw LZMA2 stream whose dictionary size is named by `prop`.
+/// Decode a raw LZMA2 stream whose dictionary size `prop` encodes.
 ///
-/// `prop` is the byte that precedes the stream in formats that store one, the
-/// same value [`dictionary_size`] decodes. `expected` is the decoded size when
-/// the caller knows it, which only sizes the first allocation; pass zero when
-/// it does not.
+/// `prop` is the dictionary-size byte that precedes the stream in formats that
+/// store one, as read by [`dictionary_size`]. `expected` sizes the first
+/// allocation only; pass zero when the decoded size is unknown.
 pub fn decompress(data: &[u8], prop: u8, expected: usize) -> Result<Vec<u8>> {
     let dictionary = dictionary_size(prop)?;
     let mut out = Vec::with_capacity(crate::utils::limits::prealloc(expected as u64));

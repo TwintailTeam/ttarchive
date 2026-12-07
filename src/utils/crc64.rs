@@ -31,7 +31,7 @@ const fn build_tables() -> [[u64; 256]; 8] {
     t
 }
 
-pub const STREAMS: usize = 8;
+pub(crate) const STREAMS: usize = 8;
 
 const STRIPE_MIN: usize = 64;
 
@@ -47,7 +47,15 @@ impl Default for Crc64 {
 impl Crc64 {
     pub const fn new() -> Self { Crc64 { state: u64::MAX } }
 
-    pub fn update(&mut self, data: &[u8]) { self.state = update(self.state, data); }
+    pub fn update(&mut self, data: &[u8]) {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+        if data.len() >= super::crc64_ni::MIN_BYTES && super::crc64_ni::available() {
+            self.state = super::crc64_ni::update(self.state, data);
+            return;
+        }
+
+        self.state = striped(self.state, data);
+    }
 
     pub const fn finish(&self) -> u64 { !self.state }
 }
@@ -56,15 +64,6 @@ pub fn checksum(data: &[u8]) -> u64 {
     let mut crc = Crc64::new();
     crc.update(data);
     crc.finish()
-}
-
-fn update(crc: u64, data: &[u8]) -> u64 {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
-    if data.len() >= super::crc64_ni::MIN_BYTES && super::crc64_ni::available() {
-        return super::crc64_ni::update(crc, data);
-    }
-
-    striped(crc, data)
 }
 
 pub fn striped(crc: u64, data: &[u8]) -> u64 {
@@ -87,7 +86,7 @@ pub fn striped(crc: u64, data: &[u8]) -> u64 {
     sliced(join(&states, stripe), &data[stripe * STREAMS..])
 }
 
-pub fn join(states: &[u64; STREAMS], stripe: usize) -> u64 {
+pub(crate) fn join(states: &[u64; STREAMS], stripe: usize) -> u64 {
     let shift = power_of_x(8 * stripe as u64);
 
     let mut crc = states[0];
@@ -120,9 +119,9 @@ pub fn sliced(mut crc: u64, data: &[u8]) -> u64 {
 pub const ONE: u64 = 1 << 63;
 
 #[inline]
-pub const fn times_x(value: u64) -> u64 { (value >> 1) ^ (POLYNOMIAL & 0u64.wrapping_sub(value & 1)) }
+pub(crate) const fn times_x(value: u64) -> u64 { (value >> 1) ^ (POLYNOMIAL & 0u64.wrapping_sub(value & 1)) }
 
-pub const fn over_x(value: u64) -> u64 {
+pub(crate) const fn over_x(value: u64) -> u64 {
     let carried = value >> 63;
     let lifted = value ^ (POLYNOMIAL & 0u64.wrapping_sub(carried));
     (lifted << 1) | carried

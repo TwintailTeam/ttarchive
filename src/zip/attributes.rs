@@ -3,7 +3,7 @@ use crate::zip::parsers::extra::ExtraFields;
 use crate::zip::spec::host;
 
 pub(crate) fn decode(external: u32, version_made_by: u16, name_is_dir: bool, extra: &ExtraFields, dos_mtime: i64) -> EntryMeta {
-    let (host_system, _) = crate::zip::spec::split_version_made_by(version_made_by);
+    let host_system = (version_made_by >> 8) as u8;
     let dos_attrs = (external & 0xff) as u8;
     let unix_mode = if host::has_unix_mode(host_system) { external >> 16 } else { 0 };
 

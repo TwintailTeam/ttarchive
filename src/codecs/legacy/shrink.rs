@@ -28,8 +28,6 @@ impl Table {
         Table { parent, value, next: FIRST_FREE }
     }
 
-    fn is_free(&self, code: u16) -> bool { self.parent[code as usize] == FREE }
-
     fn allocate(&mut self, parent: u16, value: u8) {
         while self.next < TABLE_SIZE && self.parent[self.next] != FREE {
             self.next += 1;
@@ -116,7 +114,7 @@ pub(crate) fn decompress(data: &[u8], size_hint: usize) -> Result<Vec<u8>> {
         }
 
         piece.clear();
-        let first_byte = if table.is_free(code) {
+        let first_byte = if table.parent[code as usize] == FREE {
             let f = table.expand(previous, &mut piece)?;
             piece.push(f);
             f

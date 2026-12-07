@@ -2,17 +2,16 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::utils::error::PathRejection;
 
-/// How strict to be about the names an archive holds.
+/// How strictly entry names are judged before extraction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NamePolicy {
-    /// Refuse any name Windows would refuse, on every platform.
+    /// Refuse on every platform what Windows refuses.
     ///
-    /// That covers reserved device names like `CON`, characters such as `:` and
-    /// `?`, and names ending in a space or a dot. Use this when the extracted
-    /// files have to be portable.
+    /// Covers reserved device names such as `CON`, the characters `:` and `?`,
+    /// and names ending in a space or a dot.
     Strict,
 
-    /// Refuse only what the platform you are on refuses. This is the default.
+    /// Refuse only what the running platform refuses. The default.
     #[default]
     Native,
 }
@@ -31,8 +30,6 @@ fn has_drive_prefix(name: &str) -> bool {
     let b = name.as_bytes();
     b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic()
 }
-
-fn is_absolute_anywhere(name: &str) -> bool { is_rooted(name) || has_drive_prefix(name) }
 
 fn check_windows_component(component: &str) -> Result<(), PathRejection> {
     if component.contains(WINDOWS_ILLEGAL) {
@@ -120,7 +117,7 @@ pub fn to_entry_name(path: &Path, is_dir: bool) -> Option<String> {
 }
 
 pub fn symlink_target_escapes(root: &Path, link_path: &Path, target: &str) -> bool {
-    if is_absolute_anywhere(target) {
+    if is_rooted(target) || has_drive_prefix(target) {
         return true;
     }
 

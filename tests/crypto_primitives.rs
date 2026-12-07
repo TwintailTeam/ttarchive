@@ -1,3 +1,4 @@
+#![allow(clippy::chunks_exact_to_as_chunks, reason = "mirrors the crate-level allow in src/lib.rs")]
 use ttarchive::crypto::aes::{Aes, AesCtr, AesDecrypt};
 use ttarchive::crypto::hmac::{constant_time_eq, hmac_sha1, pbkdf2_sha1};
 use ttarchive::crypto::sevenz_aes::{self, Properties};
@@ -315,5 +316,464 @@ fn the_cbc_reader_agrees_with_itself_at_every_read_size() {
         }
 
         assert_eq!(&out[..original.len()], &original[..], "read size {size}");
+    }
+}
+
+fn gf_mul(mut a: u8, mut b: u8) -> u8 {
+    let mut product = 0u8;
+    while b != 0 {
+        if b & 1 != 0 {
+            product ^= a;
+        }
+        let high = a & 0x80;
+        a <<= 1;
+        if high != 0 {
+            a ^= 0x1b;
+        }
+        b >>= 1;
+    }
+    product
+}
+
+fn gf_inverse(value: u8) -> u8 {
+    if value == 0 {
+        return 0;
+    }
+    (1u8..=255).find(|&candidate| gf_mul(value, candidate) == 1).expect("every nonzero element inverts")
+}
+
+fn aes_sbox() -> [u8; 256] {
+    let mut table = [0u8; 256];
+    for (index, slot) in table.iter_mut().enumerate() {
+        let inverse = gf_inverse(index as u8);
+        *slot = inverse ^ inverse.rotate_left(1) ^ inverse.rotate_left(2) ^ inverse.rotate_left(3) ^ inverse.rotate_left(4) ^ 0x63;
+    }
+    table
+}
+
+fn aes_inverse_sbox() -> [u8; 256] {
+    let forward = aes_sbox();
+    let mut table = [0u8; 256];
+    for (index, &value) in forward.iter().enumerate() {
+        table[value as usize] = index as u8;
+    }
+    table
+}
+
+fn arm_aese(state: [u8; 16], key: [u8; 16]) -> [u8; 16] {
+    let sbox = aes_sbox();
+    let mut mixed = [0u8; 16];
+    for (slot, (&byte, &mask)) in mixed.iter_mut().zip(state.iter().zip(key.iter())) {
+        *slot = byte ^ mask;
+    }
+
+    let mut shifted = [0u8; 16];
+    for row in 0..4 {
+        for column in 0..4 {
+            shifted[row + 4 * column] = mixed[row + 4 * ((column + row) % 4)];
+        }
+    }
+
+    shifted.map(|byte| sbox[byte as usize])
+}
+
+fn arm_aesd(state: [u8; 16], key: [u8; 16]) -> [u8; 16] {
+    let inverse = aes_inverse_sbox();
+    let mut mixed = [0u8; 16];
+    for (slot, (&byte, &mask)) in mixed.iter_mut().zip(state.iter().zip(key.iter())) {
+        *slot = byte ^ mask;
+    }
+
+    let mut shifted = [0u8; 16];
+    for row in 0..4 {
+        for column in 0..4 {
+            shifted[row + 4 * ((column + row) % 4)] = mixed[row + 4 * column];
+        }
+    }
+
+    shifted.map(|byte| inverse[byte as usize])
+}
+
+fn arm_aesmc(state: [u8; 16]) -> [u8; 16] {
+    let mut out = [0u8; 16];
+    for column in 0..4 {
+        let s = &state[4 * column..4 * column + 4];
+        out[4 * column] = gf_mul(s[0], 2) ^ gf_mul(s[1], 3) ^ s[2] ^ s[3];
+        out[4 * column + 1] = s[0] ^ gf_mul(s[1], 2) ^ gf_mul(s[2], 3) ^ s[3];
+        out[4 * column + 2] = s[0] ^ s[1] ^ gf_mul(s[2], 2) ^ gf_mul(s[3], 3);
+        out[4 * column + 3] = gf_mul(s[0], 3) ^ s[1] ^ s[2] ^ gf_mul(s[3], 2);
+    }
+    out
+}
+
+fn arm_aesimc(state: [u8; 16]) -> [u8; 16] {
+    let mut out = [0u8; 16];
+    for column in 0..4 {
+        let s = &state[4 * column..4 * column + 4];
+        out[4 * column] = gf_mul(s[0], 14) ^ gf_mul(s[1], 11) ^ gf_mul(s[2], 13) ^ gf_mul(s[3], 9);
+        out[4 * column + 1] = gf_mul(s[0], 9) ^ gf_mul(s[1], 14) ^ gf_mul(s[2], 11) ^ gf_mul(s[3], 13);
+        out[4 * column + 2] = gf_mul(s[0], 13) ^ gf_mul(s[1], 9) ^ gf_mul(s[2], 14) ^ gf_mul(s[3], 11);
+        out[4 * column + 3] = gf_mul(s[0], 11) ^ gf_mul(s[1], 13) ^ gf_mul(s[2], 9) ^ gf_mul(s[3], 14);
+    }
+    out
+}
+
+fn schedule(cipher: &Aes) -> Vec<[u8; 16]> {
+    let bytes = cipher.round_key_bytes();
+    (0..=cipher.rounds()).map(|index| bytes[index * 16..index * 16 + 16].try_into().expect("whole round key")).collect()
+}
+
+fn arm_encrypt_block(keys: &[[u8; 16]], rounds: usize, block: [u8; 16]) -> [u8; 16] {
+    let mut state = block;
+    for &key in &keys[..rounds - 1] {
+        state = arm_aesmc(arm_aese(state, key));
+    }
+    state = arm_aese(state, keys[rounds - 1]);
+    for (slot, &mask) in state.iter_mut().zip(keys[rounds].iter()) {
+        *slot ^= mask;
+    }
+    state
+}
+
+fn arm_decrypt_schedule(keys: &[[u8; 16]], rounds: usize) -> Vec<[u8; 16]> {
+    let mut reversed = vec![[0u8; 16]; rounds + 1];
+    reversed[0] = keys[rounds];
+    for index in 1..rounds {
+        reversed[index] = arm_aesimc(keys[rounds - index]);
+    }
+    reversed[rounds] = keys[0];
+    reversed
+}
+
+fn arm_decrypt_block(keys: &[[u8; 16]], rounds: usize, block: [u8; 16]) -> [u8; 16] {
+    let mut state = block;
+    for &key in &keys[..rounds - 1] {
+        state = arm_aesimc(arm_aesd(state, key));
+    }
+    state = arm_aesd(state, keys[rounds - 1]);
+    for (slot, &mask) in state.iter_mut().zip(keys[rounds].iter()) {
+        *slot ^= mask;
+    }
+    state
+}
+
+#[test]
+fn the_modelled_arm_instructions_reproduce_the_fips_197_vector() {
+    let key = unhex("000102030405060708090a0b0c0d0e0f");
+    let cipher = Aes::new(&key).expect("128 bit key");
+    let keys = schedule(&cipher);
+
+    let plain: [u8; 16] = unhex("00112233445566778899aabbccddeeff").try_into().expect("one block");
+    let produced = arm_encrypt_block(&keys, cipher.rounds(), plain);
+
+    assert_eq!(hex(&produced), "69c4e0d86a7b0430d8cdb78070b4c55a");
+}
+
+#[test]
+fn the_aarch64_round_structure_computes_aes_for_every_key_size() {
+    for len in [16usize, 24, 32] {
+        let key: Vec<u8> = (0..len).map(|i| (i as u8).wrapping_mul(23).wrapping_add(5)).collect();
+        let cipher = Aes::new(&key).expect("valid key");
+        let decipher = AesDecrypt::new(&key).expect("valid key");
+        let rounds = cipher.rounds();
+        let keys = schedule(&cipher);
+        let reversed = arm_decrypt_schedule(&keys, rounds);
+
+        for seed in 0..8u8 {
+            let block: [u8; 16] = std::array::from_fn(|i| (i as u8).wrapping_mul(61).wrapping_add(seed));
+
+            let mut expected = block;
+            cipher.encrypt_block(&mut expected);
+            assert_eq!(arm_encrypt_block(&keys, rounds, block), expected, "encrypt, {} bit key", len * 8);
+
+            let mut undone = expected;
+            decipher.decrypt_block(&mut undone);
+            assert_eq!(undone, block, "software round trip, {} bit key", len * 8);
+            assert_eq!(arm_decrypt_block(&reversed, rounds, expected), block, "decrypt, {} bit key", len * 8);
+        }
+    }
+}
+
+const SHA512_K: [u64; 80] = [
+    0x428a2f98d728ae22,
+    0x7137449123ef65cd,
+    0xb5c0fbcfec4d3b2f,
+    0xe9b5dba58189dbbc,
+    0x3956c25bf348b538,
+    0x59f111f1b605d019,
+    0x923f82a4af194f9b,
+    0xab1c5ed5da6d8118,
+    0xd807aa98a3030242,
+    0x12835b0145706fbe,
+    0x243185be4ee4b28c,
+    0x550c7dc3d5ffb4e2,
+    0x72be5d74f27b896f,
+    0x80deb1fe3b1696b1,
+    0x9bdc06a725c71235,
+    0xc19bf174cf692694,
+    0xe49b69c19ef14ad2,
+    0xefbe4786384f25e3,
+    0x0fc19dc68b8cd5b5,
+    0x240ca1cc77ac9c65,
+    0x2de92c6f592b0275,
+    0x4a7484aa6ea6e483,
+    0x5cb0a9dcbd41fbd4,
+    0x76f988da831153b5,
+    0x983e5152ee66dfab,
+    0xa831c66d2db43210,
+    0xb00327c898fb213f,
+    0xbf597fc7beef0ee4,
+    0xc6e00bf33da88fc2,
+    0xd5a79147930aa725,
+    0x06ca6351e003826f,
+    0x142929670a0e6e70,
+    0x27b70a8546d22ffc,
+    0x2e1b21385c26c926,
+    0x4d2c6dfc5ac42aed,
+    0x53380d139d95b3df,
+    0x650a73548baf63de,
+    0x766a0abb3c77b2a8,
+    0x81c2c92e47edaee6,
+    0x92722c851482353b,
+    0xa2bfe8a14cf10364,
+    0xa81a664bbc423001,
+    0xc24b8b70d0f89791,
+    0xc76c51a30654be30,
+    0xd192e819d6ef5218,
+    0xd69906245565a910,
+    0xf40e35855771202a,
+    0x106aa07032bbd1b8,
+    0x19a4c116b8d2d0c8,
+    0x1e376c085141ab53,
+    0x2748774cdf8eeb99,
+    0x34b0bcb5e19b48a8,
+    0x391c0cb3c5c95a63,
+    0x4ed8aa4ae3418acb,
+    0x5b9cca4f7763e373,
+    0x682e6ff3d6b2b8a3,
+    0x748f82ee5defb2fc,
+    0x78a5636f43172f60,
+    0x84c87814a1f0ab72,
+    0x8cc702081a6439ec,
+    0x90befffa23631e28,
+    0xa4506cebde82bde9,
+    0xbef9a3f7b2c67915,
+    0xc67178f2e372532b,
+    0xca273eceea26619c,
+    0xd186b8c721c0c207,
+    0xeada7dd6cde0eb1e,
+    0xf57d4f7fee6ed178,
+    0x06f067aa72176fba,
+    0x0a637dc5a2c898a6,
+    0x113f9804bef90dae,
+    0x1b710b35131c471b,
+    0x28db77f523047d84,
+    0x32caab7b40c72493,
+    0x3c9ebe0a15c9bebc,
+    0x431d67c49c100d4c,
+    0x4cc5d4becb3e42b6,
+    0x597f299cfc657e2a,
+    0x5fcb6fab3ad6faec,
+    0x6c44198c4a475817,
+];
+
+const SHA512_IV: [u64; 8] = [0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1, 0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179];
+
+fn cap_sigma0(word: u64) -> u64 { word.rotate_right(28) ^ word.rotate_right(34) ^ word.rotate_right(39) }
+
+fn cap_sigma1(word: u64) -> u64 { word.rotate_right(14) ^ word.rotate_right(18) ^ word.rotate_right(41) }
+
+fn choose64(e: u64, f: u64, g: u64) -> u64 { (e & f) ^ (!e & g) }
+
+fn majority64(a: u64, b: u64, c: u64) -> u64 { (a & b) ^ (a & c) ^ (b & c) }
+
+fn sha512_schedule(block: &[u8; 128]) -> [u64; 80] {
+    let mut w = [0u64; 80];
+    for (slot, chunk) in w[..16].iter_mut().zip(block.chunks_exact(8)) {
+        *slot = u64::from_be_bytes(chunk.try_into().unwrap());
+    }
+    for i in 16..80 {
+        let s0 = w[i - 15].rotate_right(1) ^ w[i - 15].rotate_right(8) ^ (w[i - 15] >> 7);
+        let s1 = w[i - 2].rotate_right(19) ^ w[i - 2].rotate_right(61) ^ (w[i - 2] >> 6);
+        w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+    }
+    w
+}
+
+fn x86_sha512rnds2(trailing: [u64; 4], leading: [u64; 4], scheduled: [u64; 2]) -> [u64; 4] {
+    let mut letters = [leading[3], leading[2], trailing[3], trailing[2], leading[1], leading[0], trailing[1], trailing[0]];
+
+    for key in scheduled {
+        let carried = choose64(letters[4], letters[5], letters[6]).wrapping_add(cap_sigma1(letters[4])).wrapping_add(key).wrapping_add(letters[7]);
+        letters[7] = carried.wrapping_add(majority64(letters[0], letters[1], letters[2])).wrapping_add(cap_sigma0(letters[0]));
+        letters[3] = carried.wrapping_add(letters[3]);
+        letters.rotate_right(1);
+    }
+
+    [letters[5], letters[4], letters[1], letters[0]]
+}
+
+fn x86_sha512_block(state: &mut [u64; 8], block: &[u8; 128]) {
+    let w = sha512_schedule(block);
+    let [a, b, c, d, e, f, g, h] = *state;
+
+    let mut trailing = [h, g, d, c];
+    let mut leading = [f, e, b, a];
+
+    for pair in 0..40 {
+        let at = pair * 2;
+        let scheduled = [SHA512_K[at].wrapping_add(w[at]), SHA512_K[at + 1].wrapping_add(w[at + 1])];
+        let next = x86_sha512rnds2(trailing, leading, scheduled);
+
+        trailing = leading;
+        leading = next;
+    }
+
+    let letters = [leading[3], leading[2], trailing[3], trailing[2], leading[1], leading[0], trailing[1], trailing[0]];
+    for (slot, value) in state.iter_mut().zip(letters) {
+        *slot = slot.wrapping_add(value);
+    }
+}
+
+fn arm_sha512h(dest: [u64; 2], fg: [u64; 2], de: [u64; 2]) -> [u64; 2] {
+    let low = dest[1].wrapping_add(cap_sigma1(de[1])).wrapping_add(choose64(de[1], fg[0], fg[1]));
+    let rolled = de[0].wrapping_add(low);
+    let high = dest[0].wrapping_add(cap_sigma1(rolled)).wrapping_add(choose64(rolled, de[1], fg[0]));
+
+    [high, low]
+}
+
+fn arm_sha512h2(dest: [u64; 2], cd: [u64; 2], ab: [u64; 2]) -> [u64; 2] {
+    let low = dest[1].wrapping_add(cap_sigma0(ab[0])).wrapping_add(majority64(ab[0], ab[1], cd[0]));
+    let high = dest[0].wrapping_add(cap_sigma0(low)).wrapping_add(majority64(low, ab[0], ab[1]));
+
+    [high, low]
+}
+
+fn arm_extract(low: [u64; 2], high: [u64; 2]) -> [u64; 2] { [low[1], high[0]] }
+
+fn arm_add(left: [u64; 2], right: [u64; 2]) -> [u64; 2] { [left[0].wrapping_add(right[0]), left[1].wrapping_add(right[1])] }
+
+fn arm_sha512_block(state: &mut [u64; 8], block: &[u8; 128]) {
+    let w = sha512_schedule(block);
+
+    let mut pairs = [[state[0], state[1]], [state[2], state[3]], [state[4], state[5]], [state[6], state[7]], [0, 0]];
+    let kept = [pairs[0], pairs[1], pairs[2], pairs[3]];
+
+    for pair in 0..40 {
+        let at = pair * 2;
+        let summed = arm_add([w[at], w[at + 1]], [SHA512_K[at], SHA512_K[at + 1]]);
+        let scheduled = [summed[1], summed[0]];
+
+        let fg = arm_extract(pairs[2], pairs[3]);
+        let de = arm_extract(pairs[1], pairs[2]);
+
+        let mut last = arm_add(pairs[3], scheduled);
+        last = arm_sha512h(last, fg, de);
+        let carried = arm_add(pairs[1], last);
+        last = arm_sha512h2(last, pairs[1], pairs[0]);
+
+        pairs = [last, pairs[0], carried, pairs[2], pairs[1]];
+    }
+
+    for (index, (pair, keep)) in pairs[..4].iter().zip(kept).enumerate() {
+        let summed = arm_add(*pair, keep);
+        state[index * 2] = summed[0];
+        state[index * 2 + 1] = summed[1];
+    }
+}
+
+fn mbedtls_sha512_block(state: &mut [u64; 8], block: &[u8; 128]) {
+    let w = sha512_schedule(block);
+    let mut ab = [state[0], state[1]];
+    let mut cd = [state[2], state[3]];
+    let mut ef = [state[4], state[5]];
+    let mut gh = [state[6], state[7]];
+    let kept = [ab, cd, ef, gh];
+
+    for pair in 0..40 {
+        let at = pair * 2;
+        let summed = arm_add([w[at], w[at + 1]], [SHA512_K[at], SHA512_K[at + 1]]);
+        let scheduled = [summed[1], summed[0]];
+
+        match pair % 4 {
+            0 => {
+                let intermediate = arm_sha512h(arm_add(scheduled, gh), arm_extract(ef, gh), arm_extract(cd, ef));
+                gh = arm_sha512h2(intermediate, cd, ab);
+                cd = arm_add(cd, intermediate);
+            }
+            1 => {
+                let intermediate = arm_sha512h(arm_add(scheduled, ef), arm_extract(cd, ef), arm_extract(ab, cd));
+                ef = arm_sha512h2(intermediate, ab, gh);
+                ab = arm_add(ab, intermediate);
+            }
+            2 => {
+                let intermediate = arm_sha512h(arm_add(scheduled, cd), arm_extract(ab, cd), arm_extract(gh, ab));
+                cd = arm_sha512h2(intermediate, gh, ef);
+                gh = arm_add(gh, intermediate);
+            }
+            _ => {
+                let intermediate = arm_sha512h(arm_add(scheduled, ab), arm_extract(gh, ab), arm_extract(ef, gh));
+                ab = arm_sha512h2(intermediate, ef, cd);
+                ef = arm_add(ef, intermediate);
+            }
+        }
+    }
+
+    for (index, (reg, keep)) in [ab, cd, ef, gh].iter().zip(kept).enumerate() {
+        let summed = arm_add(*reg, keep);
+        state[index * 2] = summed[0];
+        state[index * 2 + 1] = summed[1];
+    }
+}
+
+fn modelled_sha512(block_fn: fn(&mut [u64; 8], &[u8; 128]), data: &[u8]) -> String {
+    let mut message = data.to_vec();
+    message.push(0x80);
+    while message.len() % 128 != 112 {
+        message.push(0);
+    }
+    message.extend_from_slice(&((data.len() as u128) * 8).to_be_bytes());
+
+    let mut state = SHA512_IV;
+    for block in message.chunks_exact(128) {
+        block_fn(&mut state, block.try_into().unwrap());
+    }
+
+    state.iter().map(|word| format!("{word:016x}")).collect()
+}
+
+#[test]
+fn the_modelled_sha512_instructions_reproduce_the_published_vectors() {
+    for (data, want) in [(&b""[..], "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e"), (&b"abc"[..], "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"), (&b"abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"[..], "8e959b75dae313da8cf4f72814fc143f8f7779c6eb9f7fa17299aeadb6889018501d289e4900f7e4331b99dec4b5433ac7d329eeb6dd26545e96e55b874be909")] {
+        assert_eq!(modelled_sha512(x86_sha512_block, data), want, "vsha512rnds2 round structure at {} bytes", data.len());
+        assert_eq!(modelled_sha512(arm_sha512_block, data), want, "sha512h/sha512h2 round structure at {} bytes", data.len());
+        assert_eq!(modelled_sha512(mbedtls_sha512_block, data), want, "the same sha512h/sha512h2 models under a different register scheme at {} bytes", data.len());
+    }
+}
+
+#[test]
+fn the_modelled_sha512_structures_match_the_crate_software_path() {
+    use ttarchive::crypto::sha512;
+
+    let mut data = vec![0u8; 128 * 6];
+    for (index, slot) in data.iter_mut().enumerate() {
+        *slot = (index as u8).wrapping_mul(29).wrapping_add(3);
+    }
+
+    for shape in [vec![0u8; 128], vec![0xffu8; 128], data[..128].to_vec(), data[129..257].to_vec()] {
+        let block: &[u8; 128] = shape.as_slice().try_into().unwrap();
+
+        let mut software = SHA512_IV;
+        sha512::software_block(&mut software, block);
+
+        let mut x86 = SHA512_IV;
+        x86_sha512_block(&mut x86, block);
+
+        let mut arm = SHA512_IV;
+        arm_sha512_block(&mut arm, block);
+
+        assert_eq!(x86, software, "x86 model disagrees with software_block");
+        assert_eq!(arm, software, "aarch64 model disagrees with software_block");
     }
 }

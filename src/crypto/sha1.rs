@@ -30,7 +30,7 @@ impl Sha1 {
             }
 
             let block = self.buffer;
-            self.compress(&block);
+            self.compress_all(&block);
             self.buffered = 0;
         }
 
@@ -64,13 +64,11 @@ impl Sha1 {
             self.buffered += 1;
             if self.buffered == BLOCK_LEN {
                 let block = self.buffer;
-                self.compress(&block);
+                self.compress_all(&block);
                 self.buffered = 0;
             }
         }
     }
-
-    fn compress(&mut self, block: &[u8; BLOCK_LEN]) { self.compress_all(block) }
 
     fn compress_all(&mut self, data: &[u8]) {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]

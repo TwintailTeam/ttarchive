@@ -129,7 +129,7 @@ pub fn decompress(data: &[u8], size_hint: usize) -> Result<Vec<u8>> {
 /// `window`.
 ///
 /// The same as [`decompress`] otherwise. See [`Reader::limit_window`] for what
-/// the limit means and why a stream you did not write deserves one.
+/// the limit covers.
 pub fn decompress_within(data: &[u8], size_hint: usize, window: u64) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(crate::utils::limits::prealloc(size_hint as u64));
     Reader::new(data, size_hint as u64).limit_window(window).read_to_end(&mut out)?;
@@ -138,17 +138,15 @@ pub fn decompress_within(data: &[u8], size_hint: usize, window: u64) -> Result<V
 
 /// Decode `input` into `output`, returning how many bytes were written.
 ///
-/// The whole stream is decoded, however many frames it holds. Memory is
-/// bounded by the window the frames declare; cap that with
-/// [`Reader::limit_window`] when the stream comes from somewhere you do not
-/// trust.
+/// Every frame in the stream is decoded. Memory use is bounded by the window
+/// the frames declare, which [`Reader::limit_window`] caps.
 pub fn decompress_to<R: Read, W: std::io::Write>(input: R, output: &mut W) -> Result<u64> { Reader::new(input, 0).drain_to(output) }
 
 /// Decode the whole stream into `output`, refusing any frame that declares a
 /// window larger than `window`.
 ///
-/// The same as [`decompress_to`] otherwise. Build a [`Reader`] and call
-/// [`Reader::drain_to`] instead when you want to set more than the limit.
+/// The same as [`decompress_to`] otherwise. Use a [`Reader`] with
+/// [`Reader::drain_to`] to set anything beyond the limit.
 pub fn decompress_to_within<R: Read, W: std::io::Write>(input: R, output: &mut W, window: u64) -> Result<u64> { Reader::new(input, 0).limit_window(window).drain_to(output) }
 
 struct Open {
@@ -181,9 +179,9 @@ impl<R: Read> Reader<R> {
 
     /// Refuse any frame that declares a window larger than `bytes`.
     ///
-    /// A zstd frame header names the window its matches reach back over, and a
-    /// decoder has to hold that much. The default ceiling is 2 GiB, which the
-    /// format allows; lower it for streams you did not write yourself.
+    /// A frame header declares the window its matches reach back over, and the
+    /// decoder has to hold that much. The default ceiling is the 2 GiB the
+    /// format permits.
     pub fn limit_window(mut self, bytes: u64) -> Self {
         self.allowed_window = bytes.min(MAX_WINDOW);
         self
@@ -195,9 +193,7 @@ impl<R: Read> Reader<R> {
     /// Decode the rest of the stream into `output`, returning how many bytes
     /// were written.
     ///
-    /// Reads whatever this reader was configured with, so a window limit set by
-    /// [`Reader::limit_window`] still holds. This is the pair to
-    /// [`decompress_to`] for a reader you have set up yourself.
+    /// A window limit set by [`Reader::limit_window`] still applies.
     pub fn drain_to<W: std::io::Write>(&mut self, output: &mut W) -> Result<u64> {
         let mut buffer = vec![0u8; crate::utils::io::COPY_BUF];
         let start = self.produced;

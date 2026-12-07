@@ -2,23 +2,23 @@ use crate::crypto::AesExtra;
 use crate::platform::{EntryKind, EntryMeta};
 use crate::zip::spec::flags;
 
-/// One thing inside an archive, whatever the format.
+/// An entry in an archive, in any format.
 #[derive(Debug, Clone)]
 pub struct Entry {
     /// The name, always with `/` separators.
     pub name: String,
 
-    /// How big the contents are once decompressed.
+    /// The size of the contents once decompressed.
     pub size: u64,
 
-    /// What it is, plus its permissions, owner and timestamps.
+    /// Its kind, permissions, owner and timestamps.
     pub meta: EntryMeta,
 
-    /// Whatever else its own format recorded.
+    /// The fields particular to the archive's own format.
     pub detail: EntryDetail,
 }
 
-/// The fields only one format has, hanging off an [`Entry`].
+/// The format-specific fields of an [`Entry`].
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum EntryDetail {
@@ -86,7 +86,7 @@ impl Entry {
     }
 }
 
-/// What a 7z entry carries that others do not.
+/// The fields particular to a 7z entry.
 #[derive(Debug, Clone)]
 pub struct SevenZDetail {
     /// The checksum the header recorded for these bytes, if it recorded one.
@@ -98,12 +98,12 @@ pub struct SevenZDetail {
 
     /// This is a deletion marker rather than a real entry.
     ///
-    /// An incremental 7z uses one to say a path was removed. Extracting it
-    /// deletes that path if it is there.
+    /// An incremental 7z records one to mark a path as removed. Extracting it
+    /// deletes that path if present.
     pub is_anti: bool,
 }
 
-/// What a ZIP entry carries that others do not.
+/// The fields particular to a ZIP entry.
 #[derive(Debug, Clone)]
 pub struct ZipDetail {
     /// The name exactly as stored, before decoding.
@@ -114,9 +114,8 @@ pub struct ZipDetail {
 
     /// The raw method number, as stored.
     ///
-    /// Kept unresolved so that listing an archive never fails just because one
-    /// entry uses a method this build cannot decode. [`ZipDetail::method`]
-    /// resolves it.
+    /// Left unresolved so that listing never fails on an entry whose method
+    /// this build cannot decode. [`ZipDetail::method`] resolves it.
     pub method_code: u16,
 
     /// CRC-32 of the uncompressed data.
@@ -164,7 +163,7 @@ impl ZipDetail {
     /// in an extra field. This returns the real one.
     pub fn method(&self) -> crate::Result<crate::codecs::Method> { crate::codecs::Method::from_code(self.effective_method_code()) }
 
-    /// The compression method number actually used for the data.
+    /// The method number used for the data.
     pub fn effective_method_code(&self) -> u16 {
         match &self.aes {
             Some(aes) => aes.actual_method,
@@ -185,7 +184,7 @@ impl ZipDetail {
     pub fn is_utf8(&self) -> bool { self.flags & flags::UTF8 != 0 }
 }
 
-/// What a tar entry carries that others do not.
+/// The fields particular to a tar entry.
 #[derive(Debug, Clone)]
 pub struct TarDetail {
     /// Raw type flag byte from the header.

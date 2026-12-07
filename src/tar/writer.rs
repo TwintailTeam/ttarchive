@@ -22,8 +22,6 @@ impl<W: Write> TarWriter<W> {
 
     pub fn with_format(inner: W, format: Format) -> Self { TarWriter { inner, written: 0, format, head: Header::default() } }
 
-    pub fn written(&self) -> u64 { self.written }
-
     fn emit(&mut self, bytes: &[u8]) -> Result<()> {
         self.inner.write_all(bytes)?;
         self.written += bytes.len() as u64;

@@ -7,8 +7,6 @@ const PROB_COUNT: usize = 256 + 2;
 const E9: usize = 256;
 const CONDITIONAL: usize = 257;
 
-fn is_jump(previous: u8, byte: u8) -> bool { byte & 0xFE == 0xE8 || (previous == 0x0F && byte & 0xF0 == 0x80) }
-
 fn next_byte<R: Read>(reader: &mut R) -> io::Result<Option<u8>> {
     let mut byte = [0u8; 1];
     loop {
@@ -68,7 +66,7 @@ impl<S: Read> Read for Bcj2Decoder<S> {
             };
             self.emit(byte, buf, &mut written);
 
-            if !is_jump(self.previous, byte) {
+            if byte & 0xFE != 0xE8 && !(self.previous == 0x0F && byte & 0xF0 == 0x80) {
                 self.previous = byte;
                 continue;
             }

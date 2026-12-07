@@ -22,15 +22,15 @@ pub use winzip_aes::{AesExtra, Strength};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Encryption {
-    /// AES with a 256-bit key. The default, and the only one 7z has.
+    /// AES with a 256-bit key. The default, and the only scheme 7z defines.
     #[default]
     Aes256,
     /// AES with a 192-bit key. ZIP only.
     Aes192,
     /// AES with a 128-bit key. ZIP only.
     Aes128,
-    /// ZIP's original encryption. Broken, and only worth using for readers
-    /// that accept nothing else.
+    /// ZIP's original encryption. Broken; use it only for readers that accept
+    /// nothing else.
     ZipCrypto,
 }
 
@@ -64,18 +64,18 @@ impl Encryption {
 
 /// A password, kept out of logs and panic messages.
 ///
-/// Its `Debug` prints a placeholder rather than the password itself.
+/// Its `Debug` prints a placeholder instead of the bytes.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Password(Vec<u8>);
 
 impl Password {
-    /// Take a password from any bytes.
+    /// Build a password from any bytes.
     pub fn new(bytes: impl Into<Vec<u8>>) -> Self { Password(bytes.into()) }
 
     /// The password's bytes.
     pub fn as_bytes(&self) -> &[u8] { &self.0 }
 
-    /// Whether the password is empty, which counts as having none.
+    /// Whether the password is empty, which counts as no password.
     pub fn is_empty(&self) -> bool { self.0.is_empty() }
 }
 

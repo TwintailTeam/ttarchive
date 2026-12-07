@@ -2,42 +2,41 @@
 
 use std::sync::OnceLock;
 
-use crate::crypto::{sha1, sha256};
+use crate::crypto::{sha1, sha256, sha512};
 
 pub fn sha256_available() -> bool {
     static READY: OnceLock<bool> = OnceLock::new();
-    *READY.get_or_init(|| detected() && sha256_agrees())
+    *READY.get_or_init(|| crate::utils::cpu::sha2() && sha256_agrees())
 }
 
 pub fn sha1_available() -> bool {
     static READY: OnceLock<bool> = OnceLock::new();
-    *READY.get_or_init(|| detected() && sha1_agrees())
+    *READY.get_or_init(|| crate::utils::cpu::sha2() && sha1_agrees())
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-fn detected() -> bool { is_x86_feature_detected!("sha") && is_x86_feature_detected!("sse2") && is_x86_feature_detected!("ssse3") && is_x86_feature_detected!("sse4.1") }
+pub fn sha512_available() -> bool {
+    static READY: OnceLock<bool> = OnceLock::new();
+    *READY.get_or_init(|| crate::utils::cpu::sha512() && sha512_agrees())
+}
 
-#[cfg(target_arch = "aarch64")]
-fn detected() -> bool { std::arch::is_aarch64_feature_detected!("sha2") && std::arch::is_aarch64_feature_detected!("neon") }
-
-fn shapes() -> [[u8; 64]; 4] {
-    let mut counted = [0u8; 64];
+fn shapes<const N: usize>() -> [[u8; N]; 4] {
+    let mut counted = [0u8; N];
     for (index, slot) in counted.iter_mut().enumerate() {
         *slot = (index as u8).wrapping_mul(31).wrapping_add(7);
     }
 
-    let mut padded = [0u8; 64];
+    let mut padded = [0u8; N];
     padded[0] = b'a';
     padded[1] = 0x80;
-    padded[63] = 8;
+    padded[N - 1] = 8;
 
-    [[0u8; 64], [0xffu8; 64], counted, padded]
+    [[0u8; N], [0xffu8; N], counted, padded]
 }
 
 fn sha256_agrees() -> bool {
     let start = [0x6a09_e667u32, 0xbb67_ae85, 0x3c6e_f372, 0xa54f_f53a, 0x510e_527f, 0x9b05_688c, 0x1f83_d9ab, 0x5be0_cd19];
 
-    shapes().into_iter().all(|block| {
+    shapes::<64>().into_iter().all(|block| {
         let mut hardware = start;
         sha256_block(&mut hardware, &block);
 
@@ -51,7 +50,7 @@ fn sha256_agrees() -> bool {
 fn sha1_agrees() -> bool {
     let start = [0x6745_2301u32, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476, 0xc3d2_e1f0];
 
-    shapes().into_iter().all(|block| {
+    shapes::<64>().into_iter().all(|block| {
         let mut hardware = start;
         sha1_block(&mut hardware, &block);
 
@@ -62,12 +61,31 @@ fn sha1_agrees() -> bool {
     })
 }
 
-pub fn sha256_block(state: &mut [u32; 8], block: &[u8; 64]) {
+fn sha512_agrees() -> bool {
+    let start = [0x6a09_e667_f3bc_c908u64, 0xbb67_ae85_84ca_a73b, 0x3c6e_f372_fe94_f82b, 0xa54f_f53a_5f1d_36f1, 0x510e_527f_ade6_82d1, 0x9b05_688c_2b3e_6c1f, 0x1f83_d9ab_fb41_bd6b, 0x5be0_cd19_137e_2179];
+
+    shapes::<128>().into_iter().all(|block| {
+        let mut hardware = start;
+        sha512_block(&mut hardware, &block);
+
+        let mut software = start;
+        sha512::software_block(&mut software, &block);
+
+        hardware == software
+    })
+}
+
+pub(crate) fn sha512_block(state: &mut [u64; 8], block: &[u8; 128]) {
+    let w = sha512::schedule(block);
+    unsafe { sha512_rounds(state, &w) };
+}
+
+pub(crate) fn sha256_block(state: &mut [u32; 8], block: &[u8; 64]) {
     let w = sha256::schedule(block);
     unsafe { sha256_rounds(state, &w) };
 }
 
-pub fn sha1_block(state: &mut [u32; 5], block: &[u8; 64]) {
+pub(crate) fn sha1_block(state: &mut [u32; 5], block: &[u8; 64]) {
     let w = sha1::schedule(block);
     unsafe { sha1_rounds(state, &w) };
 }
@@ -222,5 +240,74 @@ unsafe fn sha1_rounds(state: &mut [u32; 5], w: &[u32; 80]) {
 
         vst1q_u32(state.as_mut_ptr(), vaddq_u32(abcd, kept_abcd));
         state[4] = carry.wrapping_add(kept_carry);
+    }
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[target_feature(enable = "sha512,avx")]
+unsafe fn sha512_rounds(state: &mut [u64; 8], w: &[u64; 80]) {
+    #[cfg(target_arch = "x86")]
+    use std::arch::x86::*;
+    #[cfg(target_arch = "x86_64")]
+    use std::arch::x86_64::*;
+
+    unsafe {
+        let k = sha512::constants();
+        let [a, b, c, d, e, f, g, h] = *state;
+
+        let mut trailing = _mm256_loadu_si256([h, g, d, c].as_ptr().cast());
+        let mut leading = _mm256_loadu_si256([f, e, b, a].as_ptr().cast());
+
+        for pair in 0..40 {
+            let at = pair * 2;
+            let scheduled = [k[at].wrapping_add(w[at]), k[at + 1].wrapping_add(w[at + 1])];
+            let next = _mm256_sha512rnds2_epi64(trailing, leading, _mm_loadu_si128(scheduled.as_ptr().cast()));
+
+            trailing = leading;
+            leading = next;
+        }
+
+        let mut tail = [0u64; 4];
+        let mut head = [0u64; 4];
+        _mm256_storeu_si256(tail.as_mut_ptr().cast(), trailing);
+        _mm256_storeu_si256(head.as_mut_ptr().cast(), leading);
+
+        let letters = [head[3], head[2], tail[3], tail[2], head[1], head[0], tail[1], tail[0]];
+        for (slot, value) in state.iter_mut().zip(letters) {
+            *slot = slot.wrapping_add(value);
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "sha3,neon")]
+unsafe fn sha512_rounds(state: &mut [u64; 8], w: &[u64; 80]) {
+    use std::arch::aarch64::*;
+
+    unsafe {
+        let k = sha512::constants();
+
+        let mut pairs = [vld1q_u64(state.as_ptr()), vld1q_u64(state.as_ptr().add(2)), vld1q_u64(state.as_ptr().add(4)), vld1q_u64(state.as_ptr().add(6)), vdupq_n_u64(0)];
+        let kept = [pairs[0], pairs[1], pairs[2], pairs[3]];
+
+        for pair in 0..40 {
+            let at = pair * 2;
+            let summed = vaddq_u64(vld1q_u64(w.as_ptr().add(at)), vld1q_u64(k.as_ptr().add(at)));
+            let scheduled = vextq_u64(summed, summed, 1);
+
+            let fg = vextq_u64(pairs[2], pairs[3], 1);
+            let de = vextq_u64(pairs[1], pairs[2], 1);
+
+            let mut last = vaddq_u64(pairs[3], scheduled);
+            last = vsha512hq_u64(last, fg, de);
+            let carried = vaddq_u64(pairs[1], last);
+            last = vsha512h2q_u64(last, pairs[1], pairs[0]);
+
+            pairs = [last, pairs[0], carried, pairs[2], pairs[1]];
+        }
+
+        for (index, (pair, keep)) in pairs[..4].iter().zip(kept).enumerate() {
+            vst1q_u64(state.as_mut_ptr().add(index * 2), vaddq_u64(*pair, keep));
+        }
     }
 }

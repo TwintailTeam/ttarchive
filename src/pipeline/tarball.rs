@@ -38,7 +38,7 @@ pub enum Wrapper {
 }
 
 impl Wrapper {
-    /// Every wrapper, for callers that need to cover them all.
+    /// Every wrapper.
     pub const ALL: [Wrapper; 8] = [Wrapper::None, Wrapper::Gzip, Wrapper::Bzip2, Wrapper::Xz, Wrapper::Zstd, Wrapper::Lzma, Wrapper::Compress, Wrapper::Lzip];
 
     /// Whether this build can write this wrapper, not just read it.
@@ -46,19 +46,6 @@ impl Wrapper {
         match self {
             Wrapper::None | Wrapper::Gzip | Wrapper::Bzip2 | Wrapper::Lzma | Wrapper::Xz | Wrapper::Zstd | Wrapper::Lzip => true,
             Wrapper::Compress => false,
-        }
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Wrapper::None => "tar",
-            Wrapper::Gzip => "tar.gz",
-            Wrapper::Bzip2 => "tar.bz2",
-            Wrapper::Xz => "tar.xz",
-            Wrapper::Zstd => "tar.zst",
-            Wrapper::Lzma => "tar.lzma",
-            Wrapper::Compress => "tar.Z",
-            Wrapper::Lzip => "tar.lz",
         }
     }
 
@@ -746,7 +733,7 @@ pub fn extract(archive: &Path, dest: &Path, wrapper: Wrapper, options: &ExtractO
     let mut planned: Vec<(std::path::PathBuf, usize)> = Vec::new();
 
     for (index, entry) in found.iter().enumerate() {
-        if is_archive_root(&entry.name) || !layout::selected(&entry.name, &options.selection) {
+        if matches!(entry.name.trim_end_matches('/'), "" | ".") || !layout::selected(&entry.name, &options.selection) {
             continue;
         }
         let Some(relative) = layout::place(&entry.name, strip, options, &mut rejected)? else { continue };
@@ -931,8 +918,6 @@ pub fn entries(archive: &Path, wrapper: Wrapper) -> Result<Vec<crate::pipeline::
     Ok(out)
 }
 
-fn is_archive_root(name: &str) -> bool { matches!(name.trim_end_matches('/'), "" | ".") }
-
 struct Scanned {
     name: String,
     size: u64,
@@ -961,5 +946,3 @@ fn scan<R: Read>(plain: R) -> Result<Vec<Scanned>> {
 
     Ok(found)
 }
-
-pub fn label(wrapper: Wrapper) -> &'static str { wrapper.name() }

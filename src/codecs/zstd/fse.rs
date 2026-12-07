@@ -184,8 +184,6 @@ impl EncTable {
         Ok(EncTable { table, size, leads })
     }
 
-    pub fn log(&self) -> u32 { self.table.log }
-
     fn lead(&self, symbol: u8, successor: usize) -> Result<usize> {
         let slot = (symbol as usize).checked_mul(self.size).and_then(|base| self.leads.get(base + successor));
         match slot {

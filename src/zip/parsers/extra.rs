@@ -36,8 +36,6 @@ impl Zip64Need {
         Zip64Need { uncompressed_size: saturated, compressed_size: saturated, local_header_offset: false, disk_start: false }
     }
 
-    pub(crate) fn encoded_len(&self) -> usize { 8 * (self.uncompressed_size as usize + self.compressed_size as usize + self.local_header_offset as usize) + 4 * self.disk_start as usize }
-
     pub(crate) fn is_empty(&self) -> bool { !(self.uncompressed_size || self.compressed_size || self.local_header_offset || self.disk_start) }
 }
 
@@ -160,8 +158,10 @@ pub(crate) fn write_zip64(out: &mut Vec<u8>, need: Zip64Need, uncompressed: u64,
         return;
     }
 
+    let encoded_len = 8 * (need.uncompressed_size as usize + need.compressed_size as usize + need.local_header_offset as usize) + 4 * need.disk_start as usize;
+
     put_u16(out, extra_id::ZIP64);
-    put_u16(out, need.encoded_len() as u16);
+    put_u16(out, encoded_len as u16);
     if need.uncompressed_size {
         put_u64(out, uncompressed);
     }

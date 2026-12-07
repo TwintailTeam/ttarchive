@@ -10,9 +10,6 @@ static RCON: [u8; 11] = [0x00, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0
 #[inline]
 const fn xtime(b: u8) -> u8 { (b << 1) ^ (((b >> 7) & 1) * 0x1b) }
 
-#[inline]
-const fn mul3(b: u8) -> u8 { xtime(b) ^ b }
-
 static T: [[u32; 256]; 4] = build_tables();
 
 const fn build_tables() -> [[u32; 256]; 4] {
@@ -21,7 +18,7 @@ const fn build_tables() -> [[u32; 256]; 4] {
     while i < 256 {
         let s = SBOX[i];
         let s2 = xtime(s);
-        let s3 = mul3(s);
+        let s3 = mul(s, 3);
 
         t[0][i] = (s2 as u32) | ((s as u32) << 8) | ((s as u32) << 16) | ((s3 as u32) << 24);
         t[1][i] = (s3 as u32) | ((s2 as u32) << 8) | ((s as u32) << 16) | ((s as u32) << 24);
@@ -243,13 +240,13 @@ pub struct AesCtr {
 
 enum Backend {
     Software(Aes),
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
     Hardware(crate::crypto::aes_ni::AesNi),
 }
 
 impl AesCtr {
     pub fn new(key: &[u8]) -> Option<Self> {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
         if let Some(hardware) = crate::crypto::aes_ni::AesNi::new(key) {
             return Some(AesCtr { backend: Backend::Hardware(hardware), counter: 1, keystream: [0u8; BLOCK_SIZE], used: BLOCK_SIZE });
         }
@@ -259,7 +256,7 @@ impl AesCtr {
 
     pub fn is_hardware_accelerated(&self) -> bool {
         match self.backend {
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
             Backend::Hardware(_) => true,
             Backend::Software(_) => false,
         }
@@ -274,7 +271,7 @@ impl AesCtr {
                 self.keystream = value;
                 cipher.encrypt_block(&mut self.keystream);
             }
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
             Backend::Hardware(cipher) => {
                 cipher.keystream(self.counter.wrapping_sub(1), 1, &mut self.keystream);
             }
@@ -291,7 +288,7 @@ impl AesCtr {
             offset += 1;
         }
 
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
         if let Backend::Hardware(cipher) = &self.backend {
             use crate::crypto::aes_ni::{LANES, STRIDE};
 
@@ -322,7 +319,7 @@ impl AesCtr {
                     offset += BLOCK_SIZE;
                 }
             }
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
             Backend::Hardware(_) => {}
         }
 
@@ -344,13 +341,13 @@ pub struct CbcDecrypt {
 
 enum CbcBackend {
     Software(AesDecrypt),
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
     Hardware(crate::crypto::aes_ni::AesNiDecrypt),
 }
 
 impl CbcDecrypt {
     pub fn new(key: &[u8], iv: [u8; BLOCK_SIZE]) -> Option<Self> {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
         if let Some(hardware) = crate::crypto::aes_ni::AesNiDecrypt::new(key) {
             return Some(CbcDecrypt { backend: CbcBackend::Hardware(hardware), chain: iv });
         }
@@ -360,7 +357,7 @@ impl CbcDecrypt {
 
     pub fn is_hardware_accelerated(&self) -> bool {
         match self.backend {
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
             CbcBackend::Hardware(_) => true,
             CbcBackend::Software(_) => false,
         }
@@ -370,7 +367,7 @@ impl CbcDecrypt {
         debug_assert_eq!(data.len() % BLOCK_SIZE, 0);
 
         match &self.backend {
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
             CbcBackend::Hardware(cipher) => cipher.cbc(&mut self.chain, data),
             CbcBackend::Software(cipher) => {
                 for block in data.chunks_exact_mut(BLOCK_SIZE) {

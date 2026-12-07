@@ -73,8 +73,6 @@ impl AesExtra {
         out[5..7].copy_from_slice(&self.actual_method.to_le_bytes());
         out
     }
-
-    pub(crate) fn crc_is_meaningful(&self) -> bool { self.version == 1 }
 }
 
 pub(crate) fn overhead(strength: Strength) -> u64 { (strength.salt_len() + VERIFIER_LEN + AUTH_CODE_LEN) as u64 }

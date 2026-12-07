@@ -496,8 +496,6 @@ impl Encoder {
     }
 }
 
-pub fn dictionary_for(len: usize) -> u32 { dictionary_at(len, Level::Default) }
-
 pub fn dictionary_at(len: usize, level: Level) -> u32 {
     let ceiling = match level {
         Level::None | Level::Fast => 1 << 20,

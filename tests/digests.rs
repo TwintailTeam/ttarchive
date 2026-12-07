@@ -75,20 +75,40 @@ fn lengths_around_every_block_boundary_are_padded_correctly() {
 fn the_hardware_sha_paths_agree_with_the_software_ones() {
     use ttarchive::crypto::{sha_ni, sha1, sha256};
 
+    assert_eq!(hex(&software_sha256(b"abc")), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    assert_eq!(hex(&software_sha1(b"abc")), "a9993e364706816aba3e25717850c26c9cd0d89d");
+    assert_eq!(hex(&software_sha512(b"abc")), "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f");
+
     let sha256_hardware = sha_ni::sha256_available();
     let sha1_hardware = sha_ni::sha1_available();
+    let sha512_hardware = sha_ni::sha512_available();
 
-    if !sha256_hardware && !sha1_hardware {
+    if !sha256_hardware && !sha1_hardware && !sha512_hardware {
         eprintln!("skipping: this cpu offers no sha extensions, so only the software paths ran");
         return;
     }
 
     let data = pattern(100_000, 0xfeed);
-    for len in [0usize, 1, 55, 56, 63, 64, 65, 127, 128, 129, 1_000, 65_536, 100_000] {
+    for len in [0usize, 1, 55, 56, 63, 64, 65, 111, 112, 127, 128, 129, 255, 256, 1_000, 65_536, 100_000] {
         let slice = &data[..len];
         assert_eq!(hex(&sha256::digest(slice)), hex(&software_sha256(slice)), "sha256 hardware disagrees at {len} bytes");
         assert_eq!(hex(&sha1::digest(slice)), hex(&software_sha1(slice)), "sha1 hardware disagrees at {len} bytes");
+        assert_eq!(hex(&sha512::digest(slice)), hex(&software_sha512(slice)), "sha512 hardware disagrees at {len} bytes");
     }
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+fn software_sha512(data: &[u8]) -> [u8; 64] {
+    let mut state = [0x6a09_e667_f3bc_c908u64, 0xbb67_ae85_84ca_a73b, 0x3c6e_f372_fe94_f82b, 0xa54f_f53a_5f1d_36f1, 0x510e_527f_ade6_82d1, 0x9b05_688c_2b3e_6c1f, 0x1f83_d9ab_fb41_bd6b, 0x5be0_cd19_137e_2179];
+    let padded = pad_be(data, 128, 16);
+    for block in padded.chunks_exact(128) {
+        sha512::software_block(&mut state, block.try_into().unwrap());
+    }
+    let mut out = [0u8; 64];
+    for (slot, word) in out.chunks_exact_mut(8).zip(state) {
+        slot.copy_from_slice(&word.to_be_bytes());
+    }
+    out
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
@@ -126,7 +146,7 @@ fn pad_be(data: &[u8], block: usize, length_bytes: usize) -> Vec<u8> {
     while !(out.len() + length_bytes).is_multiple_of(block) {
         out.push(0);
     }
-    let bits = (data.len() as u64).wrapping_mul(8);
-    out.extend_from_slice(&bits.to_be_bytes()[8 - length_bytes.min(8)..]);
+    let bits = (data.len() as u128).wrapping_mul(8);
+    out.extend_from_slice(&bits.to_be_bytes()[16 - length_bytes..]);
     out
 }

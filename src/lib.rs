@@ -1,6 +1,6 @@
 //! Read and write ZIP, 7z and tar archives. No dependencies.
 //!
-//! Point [`Archive`] at a path, set any options you want, then call
+//! Point [`Archive`] at a path, set any options, then call
 //! [`create_from`](Archive::create_from) or [`extract_to`](Archive::extract_to).
 //!
 //! ```no_run
@@ -11,12 +11,11 @@
 //! # Ok::<(), ttarchive::Error>(())
 //! ```
 //!
-//! The format is detected for you. Reading uses the file's magic bytes, writing
-//! uses its name. [`set_type`](Archive::set_type) overrides both.
+//! The format is detected automatically: reading uses the file's magic bytes,
+//! writing uses its name. [`set_type`](Archive::set_type) overrides both.
 //!
-//! Extraction is safe by default. Every entry name is checked before a single
-//! byte is written, so no archive can drop files outside the directory you gave
-//! it.
+//! Extraction is safe by default. Every entry name is checked before any byte
+//! is written, so no archive can place files outside the destination.
 //!
 //! [`ArchiveType`] lists the formats. [`ExtractOptions`] and [`CreateOptions`]
 //! list the settings.
@@ -53,7 +52,7 @@ pub use utils::progress::{Operation, ProgressCallback, ProgressUpdate};
 
 use utils::progress::Reporter;
 
-/// A format this crate can read, and usually write.
+/// A format this crate can read, and in most cases write.
 ///
 /// [`ArchiveType::ALL`] lists them all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,7 +85,7 @@ const ZIP_SUFFIXES: [&str; 18] = [".zip", ".zipx", ".krzip", ".gf", ".jar", ".wa
 const TARBALL_SUFFIXES: [(&str, ArchiveType); 21] = [(".tar.gz", ArchiveType::TarGz), (".tar.gzip", ArchiveType::TarGz), (".tar.bz2", ArchiveType::TarBz2), (".tar.bz", ArchiveType::TarBz2), (".tar.xz", ArchiveType::TarXz), (".tar.zst", ArchiveType::TarZst), (".tar.zstd", ArchiveType::TarZst), (".tar.lzma", ArchiveType::TarLzma), (".tar.lz", ArchiveType::TarLz), (".tar.z", ArchiveType::TarZ), (".tgz", ArchiveType::TarGz), (".taz", ArchiveType::TarGz), (".tbz2", ArchiveType::TarBz2), (".tbz", ArchiveType::TarBz2), (".tb2", ArchiveType::TarBz2), (".txz", ArchiveType::TarXz), (".tzst", ArchiveType::TarZst), (".tlz", ArchiveType::TarLzma), (".tz", ArchiveType::TarZ), (".tarz", ArchiveType::TarZ), (".tar", ArchiveType::Tar)];
 
 impl ArchiveType {
-    /// Every format this build knows, whether or not it can write it.
+    /// Every format this build knows, writable or not.
     pub const ALL: [ArchiveType; 10] = [ArchiveType::Zip, ArchiveType::Tar, ArchiveType::TarGz, ArchiveType::TarBz2, ArchiveType::TarXz, ArchiveType::TarZst, ArchiveType::TarLzma, ArchiveType::TarZ, ArchiveType::TarLz, ArchiveType::SevenZ];
 
     /// The usual extension for this format, dot included.
@@ -105,11 +104,11 @@ impl ArchiveType {
         }
     }
 
-    /// Work out the format from a file name.
+    /// Identify the format from a file name.
     ///
-    /// Matches the whole name, not just the last extension, so `.tar.gz` is
-    /// told apart from a bare `.gz`. Shorthands like `.tgz` work too, and so
-    /// does one volume of a 7z set, `.7z.001`.
+    /// Matches the whole name rather than the last extension, so `.tar.gz` is
+    /// distinguished from a bare `.gz`. Shorthands such as `.tgz` are
+    /// recognised, as is one volume of a 7z set, `.7z.001`.
     pub fn from_extension(path: &Path) -> Option<Self> {
         let name = path.file_name()?.to_str()?.to_ascii_lowercase();
 
@@ -134,10 +133,10 @@ impl ArchiveType {
         ZIP_SUFFIXES.iter().any(|suffix| suffix[1..] == *last).then_some(ArchiveType::Zip)
     }
 
-    /// Every suffix that means this format, usual spelling first.
+    /// Every suffix for this format, the usual spelling first.
     ///
-    /// The rest are the shorthands people actually use, such as `.tgz` for
-    /// `.tar.gz`. Case does not matter when matching.
+    /// The rest are shorthands such as `.tgz` for `.tar.gz`. Matching ignores
+    /// case.
     pub fn extensions(self) -> Vec<&'static str> {
         if self == ArchiveType::Zip {
             return ZIP_SUFFIXES.to_vec();
@@ -155,10 +154,10 @@ impl ArchiveType {
         found
     }
 
-    /// Work out the format from the start of a file.
+    /// Identify the format from the leading bytes of a file.
     ///
     /// A compressed tarball is recognised by its wrapper. A bare tar needs at
-    /// least 265 bytes to recognise, since its magic sits that far in.
+    /// least 265 bytes, where its magic sits.
     pub fn from_magic(prefix: &[u8]) -> Option<Self> {
         if zip::is_zip(prefix) {
             return Some(ArchiveType::Zip);
@@ -223,9 +222,9 @@ enum Dispatch {
 
 /// An archive, named by its path.
 ///
-/// Build one with [`Archive::new`], chain any settings you want, then finish
-/// with [`extract_to`](Archive::extract_to), [`create_from`](Archive::create_from),
-/// or one of their shorthands. Nothing touches the disk until then.
+/// Build one with [`Archive::new`], chain any settings, then finish with
+/// [`extract_to`](Archive::extract_to), [`create_from`](Archive::create_from) or
+/// one of their shorthands. Nothing is opened until then.
 pub struct Archive {
     path: PathBuf,
     kind: Option<ArchiveType>,
@@ -244,7 +243,7 @@ impl Archive {
         self
     }
 
-    /// How hard to compress. Defaults to [`Level::Default`].
+    /// The compression effort. Defaults to [`Level::Default`].
     pub fn set_level(mut self, level: Level) -> Self {
         self.create_options.level = level;
         self
@@ -252,14 +251,13 @@ impl Archive {
 
     /// Compress each entry with this method.
     ///
-    /// ZIP defaults to [`Method::Deflate`], and stores any entry that does not
+    /// ZIP defaults to [`Method::Deflate`] and stores any entry that does not
     /// come out smaller. 7z defaults to LZMA2, which has no method code of its
-    /// own. Naming one of the others here picks the 7z coder that means the
-    /// same thing.
+    /// own; naming another method here picks the equivalent 7z coder.
     ///
     /// A tarball has no per-entry method, since its wrapper compresses the
-    /// whole stream, so asking for one fails with [`Error::Unsupported`]. So
-    /// does any method [`Method::can_encode`] rejects.
+    /// whole stream, so setting one fails with [`Error::Unsupported`], as does
+    /// any method [`Method::can_encode`] rejects.
     pub fn set_method(mut self, method: Method) -> Self {
         self.create_options.method = Some(method);
         self
@@ -282,14 +280,14 @@ impl Archive {
     ///
     /// A ZIP is written as `name.z01`, `name.z02`, and so on, with the last
     /// piece keeping the plain `name.zip`. Volumes must be between 64 KiB and
-    /// 4 GiB, which is what its disk numbers can count.
+    /// 4 GiB, the range its disk numbers can count.
     ///
     /// A 7z is written as `name.7z.001`, `name.7z.002`, and so on. There is no
     /// last piece under the plain name, and no upper size limit. The lower
     /// limit is 64 KiB.
     ///
-    /// To read a set back, name any piece of it, or the archive itself. The
-    /// rest are found from there.
+    /// To read a set back, name any piece or the archive itself; the rest are
+    /// found from there.
     ///
     /// Tar has no volumes, so this fails with [`Error::Unsupported`].
     pub fn set_volume_size(mut self, bytes: u64) -> Self {
@@ -302,8 +300,8 @@ impl Archive {
     /// Naming a directory takes everything inside it. Names that match nothing
     /// are ignored rather than reported.
     ///
-    /// Everything else follows the selection: progress totals, the returned
-    /// summary, and both of the strip settings.
+    /// Progress totals, the returned summary and both strip settings all follow
+    /// the selection.
     pub fn set_selection(mut self, names: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.extract_options.selection = names.into_iter().map(Into::into).collect();
         self
@@ -311,9 +309,9 @@ impl Archive {
 
     /// Encrypt with this password when writing, decrypt with it when reading.
     ///
-    /// When writing, [`Archive::set_encryption`] picks the scheme. When reading,
-    /// the archive does. Extracting without a password you need fails with
-    /// [`Error::PasswordRequired`]. The wrong one fails with
+    /// When writing, [`Archive::set_encryption`] picks the scheme; when reading,
+    /// the archive does. Extracting an encrypted archive without a password
+    /// fails with [`Error::PasswordRequired`], and a wrong one with
     /// [`Error::WrongPassword`].
     ///
     /// A 7z encrypts its header as well as its contents, so a password hides
@@ -329,10 +327,10 @@ impl Archive {
     /// Which encryption scheme to use when a password is set.
     ///
     /// The default, [`EncryptionMethod::Aes256`], means WinZip AES in a ZIP and
-    /// 7zAES in a 7z. One name, and whichever scheme the format defines.
+    /// 7zAES in a 7z.
     ///
-    /// [`EncryptionMethod::ZipCrypto`] is broken and only worth using for old
-    /// readers that accept nothing else. 7z has no equivalent and refuses it.
+    /// [`EncryptionMethod::ZipCrypto`] is broken; use it only for old readers
+    /// that accept nothing else. 7z has no equivalent and refuses it.
     pub fn set_encryption(mut self, encryption: EncryptionMethod) -> Self {
         self.create_options.encryption = encryption;
         self
@@ -355,8 +353,8 @@ impl Archive {
     /// and `dest/sub/some.exe`.
     ///
     /// An entry left with nothing but its stripped prefix is skipped and
-    /// counted in [`ExtractSummary::skipped`]. Stripping can also make two
-    /// entries land on one path, which [`Archive::set_overwrite`] settles.
+    /// counted in [`ExtractSummary::skipped`]. Stripping can also land two
+    /// entries on one path, which [`Archive::set_overwrite`] decides.
     pub fn set_strip_components(mut self, count: usize) -> Self {
         self.extract_options.strip_components = count;
         self
@@ -377,8 +375,7 @@ impl Archive {
     /// [`Error::Unsupported`].
     ///
     /// Finding the holes means reading every byte of every file, so it is off
-    /// unless you ask. Files too small to gain from a hole map are stored
-    /// whole.
+    /// by default. Files too small to gain from a hole map are stored whole.
     pub fn set_sparse(mut self, sparse: bool) -> Self {
         self.create_options.sparse = sparse;
         self
@@ -410,12 +407,12 @@ impl Archive {
         self
     }
 
-    /// Whose files the extracted ones become.
+    /// Who owns the extracted files.
     ///
-    /// The default, [`Ownership::Ignore`], leaves them belonging to whoever
-    /// extracts. [`Ownership::Names`] and [`Ownership::Ids`] give them the
-    /// owner the archive recorded, which only root on Unix is allowed to do.
-    /// Whatever the system refuses is still extracted, and counted in
+    /// The default, [`Ownership::Ignore`], leaves them owned by the extracting
+    /// user. [`Ownership::Names`] and [`Ownership::Ids`] give them the owner the
+    /// archive recorded, which only root on Unix may do. Anything the system
+    /// refuses is still extracted, and counted in
     /// [`ExtractSummary::owners_not_restored`].
     pub fn set_ownership(mut self, ownership: Ownership) -> Self {
         self.extract_options.ownership = ownership;
@@ -431,8 +428,8 @@ impl Archive {
     /// Stop an extraction when `flag` turns true.
     ///
     /// The flag is read before each entry and while copying one, so the call
-    /// returns [`Error::Cancelled`] promptly. Files already written are left
-    /// where they are; nothing is rolled back.
+    /// returns [`Error::Cancelled`] without finishing the archive. Files already
+    /// written stay where they are; nothing is rolled back.
     pub fn with_cancel(mut self, flag: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
         self.extract_options.cancel = Some(flag);
         self
@@ -450,7 +447,7 @@ impl Archive {
         self
     }
 
-    /// Call this as work progresses.
+    /// Call `callback` as work progresses.
     ///
     /// The callback runs on worker threads, so it must be `Send + Sync`. It is
     /// throttled by both bytes and time, so it will not be called once per
@@ -460,7 +457,7 @@ impl Archive {
         self
     }
 
-    /// Like [`Archive::on_progress`], for a callback you already share.
+    /// As [`Archive::on_progress`], for a callback that is already shared.
     pub fn with_progress(mut self, callback: Arc<dyn ProgressCallback>) -> Self {
         self.callback = Some(callback);
         self
@@ -469,7 +466,7 @@ impl Archive {
     /// The path this archive was named with.
     pub fn path(&self) -> &Path { &self.path }
 
-    /// List what the archive holds, without extracting it.
+    /// List the archive's entries without extracting them.
     ///
     /// Naming any piece of a multi-volume set lists the whole set.
     ///
@@ -489,19 +486,18 @@ impl Archive {
         }
     }
 
-    /// How many bytes the archive holds once unpacked.
+    /// The size of the archive's contents once unpacked.
     ///
-    /// The sum of every entry's uncompressed size, which is what
-    /// [`ExtractSummary::bytes`] reports after the fact. Reading it costs one
-    /// pass over the archive's index, so progress can be scaled from the first
-    /// tick. Directories and links count as the zero bytes they hold.
+    /// The sum of every entry's uncompressed size, the figure
+    /// [`ExtractSummary::bytes`] reports afterwards. Costs one pass over the
+    /// archive's index. Directories and links count as zero.
     pub fn unpacked_size(&self) -> Result<u64> { Ok(self.entries()?.iter().filter(|entry| entry.is_file()).map(|entry| entry.size).sum()) }
 
     /// Every file this archive is spread across, in order.
     ///
-    /// One path for an ordinary archive. A split ZIP gives its `.z01`, `.z02`
-    /// pieces with the plain `.zip` last; a split 7z gives `.7z.001` onwards.
-    /// Pass any piece, or the base name, and the rest are found from there.
+    /// One path for an ordinary archive. A split ZIP lists its `.z01`, `.z02`
+    /// pieces with the plain `.zip` last; a split 7z lists `.7z.001` onwards.
+    /// Any piece, or the base name, finds the rest.
     pub fn volumes(&self) -> Result<Vec<PathBuf>> {
         let kind = self.resolve_for_read()?;
 
@@ -523,19 +519,19 @@ impl Archive {
 
     /// Extract into `dest`, creating it if it is not there.
     ///
-    /// Every name is resolved and checked first, so nothing can be written
-    /// outside `dest` no matter what the archive claims. Files are written in
-    /// parallel where the format allows it.
+    /// Every name is resolved and checked first, so nothing is written outside
+    /// `dest` whatever the archive claims. Files are written in parallel where
+    /// the format allows.
     ///
-    /// Permissions and timestamps come back as the archive recorded them,
+    /// Permissions and timestamps are restored as the archive recorded them,
     /// unless [`Archive::set_preserve_permissions`] or
-    /// [`Archive::set_preserve_timestamps`] turns them off. Files belong to
-    /// whoever extracts them unless [`Archive::set_ownership`] asks for the
+    /// [`Archive::set_preserve_timestamps`] turns them off. Files are owned by
+    /// the extracting user unless [`Archive::set_ownership`] asks for the
     /// recorded owner.
     ///
-    /// A tarball can hold things this crate cannot create, such as device nodes
-    /// and fifos. Those are counted in [`ExtractSummary::specials`] and passed
-    /// over, rather than left behind as empty files.
+    /// A tarball can hold entries this crate cannot create, such as device
+    /// nodes and fifos. Those are counted in [`ExtractSummary::specials`] and
+    /// skipped rather than left as empty files.
     pub fn extract_to(self, dest: impl AsRef<Path>) -> Result<ExtractSummary> {
         let kind = self.resolve_for_read()?;
         let reporter = self.reporter(Operation::Extract);
@@ -558,7 +554,7 @@ impl Archive {
     /// Directories are stored with everything inside them.
     ///
     /// On Unix, a tarball stores the second and later names of a hard-linked
-    /// file as links rather than as another copy of its contents. Files no
+    /// file as links rather than as another copy of its contents. Entries no
     /// format here can store, such as device nodes and fifos, are counted in
     /// [`CreateSummary::specials`] and left out.
     pub fn create_from<I: IntoIterator<Item = P>, P: AsRef<Path>>(self, inputs: I) -> Result<CreateSummary> {

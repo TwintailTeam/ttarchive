@@ -10,7 +10,7 @@ const LANES: usize = 8;
 
 const GROUP: usize = LANES * BLOCK;
 
-pub const MIN_BYTES: usize = GROUP * 4;
+pub(crate) const MIN_BYTES: usize = GROUP * 4;
 
 const AHEAD: u64 = power_of_x(64);
 
@@ -34,14 +34,8 @@ const fn lane_shifts() -> [u64; LANES] {
 
 pub fn available() -> bool {
     static READY: OnceLock<bool> = OnceLock::new();
-    *READY.get_or_init(|| detected() && agrees())
+    *READY.get_or_init(|| super::cpu::clmul() && agrees())
 }
-
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-fn detected() -> bool { is_x86_feature_detected!("pclmulqdq") && is_x86_feature_detected!("sse2") }
-
-#[cfg(target_arch = "aarch64")]
-fn detected() -> bool { std::arch::is_aarch64_feature_detected!("pmull") && std::arch::is_aarch64_feature_detected!("neon") }
 
 fn agrees() -> bool {
     let mut data = [0u8; MIN_BYTES * 3];

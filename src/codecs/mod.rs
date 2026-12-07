@@ -19,22 +19,22 @@ use crate::utils::error::{Error, Result, Unsupported};
 use crate::utils::limits;
 use crate::zip::spec::version;
 
-/// A compression method, named by its ZIP method number.
+/// A compression method, identified by its ZIP method number.
 ///
-/// This build reads all of them. [`Method::can_encode`] says which it can also
-/// write.
+/// Every variant can be read. [`Method::can_encode`] reports which can also be
+/// written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Method {
-    /// Stored with no compression at all.
+    /// Stored uncompressed.
     Store,
-    /// PKWARE Shrink. Read only, and long obsolete.
+    /// PKWARE Shrink. Read only.
     Shrink,
-    /// PKWARE Reduce, at one of four factors. Read only, and long obsolete.
+    /// PKWARE Reduce, at one of four factors. Read only.
     Reduce(u8),
-    /// PKWARE Implode. Read only, and long obsolete.
+    /// PKWARE Implode. Read only.
     Implode,
-    /// Deflate, which almost every ZIP uses.
+    /// Deflate. The default.
     #[default]
     Deflate,
     /// Deflate64. Read only.
@@ -52,7 +52,7 @@ pub enum Method {
 }
 
 impl Method {
-    /// The method a ZIP method number names.
+    /// The method a ZIP method number identifies.
     pub fn from_code(code: u16) -> Result<Self> {
         match code {
             0 => Ok(Method::Store),
@@ -103,22 +103,22 @@ impl Method {
     pub fn can_encode(self) -> bool { matches!(self, Method::Store | Method::Deflate | Method::Bzip2) }
 }
 
-/// How hard to work at compressing.
+/// How much effort compression spends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Level {
-    /// Do not compress at all. Store the bytes as they are.
+    /// Store the bytes uncompressed.
     None,
     /// Compress quickly, accepting a larger archive.
     Fast,
-    /// A sensible balance of the two.
+    /// A balance of speed and size. The default.
     #[default]
     Default,
-    /// Compress as well as this build knows how, however long it takes.
+    /// Compress as much as this build can, regardless of time.
     Best,
 }
 
 impl Level {
-    /// How far the LZMA match finders look for a longer match.
+    /// How far the LZMA match finders search for a longer match.
     pub fn search_depth(self) -> usize {
         match self {
             Level::None | Level::Fast => 8,

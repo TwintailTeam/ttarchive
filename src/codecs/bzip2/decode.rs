@@ -77,8 +77,6 @@ impl<R: Read> BitReader<R> {
         Ok((high << 24) | low)
     }
 
-    fn align(&mut self) { self.count -= self.count % 8; }
-
     fn next_byte(&mut self) -> Result<Option<u8>> {
         if self.count >= 8 {
             self.count -= 8;
@@ -209,7 +207,7 @@ impl<R: Read> Bzip2Reader<R> {
     }
 
     fn start_next_stream(&mut self) -> Result<bool> {
-        self.reader.align();
+        self.reader.count -= self.reader.count % 8;
 
         let first = loop {
             match self.reader.next_byte()? {

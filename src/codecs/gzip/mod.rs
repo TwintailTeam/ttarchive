@@ -29,12 +29,7 @@ pub struct Member {
     pub text: bool,
 }
 
-struct Header {
-    member: Member,
-    len: usize,
-}
-
-fn parse_header(data: &[u8]) -> Result<Header> {
+fn parse_header(data: &[u8]) -> Result<usize> {
     if data.len() < 10 {
         return Err(Error::malformed("gzip member is too short to hold a header"));
     }
@@ -50,10 +45,7 @@ fn parse_header(data: &[u8]) -> Result<Header> {
         return Err(Error::malformed("gzip header sets reserved flag bits"));
     }
 
-    let mtime = u32::from_le_bytes([data[4], data[5], data[6], data[7]]);
     let mut at = 10usize;
-
-    let mut member = Member { mtime, text: flags & FTEXT != 0, ..Member::default() };
 
     if flags & FEXTRA != 0 {
         if at + 2 > data.len() {
@@ -64,20 +56,15 @@ fn parse_header(data: &[u8]) -> Result<Header> {
         if at + len > data.len() {
             return Err(Error::malformed("gzip extra field is truncated"));
         }
-        member.extra = Some(data[at..at + len].to_vec());
         at += len;
     }
 
     if flags & FNAME != 0 {
-        let (value, next) = take_cstring(data, at, "name")?;
-        member.name = Some(value);
-        at = next;
+        at = take_cstring(data, at, "name")?;
     }
 
     if flags & FCOMMENT != 0 {
-        let (value, next) = take_cstring(data, at, "comment")?;
-        member.comment = Some(value);
-        at = next;
+        at = take_cstring(data, at, "comment")?;
     }
 
     if flags & FHCRC != 0 {
@@ -92,14 +79,12 @@ fn parse_header(data: &[u8]) -> Result<Header> {
         at += 2;
     }
 
-    Ok(Header { member, len: at })
+    Ok(at)
 }
 
-pub fn read_member(data: &[u8]) -> Result<Member> { parse_header(data).map(|header| header.member) }
-
-fn take_cstring(data: &[u8], at: usize, what: &str) -> Result<(Vec<u8>, usize)> {
+fn take_cstring(data: &[u8], at: usize, what: &str) -> Result<usize> {
     let end = data[at..].iter().position(|&b| b == 0).ok_or_else(|| Error::malformed(format!("gzip {what} field is not terminated")))?;
-    Ok((data[at..at + end].to_vec(), at + end + 1))
+    Ok(at + end + 1)
 }
 
 pub fn decompress(data: &[u8], size_hint: usize) -> Result<Vec<u8>> {
@@ -111,8 +96,7 @@ pub fn decompress(data: &[u8], size_hint: usize) -> Result<Vec<u8>> {
             break;
         }
 
-        let header = parse_header(&data[at..])?;
-        at += header.len;
+        at += parse_header(&data[at..])?;
 
         let start = out.len();
         let mut reader = InflateReader::new(&data[at..]);

@@ -45,6 +45,4 @@ pub(crate) mod version {
     pub(crate) const LZMA: u16 = 63;
 }
 
-pub(crate) fn split_version_made_by(value: u16) -> (u8, u8) { ((value >> 8) as u8, (value & 0xff) as u8) }
-
 pub(crate) fn make_version_made_by(host: u8, spec: u8) -> u16 { ((host as u16) << 8) | spec as u16 }

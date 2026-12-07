@@ -23,7 +23,7 @@ use crate::utils::error::Result;
 /// symbolic link pointing somewhere outside.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum UnsafeEntries {
-    /// Stop the extraction. This is the default.
+    /// Stop the extraction. The default.
     #[default]
     Refuse,
 
@@ -35,36 +35,36 @@ pub enum UnsafeEntries {
 /// What to do when an extracted file is already there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Overwrite {
-    /// Replace it. This is the default.
+    /// Replace it. The default.
     #[default]
     Always,
-    /// Leave it alone and count the entry in [`ExtractSummary::skipped`].
+    /// Keep it and count the entry in [`ExtractSummary::skipped`].
     Never,
     /// Stop the extraction.
     Error,
 }
 
-/// Whose files the extracted ones become.
+/// Who owns the extracted files.
 ///
 /// Tar records an owner and group for every entry, as numbers and usually as
 /// names too. ZIP records the numbers when the archive was written on Unix. 7z
-/// records neither, so its entries always belong to whoever extracts them.
+/// records neither, so its entries belong to the extracting user.
 ///
-/// Only Unix can hand a file to someone else, and only a process running as
-/// root may give it away to another user. Anything refused, including every
-/// entry on Windows, is extracted anyway, left belonging to whoever
-/// extracted it, and counted in [`ExtractSummary::owners_not_restored`].
+/// Only Unix can change a file's owner, and only a root process can give one to
+/// another user. Anything refused, including every entry on Windows, is still
+/// extracted, owned by the extracting user, and counted in
+/// [`ExtractSummary::owners_not_restored`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Ownership {
-    /// Leave every file belonging to whoever runs the extraction. This is the
-    /// default, and what `tar` does for anyone but root.
+    /// Leave every file owned by the extracting user. The default, and what
+    /// `tar` does for anyone but root.
     #[default]
     Ignore,
 
     /// Give each file the user and group numbers the archive recorded, as
     /// `tar --numeric-owner` does.
     ///
-    /// Numbers mean different people on different machines, so this suits
+    /// Numbers name different people on different machines, so this fits
     /// restoring onto the system the archive came from.
     Ids,
 
@@ -79,13 +79,13 @@ pub enum Ownership {
     Names,
 }
 
-/// Everything that can change how an archive is extracted.
+/// The settings that control an extraction.
 ///
-/// [`crate::Archive`] sets these for you one at a time. Build one of these
-/// directly when you would rather set them all at once.
+/// [`crate::Archive`] sets these one at a time; build this directly to set them
+/// together.
 #[derive(Debug, Clone)]
 pub struct ExtractOptions {
-    /// How strict to be about the names an archive holds.
+    /// How strictly entry names are judged.
     pub name_policy: NamePolicy,
 
     /// What to do when an extracted file is already there.
@@ -96,8 +96,8 @@ pub struct ExtractOptions {
     /// On Unix that means the mode bits, setuid, setgid and sticky included; on
     /// Windows, the read-only attribute. Directories are done last, once
     /// everything inside them is written, so a directory recorded read-only
-    /// can still be filled. Symbolic links keep whatever the system gives
-    /// them.
+    /// can still be filled. Symbolic links keep the permissions the system
+    /// gives them.
     ///
     /// When this is off, extracted files get the system's default permissions.
     pub preserve_permissions: bool,
@@ -106,8 +106,8 @@ pub struct ExtractOptions {
     /// by default.
     ///
     /// Directories are done last, so writing their contents cannot change
-    /// their times afterwards. Symbolic links are left alone, as setting a
-    /// time through one would change what it points at.
+    /// their times afterwards. Symbolic links are left alone, since setting a
+    /// time through one would change its target.
     ///
     /// When this is off, extracted files carry the time they were written.
     pub preserve_timestamps: bool,
@@ -157,9 +157,8 @@ pub struct ExtractOptions {
     /// Stop the extraction when this turns true.
     ///
     /// Checked before each entry and while copying one, so a long extraction
-    /// gives up within one buffer rather than at the end. What was already
-    /// written stays on disk, and the call returns
-    /// [`crate::Error::Cancelled`].
+    /// stops within one buffer. What was already written stays on disk, and the
+    /// call returns [`crate::Error::Cancelled`].
     pub cancel: Option<Arc<AtomicBool>>,
 }
 
@@ -167,13 +166,13 @@ impl Default for ExtractOptions {
     fn default() -> Self { ExtractOptions { name_policy: NamePolicy::default(), overwrite: Overwrite::default(), preserve_permissions: true, preserve_timestamps: true, ownership: Ownership::default(), restore_symlinks: true, threads: None, unsafe_entries: UnsafeEntries::default(), strip_components: 0, strip_root: false, selection: Vec::new(), password: None, cancel: None } }
 }
 
-/// Everything that can change how an archive is written.
+/// The settings that control archive creation.
 ///
-/// [`crate::Archive`] sets these for you one at a time. Build one of these
-/// directly when you would rather set them all at once.
+/// [`crate::Archive`] sets these one at a time; build this directly to set them
+/// together.
 #[derive(Debug, Clone)]
 pub struct CreateOptions {
-    /// How hard to compress.
+    /// The compression effort.
     pub level: Level,
 
     /// Which method to compress each entry with.
@@ -183,7 +182,7 @@ pub struct CreateOptions {
     /// fails with [`crate::Error::Unsupported`].
     pub method: Option<crate::codecs::Method>,
 
-    /// Store symbolic links as links, rather than copying what they point at.
+    /// Store symbolic links as links rather than copying their targets.
     pub store_symlinks: bool,
 
     /// Descend into directories instead of storing only what was named.
@@ -198,8 +197,8 @@ pub struct CreateOptions {
     /// Store long runs of zeros as holes instead of as bytes.
     ///
     /// Tar only, and only for files big enough to gain from it. Finding the
-    /// holes means reading every byte, so this is off unless you ask. ZIP and
-    /// 7z have no hole to record and refuse it.
+    /// holes means reading every byte, so it is off by default. ZIP and 7z
+    /// cannot record a hole and refuse it.
     pub sparse: bool,
 
     /// Split the output into volumes of at most this many bytes.
@@ -220,7 +219,7 @@ impl Default for CreateOptions {
     fn default() -> Self { CreateOptions { level: Level::default(), method: None, store_symlinks: true, recursive: true, threads: None, comment: Vec::new(), sparse: false, volume_size: None, password: None, encryption: Encryption::default() } }
 }
 
-/// What an extraction did.
+/// What an extraction produced.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ExtractSummary {
     /// Files written.
@@ -237,8 +236,8 @@ pub struct ExtractSummary {
 
     /// Device nodes, fifos and sockets that were passed over.
     ///
-    /// Rust cannot create them, and leaving an empty file in their place would
-    /// misrepresent what the archive held.
+    /// Creating them is not supported, and an empty file in their place would
+    /// misrepresent the archive.
     pub specials: u64,
 
     /// Entries skipped, either because the file was already there under
@@ -249,11 +248,11 @@ pub struct ExtractSummary {
     /// Entries passed over as unsafe under [`UnsafeEntries::Skip`].
     pub refused: u64,
 
-    /// Files deleted because the archive said to. 7z only.
+    /// Files deleted because the archive marked them removed. 7z only.
     ///
     /// An incremental 7z records a deletion as an anti item: an entry that
     /// names a path and carries nothing. Extracting one removes that path
-    /// instead of writing it. Only paths that were really there are counted.
+    /// instead of writing it. Only paths that existed are counted.
     pub deleted: u64,
 
     /// Entries whose recorded owner could not be given back.
@@ -269,14 +268,13 @@ pub struct ExtractSummary {
 
     /// Every file the extraction read, in order.
     ///
-    /// One path for an ordinary archive. A split set lists each piece it
-    /// actually opened, so the caller can clean them up without scanning the
-    /// directory for siblings. [`crate::Archive::volumes`] answers the same
-    /// question before extracting.
+    /// One path for an ordinary archive. A split set lists every piece that was
+    /// opened. [`crate::Archive::volumes`] reports the same list before
+    /// extracting.
     pub volumes: Vec<std::path::PathBuf>,
 }
 
-/// What writing an archive did.
+/// What archive creation produced.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CreateSummary {
     /// Files stored.
@@ -290,22 +288,22 @@ pub struct CreateSummary {
 
     /// Files stored as a link to an earlier entry rather than as a second copy.
     ///
-    /// Always zero on Windows, where Rust exposes no inode to match them by.
+    /// Always zero on Windows, where no inode is exposed to match them by.
     pub hardlinks: u64,
 
     /// Device nodes, fifos and sockets left out.
     ///
-    /// No format here can store them, so they are counted rather than dropped
-    /// without a word.
+    /// No format here can store them, so they are counted rather than silently
+    /// dropped.
     pub specials: u64,
 
     /// Uncompressed bytes read.
     pub bytes: u64,
 
-    /// How big the finished archive is, counting every volume.
+    /// The size of the finished archive, counting every volume.
     pub archive_size: u64,
 
-    /// How many volumes were written. `1` for an ordinary single file.
+    /// Volumes written. `1` for an ordinary single file.
     pub volumes: u32,
 }
 

@@ -113,15 +113,13 @@ impl Sha512 {
                 return;
             }
             let block = self.block;
-            self.compress(&block);
+            self.compress_all(&block);
             self.buffered = 0;
         }
 
-        while data.len() >= BLOCK_LEN {
-            let (block, rest) = data.split_at(BLOCK_LEN);
-            self.compress(block.try_into().expect("split at the block length"));
-            data = rest;
-        }
+        let whole = data.len() - data.len() % BLOCK_LEN;
+        self.compress_all(&data[..whole]);
+        data = &data[whole..];
 
         self.block[..data.len()].copy_from_slice(data);
         self.buffered = data.len();
@@ -136,7 +134,7 @@ impl Sha512 {
         }
         self.block[BLOCK_LEN - 16..].copy_from_slice(&bits.to_be_bytes());
         let block = self.block;
-        self.compress(&block);
+        self.compress_all(&block);
 
         let mut out = [0u8; DIGEST_LEN];
         for (chunk, word) in out.chunks_exact_mut(8).zip(self.state) {
@@ -145,40 +143,68 @@ impl Sha512 {
         out
     }
 
-    fn compress(&mut self, block: &[u8; BLOCK_LEN]) {
-        let mut w = [0u64; 80];
-        for (slot, chunk) in w[..16].iter_mut().zip(block.chunks_exact(8)) {
-            *slot = u64::from_be_bytes(chunk.try_into().expect("eight bytes"));
-        }
-        for i in 16..80 {
-            let s0 = w[i - 15].rotate_right(1) ^ w[i - 15].rotate_right(8) ^ (w[i - 15] >> 7);
-            let s1 = w[i - 2].rotate_right(19) ^ w[i - 2].rotate_right(61) ^ (w[i - 2] >> 6);
-            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+    fn compress_all(&mut self, data: &[u8]) {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+        if crate::crypto::sha_ni::sha512_available() {
+            for block in data.chunks_exact(BLOCK_LEN) {
+                crate::crypto::sha_ni::sha512_block(&mut self.state, block.try_into().expect("whole block"));
+            }
+            return;
         }
 
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = self.state;
-
-        for i in 0..80 {
-            let s1 = e.rotate_right(14) ^ e.rotate_right(18) ^ e.rotate_right(41);
-            let choose = (e & f) ^ (!e & g);
-            let t1 = h.wrapping_add(s1).wrapping_add(choose).wrapping_add(K[i]).wrapping_add(w[i]);
-            let s0 = a.rotate_right(28) ^ a.rotate_right(34) ^ a.rotate_right(39);
-            let majority = (a & b) ^ (a & c) ^ (b & c);
-            let t2 = s0.wrapping_add(majority);
-
-            h = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(t1);
-            d = c;
-            c = b;
-            b = a;
-            a = t1.wrapping_add(t2);
+        for block in data.chunks_exact(BLOCK_LEN) {
+            software_block(&mut self.state, block.try_into().expect("whole block"));
         }
+    }
+}
 
-        for (slot, value) in self.state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
-            *slot = slot.wrapping_add(value);
-        }
+pub(crate) fn schedule(block: &[u8; BLOCK_LEN]) -> [u64; 80] {
+    let mut w = [0u64; 80];
+    for (slot, chunk) in w[..16].iter_mut().zip(block.chunks_exact(8)) {
+        *slot = u64::from_be_bytes(chunk.try_into().expect("eight bytes"));
+    }
+    for i in 16..80 {
+        let s0 = w[i - 15].rotate_right(1) ^ w[i - 15].rotate_right(8) ^ (w[i - 15] >> 7);
+        let s1 = w[i - 2].rotate_right(19) ^ w[i - 2].rotate_right(61) ^ (w[i - 2] >> 6);
+        w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+    }
+    w
+}
+
+pub(crate) fn constants() -> &'static [u64; 80] { &K }
+
+pub fn software_block(state: &mut [u64; 8], block: &[u8; BLOCK_LEN]) {
+    let mut w = [0u64; 80];
+    for (slot, chunk) in w[..16].iter_mut().zip(block.chunks_exact(8)) {
+        *slot = u64::from_be_bytes(chunk.try_into().expect("eight bytes"));
+    }
+    for i in 16..80 {
+        let s0 = w[i - 15].rotate_right(1) ^ w[i - 15].rotate_right(8) ^ (w[i - 15] >> 7);
+        let s1 = w[i - 2].rotate_right(19) ^ w[i - 2].rotate_right(61) ^ (w[i - 2] >> 6);
+        w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+    }
+    let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
+
+    for i in 0..80 {
+        let s1 = e.rotate_right(14) ^ e.rotate_right(18) ^ e.rotate_right(41);
+        let choose = (e & f) ^ (!e & g);
+        let t1 = h.wrapping_add(s1).wrapping_add(choose).wrapping_add(K[i]).wrapping_add(w[i]);
+        let s0 = a.rotate_right(28) ^ a.rotate_right(34) ^ a.rotate_right(39);
+        let majority = (a & b) ^ (a & c) ^ (b & c);
+        let t2 = s0.wrapping_add(majority);
+
+        h = g;
+        g = f;
+        f = e;
+        e = d.wrapping_add(t1);
+        d = c;
+        c = b;
+        b = a;
+        a = t1.wrapping_add(t2);
+    }
+
+    for (slot, value) in state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
+        *slot = slot.wrapping_add(value);
     }
 }
 
