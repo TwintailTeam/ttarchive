@@ -32,6 +32,12 @@ pub(crate) fn crc() -> bool {
     *READY.get_or_init(|| std::arch::is_aarch64_feature_detected!("crc"))
 }
 
+#[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
+pub(crate) fn shuffle() -> bool {
+    static READY: OnceLock<bool> = OnceLock::new();
+    *READY.get_or_init(|| is_x86_feature_detected!("ssse3"))
+}
+
 pub(crate) fn sha512() -> bool {
     static READY: OnceLock<bool> = OnceLock::new();
     *READY.get_or_init(|| {

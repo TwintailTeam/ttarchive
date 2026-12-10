@@ -34,6 +34,7 @@ pub struct Converter {
     position: u32,
     mask: u32,
     history: Vec<u8>,
+    scratch: Vec<u8>,
 }
 
 impl Converter {
@@ -50,7 +51,7 @@ impl Converter {
             other => start_offset(properties, alignment(other)?)?,
         };
 
-        Ok(Converter { filter, properties: properties.to_vec(), way, position, mask: 0, history: Vec::new() })
+        Ok(Converter { filter, properties: properties.to_vec(), way, position, mask: 0, history: Vec::new(), scratch: Vec::new() })
     }
 
     pub fn reserve(&self) -> usize { reserve(self.filter) }
@@ -83,28 +84,64 @@ impl Converter {
         Ok(done)
     }
 
-    fn delta(&mut self, data: &mut [u8], distance: usize) -> usize {
-        let mut work = std::mem::take(&mut self.history);
-        let offset = work.len();
-        work.extend_from_slice(data);
+    fn capture(&mut self, data: &[u8], distance: usize) {
+        self.scratch.clear();
 
-        for at in offset..work.len() {
-            let previous = if at >= distance { work[at - distance] } else { 0 };
-            work[at] = match self.way {
-                Way::Decode => work[at].wrapping_add(previous),
-                Way::Encode => work[at].wrapping_sub(previous),
-            };
-
-            if self.way == Way::Encode {
-                let restored = work[at].wrapping_add(previous);
-                data[at - offset] = work[at];
-                work[at] = restored;
-            } else {
-                data[at - offset] = work[at];
-            }
+        if data.len() >= distance {
+            self.scratch.extend_from_slice(&data[data.len() - distance..]);
+            return;
         }
 
-        self.history = work;
+        let drop = (self.history.len() + data.len()).saturating_sub(distance);
+        self.scratch.extend_from_slice(&self.history[drop..]);
+        self.scratch.extend_from_slice(data);
+    }
+
+    fn delta(&mut self, data: &mut [u8], distance: usize) -> usize {
+        let offset = self.history.len();
+        let head = distance.min(data.len());
+
+        if self.way == Way::Encode {
+            self.capture(data, distance);
+            if data.len() > distance {
+                delta_encode(data, distance);
+            }
+
+            for (at, slot) in data.iter_mut().take(head).enumerate() {
+                let behind = (offset + at).checked_sub(distance).map_or(0, |index| self.history[index]);
+                *slot = slot.wrapping_sub(behind);
+            }
+
+            std::mem::swap(&mut self.history, &mut self.scratch);
+            return data.len();
+        }
+
+        if data.len() <= distance {
+            for (at, slot) in data.iter_mut().enumerate() {
+                let behind = (offset + at).checked_sub(distance).map_or(0, |index| self.history[index]);
+                *slot = slot.wrapping_add(behind);
+            }
+
+            self.history.extend_from_slice(data);
+            let drop = self.history.len().saturating_sub(distance);
+            self.history.drain(..drop);
+            return data.len();
+        }
+
+        for (at, slot) in data.iter_mut().take(head).enumerate() {
+            let behind = (offset + at).checked_sub(distance).map_or(0, |index| self.history[index]);
+            *slot = slot.wrapping_add(behind);
+        }
+
+        delta_decode(data, distance);
+
+        if data.len() >= distance {
+            self.history.clear();
+            self.history.extend_from_slice(&data[data.len() - distance..]);
+            return data.len();
+        }
+
+        self.history.extend_from_slice(data);
         let drop = self.history.len().saturating_sub(distance);
         self.history.drain(..drop);
         data.len()
@@ -203,16 +240,386 @@ fn start_offset(props: &[u8], alignment: u32) -> Result<u32> {
     Ok(start)
 }
 
+#[cfg(any(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"), target_arch = "aarch64"))]
+fn delta_shuffles(distance: usize) -> ([[u8; 16]; 4], usize, [u8; 16]) {
+    let mut shifts = [[0x80u8; 16]; 4];
+    let mut steps = 0usize;
+    let mut step = distance;
+
+    while step < 16 {
+        for (at, slot) in shifts[steps].iter_mut().enumerate() {
+            *slot = if at >= step { (at - step) as u8 } else { 0x80 };
+        }
+        steps += 1;
+        step *= 2;
+    }
+
+    let mut carry = [0u8; 16];
+    for (at, slot) in carry.iter_mut().enumerate() {
+        *slot = (16 - distance + at % distance) as u8;
+    }
+
+    (shifts, steps, carry)
+}
+
+#[cfg(any(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"), target_arch = "aarch64"))]
+fn delta_decode_far(data: &mut [u8], distance: usize) -> usize {
+    let mut at = distance;
+
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    unsafe {
+        #[cfg(target_arch = "x86")]
+        use std::arch::x86::*;
+        #[cfg(target_arch = "x86_64")]
+        use std::arch::x86_64::*;
+
+        while at + 16 <= data.len() {
+            let behind = _mm_loadu_si128(data.as_ptr().add(at - distance).cast());
+            let here = _mm_loadu_si128(data.as_ptr().add(at).cast());
+            _mm_storeu_si128(data.as_mut_ptr().add(at).cast(), _mm_add_epi8(here, behind));
+            at += 16;
+        }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        use std::arch::aarch64::*;
+
+        while at + 16 <= data.len() {
+            let behind = vld1q_u8(data.as_ptr().add(at - distance));
+            let here = vld1q_u8(data.as_ptr().add(at));
+            vst1q_u8(data.as_mut_ptr().add(at), vaddq_u8(here, behind));
+            at += 16;
+        }
+    }
+
+    at
+}
+
+#[cfg(any(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"), target_arch = "aarch64"))]
+#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "ssse3"))]
+unsafe fn delta_decode_near(data: &mut [u8], distance: usize) -> usize {
+    let mut at = distance;
+
+    while at < 16 && at < data.len() {
+        data[at] = data[at].wrapping_add(data[at - distance]);
+        at += 1;
+    }
+
+    if at < 16 || at + 16 > data.len() {
+        return at;
+    }
+
+    let (shifts, steps, carry) = delta_shuffles(distance);
+
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    unsafe {
+        #[cfg(target_arch = "x86")]
+        use std::arch::x86::*;
+        #[cfg(target_arch = "x86_64")]
+        use std::arch::x86_64::*;
+
+        let carried = _mm_loadu_si128(carry.as_ptr().cast());
+        let mut previous = _mm_loadu_si128(data.as_ptr().add(at - 16).cast());
+
+        while at + 16 <= data.len() {
+            let mut total = _mm_loadu_si128(data.as_ptr().add(at).cast());
+            for table in shifts.iter().take(steps) {
+                total = _mm_add_epi8(total, _mm_shuffle_epi8(total, _mm_loadu_si128(table.as_ptr().cast())));
+            }
+
+            previous = _mm_add_epi8(total, _mm_shuffle_epi8(previous, carried));
+            _mm_storeu_si128(data.as_mut_ptr().add(at).cast(), previous);
+            at += 16;
+        }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        use std::arch::aarch64::*;
+
+        let carried = vld1q_u8(carry.as_ptr());
+        let mut previous = vld1q_u8(data.as_ptr().add(at - 16));
+
+        while at + 16 <= data.len() {
+            let mut total = vld1q_u8(data.as_ptr().add(at));
+            for table in shifts.iter().take(steps) {
+                total = vaddq_u8(total, vqtbl1q_u8(total, vld1q_u8(table.as_ptr())));
+            }
+
+            previous = vaddq_u8(total, vqtbl1q_u8(previous, carried));
+            vst1q_u8(data.as_mut_ptr().add(at), previous);
+            at += 16;
+        }
+    }
+
+    at
+}
+
+#[cfg(any(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"), target_arch = "aarch64"))]
+fn delta_window(distance: usize) -> ([u8; 16], [u8; 16]) {
+    let mut older = [0x80u8; 16];
+    let mut newer = [0x80u8; 16];
+
+    for at in 0..16 {
+        let index = 32 - distance + at;
+        if index < 16 {
+            older[at] = index as u8;
+        } else {
+            newer[at] = (index - 16) as u8;
+        }
+    }
+
+    (older, newer)
+}
+
+#[cfg(any(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"), target_arch = "aarch64"))]
+#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), target_feature(enable = "ssse3"))]
+unsafe fn delta_decode_straddle(data: &mut [u8], distance: usize) -> usize {
+    let mut at = distance;
+
+    while at < 32 && at < data.len() {
+        data[at] = data[at].wrapping_add(data[at - distance]);
+        at += 1;
+    }
+
+    if at < 32 || at + 16 > data.len() {
+        return at;
+    }
+
+    let (behind, ahead) = delta_window(distance);
+
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    unsafe {
+        #[cfg(target_arch = "x86")]
+        use std::arch::x86::*;
+        #[cfg(target_arch = "x86_64")]
+        use std::arch::x86_64::*;
+
+        let from_older = _mm_loadu_si128(behind.as_ptr().cast());
+        let from_newer = _mm_loadu_si128(ahead.as_ptr().cast());
+        let mut older = _mm_loadu_si128(data.as_ptr().add(at - 32).cast());
+        let mut newer = _mm_loadu_si128(data.as_ptr().add(at - 16).cast());
+
+        while at + 16 <= data.len() {
+            let here = _mm_loadu_si128(data.as_ptr().add(at).cast());
+            let source = _mm_or_si128(_mm_shuffle_epi8(older, from_older), _mm_shuffle_epi8(newer, from_newer));
+            older = newer;
+            newer = _mm_add_epi8(here, source);
+            _mm_storeu_si128(data.as_mut_ptr().add(at).cast(), newer);
+            at += 16;
+        }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        use std::arch::aarch64::*;
+
+        let from_older = vld1q_u8(behind.as_ptr());
+        let from_newer = vld1q_u8(ahead.as_ptr());
+        let mut older = vld1q_u8(data.as_ptr().add(at - 32));
+        let mut newer = vld1q_u8(data.as_ptr().add(at - 16));
+
+        while at + 16 <= data.len() {
+            let here = vld1q_u8(data.as_ptr().add(at));
+            let source = vorrq_u8(vqtbl1q_u8(older, from_older), vqtbl1q_u8(newer, from_newer));
+            older = newer;
+            newer = vaddq_u8(here, source);
+            vst1q_u8(data.as_mut_ptr().add(at), newer);
+            at += 16;
+        }
+    }
+
+    at
+}
+
 fn delta_decode(data: &mut [u8], distance: usize) {
-    for i in distance..data.len() {
-        data[i] = data[i].wrapping_add(data[i - distance]);
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
+    let mut at = if distance >= 32 {
+        delta_decode_far(data, distance)
+    } else if !crate::utils::cpu::shuffle() {
+        distance
+    } else if distance >= 16 {
+        unsafe { delta_decode_straddle(data, distance) }
+    } else {
+        unsafe { delta_decode_near(data, distance) }
+    };
+
+    #[cfg(target_arch = "aarch64")]
+    let mut at = if distance >= 32 {
+        delta_decode_far(data, distance)
+    } else if distance >= 16 {
+        unsafe { delta_decode_straddle(data, distance) }
+    } else {
+        unsafe { delta_decode_near(data, distance) }
+    };
+
+    #[cfg(not(any(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"), target_arch = "aarch64")))]
+    let mut at = distance;
+
+    while at < data.len() {
+        data[at] = data[at].wrapping_add(data[at - distance]);
+        at += 1;
     }
 }
 
 fn delta_encode(data: &mut [u8], distance: usize) {
-    for i in (distance..data.len()).rev() {
-        data[i] = data[i].wrapping_sub(data[i - distance]);
+    let mut from = data.len();
+
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
+    unsafe {
+        #[cfg(target_arch = "x86")]
+        use std::arch::x86::*;
+        #[cfg(target_arch = "x86_64")]
+        use std::arch::x86_64::*;
+
+        while from >= distance + 16 {
+            let at = from - 16;
+            let behind = _mm_loadu_si128(data.as_ptr().add(at - distance).cast());
+            let here = _mm_loadu_si128(data.as_ptr().add(at).cast());
+            _mm_storeu_si128(data.as_mut_ptr().add(at).cast(), _mm_sub_epi8(here, behind));
+            from = at;
+        }
     }
+
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        use std::arch::aarch64::*;
+
+        while from >= distance + 16 {
+            let at = from - 16;
+            let behind = vld1q_u8(data.as_ptr().add(at - distance));
+            let here = vld1q_u8(data.as_ptr().add(at));
+            vst1q_u8(data.as_mut_ptr().add(at), vsubq_u8(here, behind));
+            from = at;
+        }
+    }
+
+    while from > distance {
+        from -= 1;
+        data[from] = data[from].wrapping_sub(data[from - distance]);
+    }
+}
+
+fn next_word(data: &[u8], from: usize, stop: usize, patterns: [(u32, u32); 2]) -> usize {
+    let mut at = from;
+
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
+    {
+        #[cfg(target_arch = "x86")]
+        use std::arch::x86::*;
+        #[cfg(target_arch = "x86_64")]
+        use std::arch::x86_64::*;
+
+        unsafe {
+            let first_mask = _mm_set1_epi32(patterns[0].0 as i32);
+            let first_value = _mm_set1_epi32(patterns[0].1 as i32);
+            let second_mask = _mm_set1_epi32(patterns[1].0 as i32);
+            let second_value = _mm_set1_epi32(patterns[1].1 as i32);
+
+            while at + 16 <= data.len() {
+                let chunk = _mm_loadu_si128(data.as_ptr().add(at).cast());
+                let hits = _mm_or_si128(_mm_cmpeq_epi32(_mm_and_si128(chunk, first_mask), first_value), _mm_cmpeq_epi32(_mm_and_si128(chunk, second_mask), second_value));
+
+                let found = _mm_movemask_epi8(hits);
+                if found != 0 {
+                    return at + found.trailing_zeros() as usize;
+                }
+                at += 16;
+            }
+        }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::*;
+
+        unsafe {
+            let first_mask = vdupq_n_u32(patterns[0].0);
+            let first_value = vdupq_n_u32(patterns[0].1);
+            let second_mask = vdupq_n_u32(patterns[1].0);
+            let second_value = vdupq_n_u32(patterns[1].1);
+
+            while at + 16 <= data.len() {
+                let chunk = vreinterpretq_u32_u8(vld1q_u8(data.as_ptr().add(at)));
+                let hits = vorrq_u32(vceqq_u32(vandq_u32(chunk, first_mask), first_value), vceqq_u32(vandq_u32(chunk, second_mask), second_value));
+
+                let narrowed = vshrn_n_u16(vreinterpretq_u16_u8(vreinterpretq_u8_u32(hits)), 4);
+                let found = vget_lane_u64(vreinterpret_u64_u8(narrowed), 0) & 0x8888_8888_8888_8888;
+                if found != 0 {
+                    return at + (found.trailing_zeros() >> 2) as usize;
+                }
+                at += 16;
+            }
+        }
+    }
+
+    while at < stop {
+        let word = u32::from_le_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]);
+        if word & patterns[0].0 == patterns[0].1 || word & patterns[1].0 == patterns[1].1 {
+            return at;
+        }
+        at += 4;
+    }
+
+    at
+}
+
+fn next_branch(data: &[u8], from: usize, limit: usize) -> usize {
+    if from >= limit {
+        return from;
+    }
+
+    let mut at = from;
+
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
+    {
+        #[cfg(target_arch = "x86")]
+        use std::arch::x86::*;
+        #[cfg(target_arch = "x86_64")]
+        use std::arch::x86_64::*;
+
+        unsafe {
+            let opcode = _mm_set1_epi8(0xE8u8 as i8);
+            let ignore_low_bit = _mm_set1_epi8(0xFEu8 as i8);
+
+            while at + 16 <= limit {
+                let chunk = _mm_loadu_si128(data.as_ptr().add(at).cast());
+                let found = _mm_movemask_epi8(_mm_cmpeq_epi8(_mm_and_si128(chunk, ignore_low_bit), opcode));
+                if found != 0 {
+                    return at + found.trailing_zeros() as usize;
+                }
+                at += 16;
+            }
+        }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::*;
+
+        unsafe {
+            let opcode = vdupq_n_u8(0xE8);
+            let ignore_low_bit = vdupq_n_u8(0xFE);
+
+            while at + 16 <= limit {
+                let chunk = vld1q_u8(data.as_ptr().add(at));
+                let hits = vceqq_u8(vandq_u8(chunk, ignore_low_bit), opcode);
+                let narrowed = vshrn_n_u16(vreinterpretq_u16_u8(hits), 4);
+                let found = vget_lane_u64(vreinterpret_u64_u8(narrowed), 0) & 0x8888_8888_8888_8888;
+                if found != 0 {
+                    return at + (found.trailing_zeros() >> 2) as usize;
+                }
+                at += 16;
+            }
+        }
+    }
+
+    while at < limit && data[at] & 0xFE != 0xE8 {
+        at += 1;
+    }
+
+    at
 }
 
 fn x86_convert(data: &mut [u8], start: u32, mask: &mut u32, way: Way) -> usize {
@@ -227,10 +634,7 @@ fn x86_convert(data: &mut [u8], start: u32, mask: &mut u32, way: Way) -> usize {
     let mut pos = 0usize;
 
     loop {
-        let mut at = pos;
-        while at < limit && data[at] & 0xFE != 0xE8 {
-            at += 1;
-        }
+        let at = next_branch(data, pos, limit);
 
         let gap = at - pos;
         pos = at;
@@ -278,8 +682,13 @@ fn x86_convert(data: &mut [u8], start: u32, mask: &mut u32, way: Way) -> usize {
 }
 
 fn powerpc_convert(data: &mut [u8], start: u32, way: Way) -> usize {
+    let stop = data.len().saturating_sub(3);
     let mut i = 0usize;
     while i + 4 <= data.len() {
+        i = next_word(data, i, stop, [(0x0300_00FC, 0x0100_0048), (0x0300_00FC, 0x0100_0048)]);
+        if i + 4 > data.len() {
+            return i;
+        }
         if data[i] & 0xFC == 0x48 && data[i + 3] & 0x03 == 1 {
             let source = (((data[i] & 0x03) as u32) << 24) | ((data[i + 1] as u32) << 16) | ((data[i + 2] as u32) << 8) | (data[i + 3] & 0xFC) as u32;
             let destination = way.shift(source, start.wrapping_add(i as u32));
@@ -295,8 +704,13 @@ fn powerpc_convert(data: &mut [u8], start: u32, way: Way) -> usize {
 }
 
 fn arm_convert(data: &mut [u8], start: u32, way: Way) -> usize {
+    let stop = data.len().saturating_sub(3);
     let mut i = 0usize;
     while i + 4 <= data.len() {
+        i = next_word(data, i, stop, [(0xFF00_0000, 0xEB00_0000), (0xFF00_0000, 0xEB00_0000)]);
+        if i + 4 > data.len() {
+            return i;
+        }
         if data[i + 3] == 0xEB {
             let source = ((data[i + 2] as u32) << 16) | ((data[i + 1] as u32) << 8) | (data[i] as u32);
             let source = source << 2;
@@ -333,8 +747,13 @@ fn arm_thumb_convert(data: &mut [u8], start: u32, way: Way) -> usize {
 }
 
 fn sparc_convert(data: &mut [u8], start: u32, way: Way) -> usize {
+    let stop = data.len().saturating_sub(3);
     let mut i = 0usize;
     while i + 4 <= data.len() {
+        i = next_word(data, i, stop, [(0x0000_C0FF, 0x0000_0040), (0x0000_C0FF, 0x0000_C07F)]);
+        if i + 4 > data.len() {
+            return i;
+        }
         let is_call = (data[i] == 0x40 && data[i + 1] & 0xC0 == 0) || (data[i] == 0x7F && data[i + 1] & 0xC0 == 0xC0);
         if is_call {
             let source = u32::from_be_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]);
@@ -504,8 +923,13 @@ fn riscv_decode(data: &mut [u8], start: u32) -> usize {
 }
 
 fn arm64_convert(data: &mut [u8], start: u32, way: Way) -> usize {
+    let stop = data.len().saturating_sub(3);
     let mut i = 0usize;
     while i + 4 <= data.len() {
+        i = next_word(data, i, stop, [(0xFC00_0000, 0x9400_0000), (0x9F00_0000, 0x9000_0000)]);
+        if i + 4 > data.len() {
+            return i;
+        }
         let word = u32::from_le_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]);
 
         if word >> 26 == 0x25 {

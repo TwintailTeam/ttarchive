@@ -565,6 +565,45 @@ fn bcj2_and_plain_bcj_decode_the_same_binary_to_the_same_bytes() {
 }
 
 #[test]
+fn a_bcj2_stream_decodes_the_same_bytes_at_every_read_size() {
+    if !have("7z") {
+        return skip("7z");
+    }
+
+    let dir = TempDir::new("sz-bcj2-reads");
+    let mut code = pseudo_x86(200_000);
+    for (count, at) in (0..code.len() - 8).step_by(499).enumerate() {
+        code[at] = 0x0F;
+        code[at + 1] = 0x80 | (count % 16) as u8;
+    }
+    dir.write("src/code.bin", code.clone());
+    build(&dir, "reads.7z", &["-mhc=off", "-m0=BCJ2", "-m1=LZMA", "-m2=LZMA", "-m3=LZMA"]);
+
+    let reader = open(&dir.join("reads.7z"));
+    let location = reader.locations().unwrap().into_iter().find(|spot| reader.header().files.get(spot.file).is_some_and(|entry| entry.name.ends_with("code.bin"))).expect("the code entry");
+
+    let mut whole = Vec::new();
+    reader.entry_reader(&location).unwrap().read_to_end(&mut whole).unwrap();
+    assert!(whole == code, "a BCJ2 stream read in one go does not match what was stored");
+
+    for size in [1usize, 2, 3, 5, 7, 16, 17, 31, 64, 1_000, 65_536] {
+        let mut stream = reader.entry_reader(&location).unwrap();
+        let mut chunk = vec![0u8; size];
+        let mut got: Vec<u8> = Vec::new();
+
+        loop {
+            let taken = stream.read(&mut chunk).unwrap_or_else(|e| panic!("{size}-byte read: {e}"));
+            if taken == 0 {
+                break;
+            }
+            got.extend_from_slice(&chunk[..taken]);
+        }
+
+        assert!(got == whole, "a BCJ2 stream read {size} bytes at a time decodes differently");
+    }
+}
+
+#[test]
 fn ppmd_variant_h_decodes_at_every_order_the_cli_offers() {
     if !have("7z") {
         return skip("7z");
