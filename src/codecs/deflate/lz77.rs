@@ -45,9 +45,17 @@ pub(crate) struct MatchFinder {
 }
 
 impl MatchFinder {
-    pub(crate) fn new(level: Level) -> Self { MatchFinder::sized(level, HASH_BITS, MAX_DISTANCE) }
+    pub(crate) fn new(level: Level) -> Self {
+        if level == Level::None {
+            return MatchFinder::sized_placeholder();
+        }
+        MatchFinder::sized(level, HASH_BITS, MAX_DISTANCE)
+    }
 
     pub(crate) fn for_input(level: Level, len: usize) -> Self {
+        if level == Level::None {
+            return MatchFinder::sized_placeholder();
+        }
         let wanted = len.max(256).next_power_of_two().trailing_zeros().min(HASH_BITS);
         MatchFinder::sized(level, wanted.max(10), MAX_DISTANCE.min(len.max(256).next_power_of_two()))
     }
@@ -70,7 +78,7 @@ impl MatchFinder {
 
     #[inline]
     fn hash(&self, data: &[u8], pos: usize) -> usize {
-        let key = u32::from_le_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]);
+        let key = u32::from_le_bytes(data[pos..pos + HASH_BYTES].try_into().unwrap());
         ((key.wrapping_mul(0x9E37_79B1)) >> (32 - self.hash_bits)) as usize
     }
 
@@ -93,14 +101,15 @@ impl MatchFinder {
 
     fn find(&self, data: &[u8], pos: usize, min_len: usize, start: i32) -> Option<(usize, usize)> {
         let limit = (data.len() - pos).min(MAX_MATCH);
-        if limit < MIN_MATCH {
+        let mut best_len = min_len.max(MIN_MATCH - 1);
+        if limit < MIN_MATCH || best_len >= limit {
             return None;
         }
 
         let earliest = pos.saturating_sub(MAX_DISTANCE);
         let mut candidate = start;
-        let mut best_len = min_len.max(MIN_MATCH - 1);
         let mut best_dist = 0usize;
+        let mut want = data[pos + best_len];
 
         let mut chain = if best_len >= self.config.good_length { (self.config.max_chain / 4).max(1) } else { self.config.max_chain };
 
@@ -109,30 +118,28 @@ impl MatchFinder {
                 break;
             }
 
-            if best_len >= limit {
-                break;
-            }
-
             let cpos = (candidate - self.base) as usize;
             if cpos < earliest {
                 break;
             }
 
-            if data[cpos + best_len] == data[pos + best_len] {
+            candidate = self.prev[cpos % MAX_DISTANCE];
+
+            if data[cpos + best_len] == want {
                 let len = Self::match_length(data, cpos, pos, limit);
                 if len > best_len {
                     best_len = len;
                     best_dist = pos - cpos;
-                    if len >= self.config.nice_length {
+                    if len >= limit || len >= self.config.nice_length {
                         break;
                     }
+                    want = data[pos + best_len];
                     if len >= self.config.good_length {
                         chain = chain.min((self.config.max_chain / 4).max(1));
                     }
                 }
             }
 
-            candidate = self.prev[cpos % MAX_DISTANCE];
             chain -= 1;
         }
 

@@ -369,9 +369,11 @@ fn the_x86_branch_scan_agrees_when_fed_in_chunks() {
     }
 }
 
+type StridePattern = (&'static str, [(u32, u32); 2], fn(u32) -> bool);
+
 #[test]
 fn the_stride_four_patterns_match_their_scalar_predicates_for_every_relevant_byte() {
-    let cases: [(&str, [(u32, u32); 2], fn(u32) -> bool); 4] = [
+    let cases: [StridePattern; 4] = [
         ("arm", [(0xFF00_0000, 0xEB00_0000), (0xFF00_0000, 0xEB00_0000)], |word| word.to_le_bytes()[3] == 0xEB),
         ("powerpc", [(0x0300_00FC, 0x0100_0048), (0x0300_00FC, 0x0100_0048)], |word| {
             let b = word.to_le_bytes();

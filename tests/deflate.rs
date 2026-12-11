@@ -1,9 +1,9 @@
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 
 use ttarchive::codecs::Level;
-use ttarchive::codecs::deflate::{InflateReader, compress, decompress};
+use ttarchive::codecs::deflate::{DeflateEncoder, InflateReader, compress, decompress};
 
 fn fixture_dir() -> PathBuf { PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/deflate") }
 
@@ -272,5 +272,99 @@ fn single_final_chunk_matches_whole_stream() {
         let (raw, _) = read_case(name, "");
         let chunked = compress_chunk(&raw, Level::Default, true);
         assert_eq!(decompress(&chunked, raw.len()).unwrap(), raw, "{name}");
+    }
+}
+
+#[test]
+fn round_trips_every_short_length() {
+    let fillers: [fn(usize) -> u8; 4] = [|_| 0x61, |i| (i % 7) as u8, |i| (i * 31 % 251) as u8, |i| if i % 64 < 32 { 0x41 } else { (i % 11) as u8 }];
+
+    for (shape, filler) in fillers.iter().enumerate() {
+        for len in 0..=320usize {
+            let data: Vec<u8> = (0..len).map(filler).collect();
+            for level in [Level::None, Level::Fast, Level::Default, Level::Best] {
+                let packed = compress(&data, level);
+                let got = decompress(&packed, data.len()).unwrap_or_else(|e| panic!("shape {shape}, len {len}, {level:?}: {e}"));
+                assert_eq!(got, data, "shape {shape}, len {len}, {level:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn round_trips_matches_at_every_distance() {
+    for distance in 1..=400usize {
+        let mut seed = 0x9E37_79B9u32.wrapping_add(distance as u32);
+        let mut prefix = Vec::with_capacity(distance);
+        while prefix.len() < distance {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            prefix.push((seed >> 24) as u8);
+        }
+
+        for span in [2usize, 3, 4, 257, 258, 259, 1000] {
+            let mut data = prefix.clone();
+            while data.len() < distance + span {
+                let at = data.len() - distance;
+                data.push(data[at]);
+            }
+            data.push(0xFF);
+
+            for level in [Level::Fast, Level::Default, Level::Best] {
+                let packed = compress(&data, level);
+                let got = decompress(&packed, data.len()).unwrap_or_else(|e| panic!("distance {distance}, span {span}, {level:?}: {e}"));
+                assert_eq!(got, data, "distance {distance}, span {span}, {level:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn stored_level_round_trips_across_block_boundaries() {
+    for len in [0usize, 1, 2, 65_534, 65_535, 65_536, 65_537, 131_070, 131_071, 131_072, 262_144, 262_145] {
+        let data: Vec<u8> = (0..len).map(|i| (i * 7 % 256) as u8).collect();
+        let packed = compress(&data, Level::None);
+        let got = decompress(&packed, data.len()).unwrap_or_else(|e| panic!("len {len}: {e}"));
+        assert_eq!(got, data, "len {len}");
+    }
+}
+
+#[test]
+fn round_trips_long_runs_at_window_edges() {
+    for distance in [1usize, 2, 3, 4, 16, 255, 256, 257, 4096, 32_766, 32_767, 32_768] {
+        let mut data: Vec<u8> = Vec::with_capacity(distance * 2 + 600);
+        let mut seed = 0x1234_5678u32;
+        while data.len() < distance {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            data.push((seed >> 16) as u8);
+        }
+        let head = data.clone();
+        data.extend_from_slice(&head);
+        data.extend(std::iter::repeat_n(0x5A, 600));
+        data.extend_from_slice(&head[..head.len().min(300)]);
+
+        for level in [Level::Fast, Level::Default, Level::Best] {
+            let packed = compress(&data, level);
+            let got = decompress(&packed, data.len()).unwrap_or_else(|e| panic!("distance {distance}, {level:?}: {e}"));
+            assert_eq!(got, data, "distance {distance}, {level:?}");
+        }
+    }
+}
+
+#[test]
+fn streaming_encoder_round_trips_every_level_and_chunking() {
+    for len in [0usize, 1, 65_535, 65_536, 262_144, 262_145, 400_000] {
+        let data: Vec<u8> = (0..len).map(|i| if i % 97 < 48 { b'z' } else { (i * 13 % 256) as u8 }).collect();
+
+        for chunk in [1usize, 4_097, 65_536] {
+            for level in [Level::None, Level::Fast, Level::Default, Level::Best] {
+                let mut encoder = DeflateEncoder::new(Vec::new(), level);
+                for piece in data.chunks(chunk) {
+                    encoder.write_all(piece).unwrap_or_else(|e| panic!("len {len}, chunk {chunk}, {level:?}: {e}"));
+                }
+                let packed = encoder.finish_inner().unwrap_or_else(|e| panic!("len {len}, chunk {chunk}, {level:?}: {e}"));
+                let got = decompress(&packed, data.len()).unwrap_or_else(|e| panic!("len {len}, chunk {chunk}, {level:?}: {e}"));
+                assert_eq!(got, data, "len {len}, chunk {chunk}, {level:?}");
+            }
+        }
     }
 }

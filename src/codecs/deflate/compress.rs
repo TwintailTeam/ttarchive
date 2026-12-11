@@ -267,19 +267,17 @@ struct BlockWriter {
 }
 
 impl BlockWriter {
-    fn for_input(level: Level, len: usize) -> Self {
-        let mut writer = BlockWriter::new(level);
-        writer.finder = MatchFinder::for_input(level, len);
-        writer
-    }
+    fn for_input(level: Level, len: usize) -> Self { BlockWriter::holding(MatchFinder::for_input(level, len)) }
 
-    fn new(level: Level) -> Self {
+    fn new(level: Level) -> Self { BlockWriter::holding(MatchFinder::new(level)) }
+
+    fn holding(finder: MatchFinder) -> Self {
         let fixed_lit_lengths = crate::codecs::deflate::huffman::fixed_literal_lengths().to_vec();
         let fixed_dist_lengths = crate::codecs::deflate::huffman::fixed_distance_lengths().to_vec();
         let fixed_lit_codes = canonical_codes(&fixed_lit_lengths);
         let fixed_dist_codes = canonical_codes(&fixed_dist_lengths);
 
-        BlockWriter { bits: BitWriter::with_capacity(BLOCK_SIZE / 2), finder: MatchFinder::new(level), tokens: Vec::new(), fixed_lit_lengths, fixed_dist_lengths, fixed_lit_codes, fixed_dist_codes }
+        BlockWriter { bits: BitWriter::with_capacity(BLOCK_SIZE / 2), finder, tokens: Vec::new(), fixed_lit_lengths, fixed_dist_lengths, fixed_lit_codes, fixed_dist_codes }
     }
 
     fn write_block(&mut self, data: &[u8], is_final: bool, level: Level) {

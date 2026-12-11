@@ -19,8 +19,10 @@ pub const MATCH_MAX_LEN: u32 = 273;
 const HASH_BITS: u32 = 18;
 const HASH_SIZE: usize = 1 << HASH_BITS;
 const NONE: u32 = u32::MAX;
+const REBASE: usize = u32::MAX as usize;
 
 const SKIP_SHIFT: u32 = 6;
+const SKIP_LIMIT: usize = 512;
 
 pub struct RangeEncoder<W> {
     out: W,
@@ -179,18 +181,19 @@ pub struct Finder {
     chain: Vec<u32>,
     mask: usize,
     depth: usize,
+    base: usize,
 }
 
 impl Finder {
     pub fn new(len: usize, window: usize, depth: usize) -> Self {
         let wanted = len.clamp(1, window.max(1));
         let span = 1usize << (usize::BITS - 1 - wanted.leading_zeros());
-        Finder { head: vec![NONE; HASH_SIZE], chain: vec![NONE; span], mask: span - 1, depth }
+        Finder { head: vec![NONE; HASH_SIZE], chain: vec![NONE; span], mask: span - 1, depth, base: 0 }
     }
 
     #[inline]
     fn hash(feed: &Feed, at: usize) -> usize {
-        let quad = u32::from_le_bytes([feed.get(at), feed.get(at + 1), feed.get(at + 2), feed.get(at + 3)]);
+        let quad = u32::from_le_bytes(feed.slice(at, at + 4).try_into().unwrap());
         (quad.wrapping_mul(2_654_435_761) >> (32 - HASH_BITS)) as usize
     }
 
@@ -198,9 +201,15 @@ impl Finder {
         if at + 4 > feed.end() {
             return;
         }
+        if at - self.base >= REBASE {
+            self.head.fill(NONE);
+            self.chain.fill(NONE);
+            self.base = at;
+        }
+
         let slot = Self::hash(feed, at);
         self.chain[at & self.mask] = self.head[slot];
-        self.head[slot] = at as u32;
+        self.head[slot] = (at - self.base) as u32;
     }
 
     fn longest(&self, feed: &Feed, at: usize, window: usize, best_already: u32) -> Option<(u32, u32)> {
@@ -218,36 +227,52 @@ impl Finder {
         let oldest = at.saturating_sub(window.min(self.chain.len())).max(feed.base());
         let mut candidate = self.head[Self::hash(feed, at)];
         let mut tries = self.depth;
+        let floor = best_len;
+        let mut seen = best_len;
+        let mut want = feed.get(at + seen);
+        best_len = 0;
 
         while candidate != NONE && tries > 0 {
-            let pos = candidate as usize;
+            let pos = self.base + candidate as usize;
             if pos < oldest {
                 break;
             }
             tries -= 1;
             candidate = self.chain[pos & self.mask];
 
-            if feed.get(pos + best_len) != feed.get(at + best_len) {
+            if feed.get(pos + seen) != want {
                 continue;
             }
 
-            let mut len = 0usize;
-            while len < limit && feed.get(pos + len) == feed.get(at + len) {
-                len += 1;
+            let len = common_prefix(feed, pos, at, limit);
+            if len <= floor {
+                continue;
             }
 
-            if len > best_len {
+            let distance = (at - pos) as u32;
+            if len > best_len && (best_dist == 0 || len > best_len + 1 || !change_pair(best_dist, distance)) {
                 best_len = len;
-                best_dist = (at - pos) as u32;
+                best_dist = distance;
+            }
+
+            if len > seen {
+                seen = len;
                 if len >= limit {
                     break;
                 }
+                want = feed.get(at + seen);
             }
         }
 
-        if best_dist == 0 { None } else { Some((best_dist, best_len as u32)) }
+        if best_dist == 0 || (best_len == MATCH_MIN_LEN as usize && best_dist >= 0x80) {
+            return None;
+        }
+
+        Some((best_dist, best_len as u32))
     }
 }
+
+fn change_pair(small: u32, big: u32) -> bool { (big >> 7) > small }
 
 fn pos_slot_of(dist: u32) -> u32 {
     if dist < 4 {
@@ -257,17 +282,33 @@ fn pos_slot_of(dist: u32) -> u32 {
     (high << 1) | ((dist >> (high - 1)) & 1)
 }
 
+#[inline]
+fn common_prefix(feed: &Feed, a: usize, b: usize, limit: usize) -> usize {
+    let left = feed.slice(a, a + limit);
+    let right = feed.slice(b, b + limit);
+    let mut n = 0usize;
+
+    while n + 8 <= limit {
+        let x = u64::from_le_bytes(left[n..n + 8].try_into().unwrap());
+        let y = u64::from_le_bytes(right[n..n + 8].try_into().unwrap());
+        if x != y {
+            return n + ((x ^ y).trailing_zeros() / 8) as usize;
+        }
+        n += 8;
+    }
+
+    while n < limit && left[n] == right[n] {
+        n += 1;
+    }
+    n
+}
+
 fn match_length(feed: &Feed, at: usize, distance: usize) -> u32 {
     if distance == 0 || distance > at - feed.base() {
         return 0;
     }
     let limit = (MATCH_MAX_LEN as usize).min(feed.end() - at);
-    let from = at - distance;
-    let mut len = 0usize;
-    while len < limit && feed.get(from + len) == feed.get(at + len) {
-        len += 1;
-    }
-    len as u32
+    common_prefix(feed, at - distance, at, limit) as u32
 }
 
 #[derive(Clone)]
@@ -292,7 +333,7 @@ impl Encoder {
     }
 
     fn encode_literal<W: Write>(&mut self, rc: &mut RangeEncoder<W>, feed: &Feed, at: usize) -> Result<()> {
-        let previous = if at == 0 { 0 } else { feed.get(at - 1) };
+        let previous = if at == 0 || at == feed.base() { 0 } else { feed.get(at - 1) };
         let low_bits = (at as u32) & ((1 << self.props.lp) - 1);
         let context = ((low_bits << self.props.lc) + (previous as u32 >> (8 - self.props.lc))) as usize;
 
@@ -365,15 +406,17 @@ impl Encoder {
             }
         }
 
-        let floor = best.map_or(0, |b| b.len);
-        if let Some((distance, len)) = finder.longest(feed, at, window, floor)
-            && len >= MATCH_MIN_LEN
-            && len > floor
-        {
-            best = Some(Match { dist_code: distance - 1, len, rep: None });
+        let rep_len = best.map_or(0, |b| b.len);
+        let Some((distance, len_main)) = finder.longest(feed, at, window, rep_len).filter(|&(_, len)| len >= MATCH_MIN_LEN) else {
+            return best;
+        };
+        let back_main = distance - 1;
+
+        if rep_len >= MATCH_MIN_LEN && (rep_len + 1 >= len_main || (rep_len + 2 >= len_main && back_main > (1 << 9)) || (rep_len + 3 >= len_main && back_main > (1 << 15))) {
+            return best;
         }
 
-        best
+        Some(Match { dist_code: back_main, len: len_main, rep: None })
     }
 
     pub fn encode<W: Write>(&mut self, data: &[u8], out: W, depth: usize) -> Result<W> {
@@ -391,22 +434,37 @@ impl Encoder {
         let pos_mask = (1u32 << self.props.pb) - 1;
         let mut at = from;
         let mut barren = 0usize;
+        let mut skip = 0usize;
+        let mut peeked_at = usize::MAX;
+        let mut peeked: Option<Match> = None;
 
         while at < to {
             let pos_state = ((at as u32) & pos_mask) as usize;
             let match_index = (self.state << MAX_POS_BITS) + pos_state;
 
-            let mut chosen = if barren >> SKIP_SHIFT > 0 && !at.is_multiple_of(1 + (barren >> SKIP_SHIFT)) { None } else { self.best_at(feed, at, finder) };
+            let searched = skip == 0;
+            let mut chosen = if !searched {
+                skip -= 1;
+                None
+            } else if peeked_at == at {
+                peeked
+            } else {
+                self.best_at(feed, at, finder)
+            };
+            peeked_at = usize::MAX;
 
             finder.insert(feed, at);
 
             if let Some(current) = chosen
                 && current.len < MATCH_MAX_LEN
                 && at + 1 < to
-                && let Some(next) = self.best_at(feed, at + 1, finder)
-                && next.len > current.len + 1
             {
-                chosen = None;
+                let next = self.best_at(feed, at + 1, finder);
+                if next.is_some_and(|peek| peek.len > current.len + 1) {
+                    chosen = None;
+                    peeked_at = at + 1;
+                    peeked = next;
+                }
             }
 
             let chosen = chosen.filter(|m| m.len >= MATCH_MIN_LEN).map(|mut m| {
@@ -420,10 +478,14 @@ impl Encoder {
                 self.encode_literal(rc, feed, at)?;
                 at += 1;
                 barren += 1;
+                if searched {
+                    skip = (barren >> SKIP_SHIFT).min(SKIP_LIMIT);
+                }
                 continue;
             };
 
             barren = 0;
+            skip = 0;
 
             rc.bit(&mut self.model.is_match[match_index], 1)?;
             let len_symbol = found.len - MATCH_MIN_LEN;

@@ -141,10 +141,24 @@ fn permissions_and_timestamps_are_switched_separately() {
     assert!(modified(&restored) > 1_000_000_000 + 86_400, "times were restored with preserve_timestamps off");
 
     for path in [&file, &restored] {
-        let mut permissions = std::fs::metadata(path).unwrap().permissions();
-        permissions.set_readonly(false);
-        std::fs::set_permissions(path, permissions).unwrap();
+        make_writable(path);
     }
+}
+
+fn make_writable(path: &std::path::Path) {
+    let mut permissions = std::fs::metadata(path).unwrap().permissions();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = permissions.mode();
+        permissions.set_mode(mode | 0o200);
+    }
+    #[cfg(not(unix))]
+    #[allow(clippy::permissions_set_readonly_false)]
+    {
+        permissions.set_readonly(false);
+    }
+    std::fs::set_permissions(path, permissions).unwrap();
 }
 
 fn modified(path: &Path) -> u64 { std::fs::metadata(path).unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() }

@@ -100,14 +100,26 @@ fn a_read_only_file_still_gets_its_time() {
         assert!(fs::metadata(&restored).unwrap().permissions().readonly(), "{name}: the file should come back read-only");
         assert_close(name, mtime(&restored), FILE_TIME, if name.ends_with(".zip") { 2 } else { 0 });
 
-        let mut permissions = fs::metadata(&restored).unwrap().permissions();
-        permissions.set_readonly(false);
-        fs::set_permissions(&restored, permissions).unwrap();
+        make_writable(&restored);
     }
 
-    let mut permissions = fs::metadata(&file).unwrap().permissions();
-    permissions.set_readonly(false);
-    fs::set_permissions(&file, permissions).unwrap();
+    make_writable(&file);
+}
+
+fn make_writable(path: &std::path::Path) {
+    let mut permissions = std::fs::metadata(path).unwrap().permissions();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = permissions.mode();
+        permissions.set_mode(mode | 0o200);
+    }
+    #[cfg(not(unix))]
+    #[allow(clippy::permissions_set_readonly_false)]
+    {
+        permissions.set_readonly(false);
+    }
+    std::fs::set_permissions(path, permissions).unwrap();
 }
 
 #[test]
