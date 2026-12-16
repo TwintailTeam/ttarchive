@@ -82,7 +82,29 @@ pub enum ArchiveType {
 
 const ZIP_SUFFIXES: [&str; 18] = [".zip", ".zipx", ".krzip", ".gf", ".jar", ".war", ".ear", ".apk", ".epub", ".odt", ".ods", ".odp", ".docx", ".xlsx", ".pptx", ".whl", ".crx", ".xpi"];
 
-const TARBALL_SUFFIXES: [(&str, ArchiveType); 21] = [(".tar.gz", ArchiveType::TarGz), (".tar.gzip", ArchiveType::TarGz), (".tar.bz2", ArchiveType::TarBz2), (".tar.bz", ArchiveType::TarBz2), (".tar.xz", ArchiveType::TarXz), (".tar.zst", ArchiveType::TarZst), (".tar.zstd", ArchiveType::TarZst), (".tar.lzma", ArchiveType::TarLzma), (".tar.lz", ArchiveType::TarLz), (".tar.z", ArchiveType::TarZ), (".tgz", ArchiveType::TarGz), (".taz", ArchiveType::TarGz), (".tbz2", ArchiveType::TarBz2), (".tbz", ArchiveType::TarBz2), (".tb2", ArchiveType::TarBz2), (".txz", ArchiveType::TarXz), (".tzst", ArchiveType::TarZst), (".tlz", ArchiveType::TarLzma), (".tz", ArchiveType::TarZ), (".tarz", ArchiveType::TarZ), (".tar", ArchiveType::Tar)];
+const TARBALL_SUFFIXES: [(&str, ArchiveType); 21] = [
+    (".tar.gz", ArchiveType::TarGz),
+    (".tar.gzip", ArchiveType::TarGz),
+    (".tar.bz2", ArchiveType::TarBz2),
+    (".tar.bz", ArchiveType::TarBz2),
+    (".tar.xz", ArchiveType::TarXz),
+    (".tar.zst", ArchiveType::TarZst),
+    (".tar.zstd", ArchiveType::TarZst),
+    (".tar.lzma", ArchiveType::TarLzma),
+    (".tar.lz", ArchiveType::TarLz),
+    (".tar.z", ArchiveType::TarZ),
+    (".tgz", ArchiveType::TarGz),
+    (".taz", ArchiveType::TarGz),
+    (".tbz2", ArchiveType::TarBz2),
+    (".tbz", ArchiveType::TarBz2),
+    (".tb2", ArchiveType::TarBz2),
+    (".txz", ArchiveType::TarXz),
+    (".tzst", ArchiveType::TarZst),
+    (".tlz", ArchiveType::TarLzma),
+    (".tz", ArchiveType::TarZ),
+    (".tarz", ArchiveType::TarZ),
+    (".tar", ArchiveType::Tar),
+];
 
 impl ArchiveType {
     /// Every format this build knows, writable or not.
