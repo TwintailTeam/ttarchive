@@ -133,7 +133,11 @@ impl Table {
             return Err(Error::malformed("zstd FSE table description does not account for every state"));
         }
 
-        Ok((Table::from_counts(&counts, log)?, reader.consumed()))
+        let used = reader.consumed();
+        if used > data.len() {
+            return Err(Error::malformed("zstd FSE table description runs past its section"));
+        }
+        Ok((Table::from_counts(&counts, log)?, used))
     }
 }
 

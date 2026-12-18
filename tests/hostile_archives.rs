@@ -50,3 +50,19 @@ fn a_7z_folder_checksum_still_guards_its_only_file_when_the_substreams_carry_non
     let error = Archive::new(hostile("foldercrc_sub_nocrc_corrupt.7z")).extract_to(dir.join("out")).expect_err("the folder CRC does not match the data");
     assert!(matches!(error, Error::ChecksumMismatch { .. }), "{error}");
 }
+
+fn zstd_fails(name: &str) -> Error { ttarchive::codecs::zstd::decompress(&std::fs::read(hostile(name)).unwrap(), 0).expect_err(&format!("{name} should be refused")) }
+
+#[test]
+fn a_zstd_table_description_that_reads_past_its_section_is_an_error_rather_than_a_panic() {
+    for name in ["z_panic_seq.zst", "z_panic_huf.zst"] {
+        let error = zstd_fails(name);
+        assert!(matches!(error, Error::Malformed { .. }), "{name}: {error}");
+    }
+}
+
+#[test]
+fn zstd_four_stream_literals_too_short_to_split_are_an_error_rather_than_a_panic() {
+    let error = zstd_fails("z_panic_4streams0.zst");
+    assert!(matches!(error, Error::Malformed { .. }), "{error}");
+}

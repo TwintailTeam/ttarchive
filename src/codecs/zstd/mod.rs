@@ -17,6 +17,8 @@ const SKIPPABLE_MAGIC_HIGH: u32 = 0x184D_2A5F;
 const MAX_WINDOW: u64 = 1 << 31;
 const MAX_BLOCK: usize = 128 * 1024;
 
+const MIN_FOUR_STREAM_LITERALS: usize = 6;
+
 struct FrameHeader {
     window_size: u64,
     content_size: Option<u64>,
@@ -465,6 +467,10 @@ fn decode_four_literal_streams(data: &[u8], table: &huffman::Table, out: &mut [u
 
     let body = &data[6..];
     let fourth = body.len().checked_sub(first + second + third).ok_or_else(|| Error::malformed("zstd literal stream sizes exceed the section"))?;
+
+    if count < MIN_FOUR_STREAM_LITERALS {
+        return Err(Error::malformed("zstd four-stream literals regenerate too few bytes to fill four streams"));
+    }
 
     let per_stream = count.div_ceil(4);
     if per_stream * 3 > count {
