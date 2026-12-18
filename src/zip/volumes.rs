@@ -75,6 +75,13 @@ impl VolumeSet {
     pub fn discover(path: &Path) -> Result<Self> {
         let base = canonical_base(path);
 
+        // Volumes left over from an earlier, split archive of the same name
+        // are not part of an archive that says it is whole.
+        if stands_alone(&base) {
+            let len = crate::utils::io::named(fs::metadata(&base), &base)?.len();
+            return Ok(VolumeSet { paths: vec![base], layout: VolumeLayout::single(len) });
+        }
+
         if let Some(set) = discover_split(&base)? {
             return Ok(set);
         }
@@ -93,6 +100,18 @@ impl VolumeSet {
     pub fn is_multi_volume(&self) -> bool { self.paths.len() > 1 }
 
     pub fn open(&self) -> Result<SegmentedReader> { SegmentedReader::open(self.paths.clone(), self.layout.clone()) }
+}
+
+/// Whether the file at `base` is a complete archive by its own account: it
+/// ends in an end record that sits on volume zero and whose directory starts
+/// in the same file.
+fn stands_alone(base: &Path) -> bool {
+    let Ok(mut file) = File::open(base) else { return false };
+    let Ok(len) = file.metadata().map(|md| md.len()) else { return false };
+    match crate::zip::parsers::eocd::find(&mut file, &VolumeLayout::single(len)) {
+        Ok(directory) => directory.this_disk == 0 && directory.directory_disk == 0 && directory.total_disks <= 1,
+        Err(_) => false,
+    }
 }
 
 fn canonical_base(path: &Path) -> PathBuf {

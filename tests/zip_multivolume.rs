@@ -373,3 +373,26 @@ fn the_closing_records_name_the_volumes_they_and_the_directory_really_sit_on() {
     }
     assert!(rolled > 0, "the sweep should cross a volume boundary at least once");
 }
+
+#[test]
+fn volumes_left_by_an_earlier_split_do_not_hijack_a_whole_archive_of_the_same_name() {
+    let src = build_source("mv-stale-src");
+    let work = TempDir::new("mv-stale-work");
+    let archive = work.join("a.zip");
+
+    let split = Archive::new(&archive).set_volume_size(MIN_VOLUME_SIZE).create_from([src.path()]).unwrap();
+    assert!(split.volumes >= 3, "need a split archive to leave volumes behind");
+    let listed = Archive::new(&archive).entries().unwrap().len();
+
+    let whole = Archive::new(&archive).create_from([src.path()]).unwrap();
+    assert_eq!(whole.volumes, 1);
+    assert!(work.join("a.z01").exists(), "the stale volumes are still on disk for this test to mean anything");
+
+    assert_eq!(volume_files(&archive), vec![archive.clone()]);
+    assert_eq!(Archive::new(&archive).entries().unwrap().len(), listed);
+
+    let dest = TempDir::new("mv-stale-dest");
+    Archive::new(&archive).extract_to(dest.path()).unwrap();
+    let stem = src.path().file_name().unwrap().to_string_lossy().into_owned();
+    assert_eq!(snapshot(src.path()), snapshot(&dest.join(&stem)));
+}
