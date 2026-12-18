@@ -122,7 +122,7 @@ impl<R: Read> Lzma2Decoder<R> {
         let mut rc = RangeDecoder::with_buffer(&mut section, spare)?;
         let core = self.core.as_mut().expect("core was just created");
 
-        let outcome = core.decode(&mut rc, &mut self.window, limit);
+        let outcome = core.decode(&mut rc, &mut self.window, limit, limit);
         self.spare = rc.into_buffer();
 
         if outcome? == Stop::Marker {

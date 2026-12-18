@@ -868,3 +868,32 @@ fn the_xz_reader_rides_out_interrupted_reads() {
 
     assert!(got == data, "interrupted reads changed the output");
 }
+
+#[test]
+fn a_truncated_lzma_stream_never_decodes_to_anything_but_its_data() {
+    let data = common::compressible(200_000);
+    let packed = lzma::alone::compress_at(&data, 32, ttarchive::Level::Default).unwrap();
+    assert_eq!(&packed[5..13], &(data.len() as u64).to_le_bytes(), "the one-shot writer records the size, so no end marker follows");
+
+    let mut refused = 0;
+    for cut in 1..=96 {
+        match lzma::alone::decompress(&packed[..packed.len() - cut], data.len()) {
+            Ok(back) => assert!(back == data, "cutting {cut} bytes decoded to {} bytes that are not the original", back.len()),
+            Err(_) => refused += 1,
+        }
+    }
+    assert!(refused >= 90, "only the last few flushed bytes are ever unread; {refused} of 96 cuts were refused");
+}
+
+#[test]
+fn an_lzma_stream_cannot_produce_more_than_the_size_it_declares() {
+    let data = common::compressible(200_000);
+    let mut packed = lzma::alone::compress_at(&data, 32, ttarchive::Level::Default).unwrap();
+    for short in [199_993u64, 150_001, 7] {
+        packed[5..13].copy_from_slice(&short.to_le_bytes());
+        match lzma::alone::decompress(&packed, data.len()) {
+            Ok(back) => assert_eq!(back.len() as u64, short, "a stream declaring {short} bytes produced {}", back.len()),
+            Err(error) => assert!(matches!(error, ttarchive::Error::Malformed { .. }), "{error}"),
+        }
+    }
+}

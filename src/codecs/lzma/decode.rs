@@ -116,17 +116,20 @@ impl LzmaCore {
         self.reps = [0; 4];
     }
 
-    pub(crate) fn decode<R: Read>(&mut self, rc: &mut RangeDecoder<R>, window: &mut Window, limit: u64) -> Result<Stop> {
+    /// Decode until `limit` bytes have been produced in all, or the end
+    /// marker is met. No match may reach past `end`, the size the stream
+    /// declares; `limit` is only where this call pauses.
+    pub(crate) fn decode<R: Read>(&mut self, rc: &mut RangeDecoder<R>, window: &mut Window, limit: u64, end: u64) -> Result<Stop> {
         let mut hot = rc.hot();
-        let outcome = self.run(&mut hot, window, limit);
+        let outcome = self.run(&mut hot, window, limit, end);
         hot.commit();
         outcome
     }
 
-    fn run<R: Read>(&mut self, rc: &mut Hot<'_, R>, window: &mut Window, limit: u64) -> Result<Stop> {
+    fn run<R: Read>(&mut self, rc: &mut Hot<'_, R>, window: &mut Window, limit: u64, end: u64) -> Result<Stop> {
         while window.total() < limit {
             if rc.is_starved() {
-                return Err(Error::malformed("lzma stream ends before the size it declares"));
+                return Err(rc.starvation());
             }
             let pos_state = (window.total() as usize) & ((1 << self.props.pb) - 1);
             let match_index = (self.state << MAX_POS_BITS) + pos_state;
@@ -176,6 +179,9 @@ impl LzmaCore {
 
                 let distance = self.distance(rc, len);
                 if distance == END_MARKER {
+                    if rc.is_starved() {
+                        return Err(rc.starvation());
+                    }
                     return Ok(Stop::Marker);
                 }
                 if distance >= self.props.dict_size {
@@ -184,9 +190,16 @@ impl LzmaCore {
                 self.reps[0] = distance;
             }
 
-            window.copy_match(self.reps[0] + 1, len + MATCH_MIN_LEN)?;
+            let len = len + MATCH_MIN_LEN;
+            if len as u64 > end - window.total() {
+                return Err(Error::malformed("lzma match runs past the size the stream declares"));
+            }
+            window.copy_match(self.reps[0] + 1, len)?;
         }
 
+        if rc.is_starved() {
+            return Err(rc.starvation());
+        }
         Ok(Stop::Limit)
     }
 
@@ -297,7 +310,7 @@ impl<R: Read> Read for LzmaDecoder<R> {
                 None => self.window.total() + OUT_CHUNK as u64,
             };
 
-            if self.core.decode(&mut self.rc, &mut self.window, limit)? == Stop::Marker {
+            if self.core.decode(&mut self.rc, &mut self.window, limit, self.expected.unwrap_or(u64::MAX))? == Stop::Marker {
                 self.finished = true;
             }
         }

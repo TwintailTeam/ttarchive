@@ -24,9 +24,8 @@ pub(crate) struct RangeDecoder<R> {
     code: u32,
     exhausted: bool,
     synthetic: usize,
+    failure: Option<std::io::Error>,
 }
-
-const STARVED_AFTER: usize = 64;
 
 impl<R: Read> RangeDecoder<R> {
     pub(crate) fn new(inner: R) -> Result<Self> { RangeDecoder::with_buffer(inner, Vec::new().into_boxed_slice()) }
@@ -37,12 +36,26 @@ impl<R: Read> RangeDecoder<R> {
 
         let data = if buffer.len() == IN_BUF { buffer } else { vec![0u8; IN_BUF].into_boxed_slice() };
 
-        Ok(RangeDecoder { inner, data, pos: 0, filled: 0, total: 0, range: u32::MAX, code: u32::from_be_bytes([header[1], header[2], header[3], header[4]]), exhausted: false, synthetic: 0 })
+        Ok(RangeDecoder { inner, data, pos: 0, filled: 0, total: 0, range: u32::MAX, code: u32::from_be_bytes([header[1], header[2], header[3], header[4]]), exhausted: false, synthetic: 0, failure: None })
     }
 
     pub(crate) fn into_buffer(self) -> Box<[u8]> { self.data }
 
-    pub(crate) fn is_starved(&self) -> bool { self.synthetic > STARVED_AFTER }
+    /// Whether a byte has been asked for that the input did not have.
+    ///
+    /// A complete stream holds every byte its decoder reads: the encoder
+    /// flushes one for each the decoder is primed with. The zeros handed out
+    /// past the end only keep the hot loop free of error paths, and anything
+    /// decoded from them is not data.
+    pub(crate) fn is_starved(&self) -> bool { self.synthetic > 0 }
+
+    /// Why the input ran out: the read error that ended it, or truncation.
+    pub(crate) fn starvation(&mut self) -> Error {
+        match self.failure.take() {
+            Some(error) => Error::Io(error),
+            None => Error::malformed("lzma stream ends before the data it encodes"),
+        }
+    }
 
     pub(crate) fn consumed(&self) -> usize { HEADER_LEN + self.total - (self.filled - self.pos) }
 
@@ -81,7 +94,8 @@ impl<R: Read> RangeDecoder<R> {
                     return self.data[0];
                 }
                 Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(_) => {
+                Err(error) => {
+                    self.failure = Some(error);
                     self.exhausted = true;
                     self.synthetic += 1;
                     return 0;
@@ -119,6 +133,8 @@ impl<R: Read> Hot<'_, R> {
 
     #[inline(always)]
     pub(crate) fn is_starved(&self) -> bool { self.rc.is_starved() }
+
+    pub(crate) fn starvation(&mut self) -> Error { self.rc.starvation() }
 
     #[inline(always)]
     fn normalize(&mut self) {
