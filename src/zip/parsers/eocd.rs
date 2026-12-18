@@ -12,6 +12,9 @@ pub(crate) struct Directory {
     pub comment: Vec<u8>,
     pub zip64: bool,
     pub eocd_offset: u64,
+    /// Where the record that follows the directory was found: the Zip64 end
+    /// record when there is one, otherwise the end record itself.
+    pub directory_end: u64,
     pub this_disk: u32,
     pub directory_disk: u32,
     pub total_disks: u32,
@@ -51,7 +54,7 @@ pub(crate) fn find<R: Read + Seek>(reader: &mut R) -> Result<Directory> {
         return Ok(dir);
     }
 
-    Ok(Directory { offset: eocd.offset as u64, size: eocd.size as u64, entries: eocd.entries_total as u64, comment, zip64: false, eocd_offset, this_disk: eocd.disk as u32, directory_disk: eocd.directory_disk as u32, total_disks: eocd.disk as u32 + 1 })
+    Ok(Directory { offset: eocd.offset as u64, size: eocd.size as u64, entries: eocd.entries_total as u64, comment, zip64: false, eocd_offset, directory_end: eocd_offset, this_disk: eocd.disk as u32, directory_disk: eocd.directory_disk as u32, total_disks: eocd.disk as u32 + 1 })
 }
 
 fn locate_eocd(tail: &[u8], tail_base: u64, file_len: u64) -> Result<(Eocd, u64)> {
@@ -113,14 +116,32 @@ fn read_zip64<R: Read + Seek>(reader: &mut R, eocd_offset: u64, comment: Vec<u8>
         return Err(Error::malformed_at("zip64 end of central directory offset points past end of file", locator_offset));
     }
 
-    let mut buf = [0u8; 56];
-    reader.seek(SeekFrom::Start(zip64_eocd_offset))?;
+    // With data prepended to the archive every recorded offset is short by
+    // its length, this one included. The record normally sits right before
+    // its locator, so look there before giving up.
+    let mut buf = [0u8; ZIP64_EOCD_LEN];
+    let mut record_at = zip64_eocd_offset;
+    reader.seek(SeekFrom::Start(record_at))?;
     reader.read_exact(&mut buf)?;
 
-    let mut c = Cursor::new(&buf, zip64_eocd_offset);
-    if c.u32("zip64 eocd signature")? != ZIP64_EOCD_SIG {
-        return Err(Error::malformed_at("zip64 end of central directory signature missing", zip64_eocd_offset));
+    if buf[..4] != ZIP64_EOCD_SIG.to_le_bytes() {
+        let adjacent = locator_offset.checked_sub(ZIP64_EOCD_LEN as u64).filter(|at| *at > zip64_eocd_offset);
+        let moved = match adjacent {
+            Some(at) => {
+                reader.seek(SeekFrom::Start(at))?;
+                reader.read_exact(&mut buf)?;
+                buf[..4] == ZIP64_EOCD_SIG.to_le_bytes()
+            }
+            None => false,
+        };
+        if !moved {
+            return Err(Error::malformed_at("zip64 end of central directory signature missing", zip64_eocd_offset));
+        }
+        record_at = adjacent.unwrap_or(record_at);
     }
+
+    let mut c = Cursor::new(&buf, record_at);
+    c.u32("zip64 eocd signature")?;
     let _record_size = c.u64("zip64 eocd size")?;
     let _version_made_by = c.u16("version made by")?;
     let _version_needed = c.u16("version needed")?;
@@ -131,8 +152,10 @@ fn read_zip64<R: Read + Seek>(reader: &mut R, eocd_offset: u64, comment: Vec<u8>
     let size = c.u64("central directory size")?;
     let offset = c.u64("central directory offset")?;
 
-    Ok(Some(Directory { offset, size, entries, comment, zip64: true, eocd_offset, this_disk: disk, directory_disk, total_disks: total_disks.max(1) }))
+    Ok(Some(Directory { offset, size, entries, comment, zip64: true, eocd_offset, directory_end: record_at, this_disk: disk, directory_disk, total_disks: total_disks.max(1) }))
 }
+
+const ZIP64_EOCD_LEN: usize = 56;
 
 pub(crate) fn validate_range(offset: u64, size: u64, file_len: u64) -> Result<()> {
     let end = offset.checked_add(size).ok_or_else(|| Error::malformed("central directory offset plus size overflows"))?;

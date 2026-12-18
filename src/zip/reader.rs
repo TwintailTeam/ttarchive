@@ -9,14 +9,41 @@ use crate::utils::error::{Error, Result, Unsupported};
 use crate::utils::io::{CrcReader, SectionReader};
 use crate::utils::progress::Reporter;
 use crate::zip::parsers::{central, eocd, local};
-use crate::zip::spec::flags;
-use crate::zip::volumes::VolumeLayout;
+use crate::zip::spec::{CENTRAL_HEADER_SIG, flags};
+use crate::zip::volumes::{Scheme, VolumeLayout};
 
 pub struct ZipReader<R> {
     source: R,
     entries: Vec<Entry>,
     comment: Vec<u8>,
     layout: VolumeLayout,
+    prefix: u64,
+}
+
+/// How many bytes sit in front of the archive that its offsets do not count.
+///
+/// A self-extracting stub, a shebang line or any other file an archive was
+/// appended to moves everything without the offsets inside knowing. The gap
+/// between where the directory claims to end and where the record after it
+/// really is gives the length, accepted only if the directory is there.
+fn prefix_len<R: Read + Seek>(source: &mut R, directory: &eocd::Directory, recorded: u64) -> Result<u64> {
+    let Some(gap) = recorded.checked_add(directory.size).and_then(|end| directory.directory_end.checked_sub(end)).filter(|gap| *gap > 0) else {
+        return Ok(0);
+    };
+    if directory.entries == 0 || starts_central(source, recorded)? {
+        return Ok(0);
+    }
+    Ok(if starts_central(source, recorded + gap)? { gap } else { 0 })
+}
+
+fn starts_central<R: Read + Seek>(source: &mut R, at: u64) -> Result<bool> {
+    let mut signature = [0u8; 4];
+    source.seek(std::io::SeekFrom::Start(at))?;
+    match source.read_exact(&mut signature) {
+        Ok(()) => Ok(signature == CENTRAL_HEADER_SIG.to_le_bytes()),
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
+        Err(e) => Err(Error::Io(e)),
+    }
 }
 
 impl<R: Read + Seek> ZipReader<R> {
@@ -28,7 +55,9 @@ impl<R: Read + Seek> ZipReader<R> {
     pub fn with_layout(mut source: R, layout: VolumeLayout) -> Result<Self> {
         let directory = eocd::find(&mut source)?;
 
-        let directory_offset = layout.global_offset(directory.directory_disk, directory.offset)?;
+        let recorded = layout.global_offset(directory.directory_disk, directory.offset)?;
+        let prefix = if layout.scheme() == Scheme::Single { prefix_len(&mut source, &directory, recorded)? } else { 0 };
+        let directory_offset = recorded + prefix;
         eocd::validate_range(directory_offset, directory.size, layout.total_len())?;
 
         let mut buf = vec![0u8; directory.size as usize];
@@ -37,7 +66,7 @@ impl<R: Read + Seek> ZipReader<R> {
 
         let entries = central::parse_all(&buf, directory_offset, directory.entries)?;
 
-        Ok(ZipReader { source, entries, comment: directory.comment, layout })
+        Ok(ZipReader { source, entries, comment: directory.comment, layout, prefix })
     }
 
     pub fn layout(&self) -> &VolumeLayout { &self.layout }
@@ -81,7 +110,7 @@ impl<R: Read + Seek> ZipReader<R> {
 
         let zip = zip_detail(entry)?;
 
-        let header_offset = self.layout.global_offset(zip.disk_start, zip.local_header_offset)?;
+        let header_offset = self.layout.global_offset(zip.disk_start, zip.local_header_offset)?.checked_add(self.prefix).ok_or_else(|| Error::malformed("local header offset overflows"))?;
         let header = local::read_at(&mut self.source, header_offset)?;
 
         let compressed_size = if zip.has_data_descriptor() || header.compressed_size == 0 { zip.compressed_size } else { header.compressed_size };

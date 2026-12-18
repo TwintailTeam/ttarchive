@@ -33,3 +33,21 @@ fn a_directory_shorter_than_the_archive_declares_is_an_error_rather_than_a_short
     let error = Archive::new(&lying).entries().expect_err("one entry is missing from the directory");
     assert!(matches!(error, Error::Malformed { .. }), "{error}");
 }
+
+fn listing(archive: &std::path::Path) -> Vec<(String, u64)> { Archive::new(archive).entries().unwrap().into_iter().map(|entry| (entry.name, entry.size)).collect() }
+
+#[test]
+fn an_archive_with_data_prepended_reads_as_the_archive_it_was() {
+    let dir = TempDir::new("ziptol-prefix");
+    let (archive, bytes) = sample(&dir);
+
+    let mut stubbed = b"#!/bin/sh\nexec unzip -q \"$0\"\n".to_vec();
+    stubbed.extend_from_slice(&pseudo_random(70_000, 1));
+    stubbed.extend_from_slice(&bytes);
+    let stubbed = dir.write("stubbed.zip", &stubbed);
+
+    assert_eq!(listing(&stubbed), listing(&archive));
+
+    Archive::new(&stubbed).extract_to(dir.join("out")).unwrap();
+    assert_eq!(common::snapshot(&dir.join("out/src")), common::snapshot(&dir.join("src")));
+}
