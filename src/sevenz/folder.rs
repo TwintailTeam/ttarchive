@@ -133,6 +133,19 @@ impl Folder {
 
     pub fn packed_stream_at(&self, in_index: usize) -> Option<usize> { self.packed_indices.iter().position(|&i| i == in_index) }
 
+    pub fn is_encrypted(&self) -> bool { self.coders.iter().any(|coder| coder.codec == Codec::Aes256Sha256) }
+
+    /// What a failure to decode this folder means to the caller.
+    ///
+    /// 7zAES carries no check of its own, so a wrong key only shows as data
+    /// the next coder cannot read, or as a checksum that does not match.
+    pub fn explain(&self, error: Error) -> Error {
+        match error {
+            Error::Malformed { .. } | Error::ChecksumMismatch { .. } | Error::SizeMismatch { .. } if self.is_encrypted() => Error::WrongPassword,
+            other => other,
+        }
+    }
+
     pub fn is_linear(&self) -> bool { self.coders.iter().all(|coder| coder.in_streams == 1 && coder.out_streams == 1) }
 }
 

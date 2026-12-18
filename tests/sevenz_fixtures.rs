@@ -83,6 +83,18 @@ fn an_encrypted_fixture_needs_its_password_and_no_more() {
 }
 
 #[test]
+fn a_wrong_password_is_reported_as_one_rather_than_as_a_damaged_archive() {
+    let dir = TempDir::new("fx7-wrong");
+
+    for name in ["encrypted-data.7z", "encrypted-header.7z"] {
+        let options = ExtractOptions { password: Some(Password::from("not the password")), ..ExtractOptions::default() };
+        let error = sevenz::extract(&fixture(name), &dir.join(name), &options, &Reporter::disabled()).expect_err("the password is wrong");
+        assert!(matches!(error, ttarchive::Error::WrongPassword), "{name}: {error}");
+        assert!(error.needs_password(), "{name}: a caller should be able to ask again");
+    }
+}
+
+#[test]
 fn an_encrypted_header_hides_the_names_until_the_password_arrives() {
     assert!(sevenz::entries(&fixture("encrypted-header.7z"), None).is_err());
 

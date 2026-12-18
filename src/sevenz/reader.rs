@@ -51,7 +51,10 @@ impl<S: Source> SevenZReader<S> {
         let header = match header::read(&bytes, signature.header_at()?)? {
             RawHeader::Plain(header) => *header,
             RawHeader::Encoded(streams) => {
-                let decoded = decode_header(&source, &streams, password.as_ref())?;
+                let decoded = decode_header(&source, &streams, password.as_ref()).map_err(|error| match streams.folders.first() {
+                    Some(folder) => folder.explain(error),
+                    None => error,
+                })?;
                 match header::read(&decoded, 0)? {
                     RawHeader::Plain(header) => *header,
                     RawHeader::Encoded(_) => return Err(Error::malformed("7z encoded header decodes to another encoded header")),

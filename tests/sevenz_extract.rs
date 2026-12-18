@@ -173,7 +173,7 @@ fn an_encrypted_archive_extracts_with_its_password_and_writes_nothing_without_it
 }
 
 #[test]
-fn a_wrong_password_on_encrypted_data_fails_the_checksum_rather_than_writing_rubbish() {
+fn a_wrong_password_on_encrypted_data_is_reported_rather_than_written_as_rubbish() {
     if !have("7z") {
         return skip("7z");
     }
@@ -184,7 +184,7 @@ fn a_wrong_password_on_encrypted_data_fails_the_checksum_rather_than_writing_rub
 
     let options = ExtractOptions { password: Some(Password::from("wrong")), ..ExtractOptions::default() };
     let error = sevenz::extract(&archive, &dir.join("out"), &options, &Reporter::disabled()).unwrap_err();
-    assert!(matches!(error, ttarchive::Error::ChecksumMismatch { .. } | ttarchive::Error::Malformed { .. }), "{error}");
+    assert!(matches!(error, ttarchive::Error::WrongPassword), "{error}");
 }
 
 #[test]

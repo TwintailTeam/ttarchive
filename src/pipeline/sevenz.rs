@@ -111,7 +111,11 @@ pub fn extract(archive: &Path, dest: &Path, options: &ExtractOptions, reporter: 
         || Ok(vec![0u8; COPY_BUF]),
         |buffer, index| {
             let (folder, ref slots) = groups[index];
-            let mut stream = reader.folder_reader(folder)?;
+            let explain = |error: Error| match reader.header().streams.folders.get(folder) {
+                Some(folder) => folder.explain(error),
+                None => error,
+            };
+            let mut stream = reader.folder_reader(folder).map_err(explain)?;
             let mut at = 0u64;
 
             for &slot in slots {
@@ -120,13 +124,13 @@ pub fn extract(archive: &Path, dest: &Path, options: &ExtractOptions, reporter: 
                 let location = item.location.as_ref().expect("a grouped entry owns bytes");
 
                 if location.offset > at {
-                    discard(&mut stream, location.offset - at, buffer)?;
+                    discard(&mut stream, location.offset - at, buffer).map_err(explain)?;
                     at = location.offset;
                 }
 
                 if item.kind == EntryKind::Symlink {
                     let mut target = Vec::with_capacity(location.size.min(1 << 16) as usize);
-                    copy_entry(&mut stream, &mut target, location, &item.name, reporter, buffer)?;
+                    copy_entry(&mut stream, &mut target, location, &item.name, reporter, buffer).map_err(explain)?;
                     links.lock().unwrap_or_else(|p| p.into_inner()).push((slot, String::from_utf8_lossy(&target).into_owned()));
                     at += location.size;
                     continue;
@@ -134,7 +138,7 @@ pub fn extract(archive: &Path, dest: &Path, options: &ExtractOptions, reporter: 
 
                 let target = root.join(&item.path);
                 if !should_write(&target, options.overwrite)? {
-                    discard(&mut stream, location.size, buffer)?;
+                    discard(&mut stream, location.size, buffer).map_err(explain)?;
                     skipped.fetch_add(1, Ordering::Relaxed);
                     reporter.finish_entry();
                     at += location.size;
@@ -143,7 +147,7 @@ pub fn extract(archive: &Path, dest: &Path, options: &ExtractOptions, reporter: 
 
                 reporter.start_entry(&item.name);
                 let mut out = BufWriter::with_capacity(COPY_BUF, crate::utils::io::create(&target)?);
-                copy_entry(&mut stream, &mut out, location, &item.name, reporter, buffer)?;
+                copy_entry(&mut stream, &mut out, location, &item.name, reporter, buffer).map_err(explain)?;
                 out.flush()?;
                 drop(out);
 
