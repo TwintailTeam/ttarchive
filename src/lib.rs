@@ -539,11 +539,39 @@ impl Archive {
 
     /// Extract into a new directory named after the archive.
     ///
-    /// `photos.zip` extracts into `photos/`.
+    /// `photos.zip` extracts into `photos/`, and so do `photos.tar.gz` and
+    /// `photos.7z.001`.
     pub fn extract(self) -> Result<ExtractSummary> {
-        let stem = self.path.file_stem().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("extracted"));
-        let dest = self.path.parent().map_or(stem.clone(), |p| p.join(&stem));
+        let dest = self.default_destination();
         self.extract_to(dest)
+    }
+
+    /// Where [`Archive::extract`] unpacks: the archive's name without the
+    /// suffix that marks its format, beside the archive.
+    ///
+    /// The whole suffix goes, so `photos.tar.gz` and `photos.7z.001` both
+    /// give `photos`. A name with no suffix to drop gains `.extracted`, since
+    /// a directory cannot share the archive's own name.
+    fn default_destination(&self) -> PathBuf {
+        let name = self.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let lower = name.to_ascii_lowercase();
+
+        let mut kept = name.len();
+        if let Some((stem, digits)) = lower.rsplit_once('.')
+            && digits.len() >= 3
+            && digits.bytes().all(|b| b.is_ascii_digit())
+        {
+            kept = stem.len();
+        }
+
+        let known = TARBALL_SUFFIXES.iter().map(|(suffix, _)| *suffix).chain(ZIP_SUFFIXES).chain([".7z"]);
+        match known.filter(|suffix| lower[..kept].ends_with(suffix) && kept > suffix.len()).map(str::len).max() {
+            Some(suffix) => kept -= suffix,
+            None => kept = lower[..kept].rfind('.').filter(|at| *at > 0).unwrap_or(kept),
+        }
+
+        let stem = if kept == name.len() || kept == 0 { format!("{name}.extracted") } else { name[..kept].to_owned() };
+        self.path.with_file_name(stem)
     }
 
     /// Extract into `dest`, creating it if it is not there.
