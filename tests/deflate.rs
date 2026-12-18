@@ -107,6 +107,38 @@ fn higher_levels_compress_at_least_as_well() {
     assert!(best <= default, "best {best} should not exceed default {default}");
 }
 
+fn prose(len: usize) -> Vec<u8> {
+    const WORDS: [&str; 24] = ["archive", "entry", "header", "the", "of", "and", "stream", "block", "window", "length", "distance", "literal", "match", "table", "symbol", "code", "byte", "offset", "volume", "record", "a", "is", "in", "to"];
+
+    let mut state = 0x2545_f491u32;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        (state >> 8) as usize
+    };
+
+    let mut out = Vec::with_capacity(len + 16);
+    while out.len() < len {
+        out.extend_from_slice(WORDS[next() % WORDS.len()].as_bytes());
+        out.push(if next() % 11 == 0 { b'\n' } else { b' ' });
+    }
+    out.truncate(len);
+    out
+}
+
+#[test]
+fn the_lazy_levels_search_their_whole_hash_chain() {
+    let data = prose(600_000);
+    let fast = compress(&data, Level::Fast).len();
+    let default = compress(&data, Level::Default).len();
+    let best = compress(&data, Level::Best).len();
+
+    assert_eq!(decompress(&compress(&data, Level::Best), data.len()).unwrap(), data);
+    assert!(default * 100 < fast * 90, "default ({default}) should beat fast ({fast}) by a tenth on prose; a chain that loops on itself hides every older match");
+    assert!(best * 1000 < default * 990, "best ({best}) should find matches default ({default}) does not");
+}
+
 #[test]
 fn round_trips_multi_block_input() {
     let mut data = Vec::with_capacity(1_500_000);

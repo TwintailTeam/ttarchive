@@ -183,11 +183,14 @@ impl MatchFinder {
                 continue;
             };
 
+            let mut probed = 0usize;
             if self.config.lazy && len < self.config.nice_length && pos + 1 < hash_end {
                 let next_candidate = self.insert(data, pos + 1);
+                probed = 1;
                 if let Some((next_len, next_dist)) = self.find(data, pos + 1, len, next_candidate) {
                     out.push(Token::Literal(data[pos]));
                     pos += 1;
+                    probed = 0;
                     len = next_len;
                     dist = next_dist;
                 }
@@ -197,7 +200,7 @@ impl MatchFinder {
 
             let end = pos + len;
             if self.config.insert_all {
-                let mut p = pos + 1;
+                let mut p = pos + 1 + probed;
                 while p < end && p < hash_end {
                     self.insert(data, p);
                     p += 1;
