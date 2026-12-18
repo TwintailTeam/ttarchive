@@ -49,7 +49,7 @@ pub fn parse(data: &[u8]) -> Result<Attributes> {
         let digits = std::str::from_utf8(&data[at..at + space]).map_err(|_| Error::malformed("pax record length is not ascii"))?;
         let length: usize = digits.parse().map_err(|_| Error::malformed(format!("pax record length {digits:?} is not a number")))?;
 
-        if length <= space + 1 || at + length > data.len() {
+        if length <= space + 1 || length > data.len() - at {
             return Err(Error::malformed("pax record length is out of range"));
         }
 

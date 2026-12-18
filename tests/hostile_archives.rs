@@ -74,3 +74,12 @@ fn a_zstd_block_may_not_regenerate_more_than_its_frame_allows() {
         assert!(matches!(error, Error::Malformed { .. }), "{name}: {error}");
     }
 }
+
+#[test]
+fn malformed_tar_headers_are_errors_rather_than_panics() {
+    for name in ["a_paxlen.tar", "b_sparse10_short.tar", "c_size_max.tar", "c2_b256_max.tar"] {
+        let dir = common::TempDir::new("hostile-tar");
+        let error = Archive::new(hostile(name)).extract_to(dir.join("out")).expect_err(&format!("{name} should be refused"));
+        assert!(matches!(error, Error::Malformed { .. }), "{name}: {error}");
+    }
+}

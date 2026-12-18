@@ -111,6 +111,9 @@ pub(crate) fn from_data(data: &[u8], real_size: u64) -> Result<(Map, usize)> {
     map.validate()?;
 
     let used = at.div_ceil(BLOCK) * BLOCK;
+    if used > data.len() {
+        return Err(Error::malformed("a PAX 1.0 sparse entry ends inside the block holding its map"));
+    }
     Ok((map, used))
 }
 

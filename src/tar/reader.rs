@@ -137,6 +137,7 @@ impl<R: Read> TarReader<R> {
             }
 
             let head = header::parse(&block)?;
+            sane_size(head.size)?;
 
             match head.kind {
                 Kind::GnuLongName => {
@@ -193,7 +194,7 @@ impl<R: Read> TarReader<R> {
 
         let linkname = attributes.text("linkpath").or_else(|| long_link.map(|raw| String::from_utf8_lossy(&raw).into_owned())).unwrap_or_else(|| String::from_utf8_lossy(&head.linkname).into_owned());
 
-        let size = attributes.number("size").unwrap_or(head.size);
+        let size = sane_size(attributes.number("size").unwrap_or(head.size))?;
         let mtime = attributes.seconds("mtime").unwrap_or(head.mtime);
         let uid = attributes.number("uid").unwrap_or(head.uid) as u32;
         let gid = attributes.number("gid").unwrap_or(head.gid) as u32;
@@ -282,6 +283,13 @@ impl<R: Read> TarReader<R> {
         let stored = entry.stored_size();
         self.skip(stored + header::padding(stored) as u64)
     }
+}
+
+fn sane_size(size: u64) -> Result<u64> {
+    if size > i64::MAX as u64 {
+        return Err(Error::malformed(format!("tar entry claims {size} bytes, more than any file can hold")));
+    }
+    Ok(size)
 }
 
 fn strip_nul(mut raw: Vec<u8>) -> Vec<u8> {
