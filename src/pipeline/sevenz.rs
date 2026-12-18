@@ -73,13 +73,13 @@ pub fn extract(archive: &Path, dest: &Path, options: &ExtractOptions, reporter: 
     for item in &plan {
         match item.kind {
             EntryKind::Directory => {
-                create_directory(&root, &item.path)?;
+                create_directory(&root, &item.path, options.overwrite)?;
                 summary.directories += 1;
                 reporter.finish_entry();
             }
             _ => {
                 if let Some(parent) = item.path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                    create_directory(&root, parent)?;
+                    create_directory(&root, parent, options.overwrite)?;
                 }
             }
         }

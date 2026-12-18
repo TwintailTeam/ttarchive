@@ -131,7 +131,13 @@ pub(crate) fn check_destination(dest: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn create_directory(root: &Path, relative: &Path) -> Result<()> {
+/// Make `relative` a directory under `root`, creating what is missing.
+///
+/// A file standing where a directory is needed is replaced only under
+/// [`Overwrite::Always`]. The other two policies promise to leave existing
+/// files alone, so there the conflict is an error: nothing below that path
+/// could be extracted without deleting the file first.
+pub(crate) fn create_directory(root: &Path, relative: &Path, overwrite: Overwrite) -> Result<()> {
     let mut current = root.to_path_buf();
 
     for component in relative.components() {
@@ -145,9 +151,12 @@ pub(crate) fn create_directory(root: &Path, relative: &Path) -> Result<()> {
             Ok(md) if md.is_symlink() => {
                 return Err(Error::UnsafeEntryPath { name: current.display().to_string(), reason: PathRejection::SymlinkEscape });
             }
-            Ok(_) => {
+            Ok(_) if overwrite == Overwrite::Always => {
                 crate::utils::io::named(fs::remove_file(&current), &current)?;
                 crate::utils::io::named(fs::create_dir(&current), &current)?;
+            }
+            Ok(_) => {
+                return Err(Error::Io(std::io::Error::new(std::io::ErrorKind::AlreadyExists, format!("{} already exists and is not a directory", current.display()))));
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 crate::utils::io::named(fs::create_dir(&current), &current)?;

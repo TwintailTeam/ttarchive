@@ -779,7 +779,7 @@ pub fn extract(archive: &Path, dest: &Path, wrapper: Wrapper, options: &ExtractO
 
         match entry.meta.kind {
             EntryKind::Directory => {
-                layout::create_directory(&root, relative)?;
+                layout::create_directory(&root, relative, options.overwrite)?;
                 directories.push((relative.clone(), *index));
                 summary.directories += 1;
                 reporter.finish_entry();
@@ -792,7 +792,7 @@ pub fn extract(archive: &Path, dest: &Path, wrapper: Wrapper, options: &ExtractO
                     continue;
                 }
                 if let Some(parent) = relative.parent().filter(|p| !p.as_os_str().is_empty()) {
-                    layout::create_directory(&root, parent)?;
+                    layout::create_directory(&root, parent, options.overwrite)?;
                 }
                 if crate::platform::policy::symlink_target_escapes(&root, &target, &entry.linkname, &planned_links) {
                     if options.unsafe_entries == crate::pipeline::UnsafeEntries::Skip {
@@ -812,7 +812,7 @@ pub fn extract(archive: &Path, dest: &Path, wrapper: Wrapper, options: &ExtractO
 
             EntryKind::File => {
                 if let Some(parent) = relative.parent().filter(|p| !p.as_os_str().is_empty()) {
-                    layout::create_directory(&root, parent)?;
+                    layout::create_directory(&root, parent, options.overwrite)?;
                 }
                 if !layout::should_write(&target, options.overwrite)? {
                     summary.skipped += 1;
@@ -832,7 +832,7 @@ pub fn extract(archive: &Path, dest: &Path, wrapper: Wrapper, options: &ExtractO
         let source = root.join(&link_target);
 
         if let Some(parent) = relative.parent().filter(|p| !p.as_os_str().is_empty()) {
-            layout::create_directory(&root, parent)?;
+            layout::create_directory(&root, parent, options.overwrite)?;
         }
         if !layout::should_write(&path, options.overwrite)? {
             summary.skipped += 1;

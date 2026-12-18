@@ -97,3 +97,25 @@ fn an_entry_naming_the_archive_root_is_passed_over_rather_than_refused() {
     assert_eq!(summary.refused, 0);
     assert_eq!(common::snapshot(&dir.join("out")), common::snapshot(&dir.join("src")));
 }
+
+#[test]
+fn only_overwrite_always_replaces_a_file_that_stands_where_a_directory_is_needed() {
+    let dir = TempDir::new("ziptol-dirfile");
+    let (archive, _) = sample(&dir);
+
+    for policy in [ttarchive::Overwrite::Never, ttarchive::Overwrite::Error] {
+        let dest = dir.join(format!("{policy:?}"));
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(dest.join("src"), b"precious").unwrap();
+
+        let result = Archive::new(&archive).set_overwrite(policy).extract_to(&dest);
+        assert!(result.is_err(), "{policy:?}: the archive needs src/ to be a directory");
+        assert_eq!(std::fs::read(dest.join("src")).unwrap(), b"precious", "{policy:?} promises to leave existing files alone");
+    }
+
+    let dest = dir.join("always");
+    std::fs::create_dir_all(&dest).unwrap();
+    std::fs::write(dest.join("src"), b"in the way").unwrap();
+    Archive::new(&archive).extract_to(&dest).unwrap();
+    assert_eq!(common::snapshot(&dest.join("src")), common::snapshot(&dir.join("src")));
+}

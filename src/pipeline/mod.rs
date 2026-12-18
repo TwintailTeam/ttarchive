@@ -39,6 +39,9 @@ pub enum Overwrite {
     #[default]
     Always,
     /// Keep it and count the entry in [`ExtractSummary::skipped`].
+    ///
+    /// A file standing where the archive needs a directory is kept too, and
+    /// stops the extraction: nothing below it could be written otherwise.
     Never,
     /// Stop the extraction.
     Error,
