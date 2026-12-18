@@ -51,3 +51,30 @@ fn an_archive_with_data_prepended_reads_as_the_archive_it_was() {
     Archive::new(&stubbed).extract_to(dir.join("out")).unwrap();
     assert_eq!(common::snapshot(&dir.join("out/src")), common::snapshot(&dir.join("src")));
 }
+
+#[test]
+fn bytes_after_the_end_record_do_not_hide_the_archive() {
+    let dir = TempDir::new("ziptol-trailing");
+    let (archive, bytes) = sample(&dir);
+
+    for (label, tail) in [("padding", vec![0u8; 7]), ("text", b"\nsigned-off-by: nobody\n".to_vec()), ("block", pseudo_random(4096, 9))] {
+        let mut padded = bytes.clone();
+        padded.extend_from_slice(&tail);
+        let padded = dir.write(format!("{label}.zip"), &padded);
+
+        assert_eq!(listing(&padded), listing(&archive), "{label}");
+        Archive::new(&padded).extract_to(dir.join(label)).unwrap();
+        assert_eq!(common::snapshot(&dir.join(label).join("src")), common::snapshot(&dir.join("src")), "{label}");
+    }
+}
+
+#[test]
+fn a_file_that_only_mentions_the_end_signature_is_still_not_an_archive() {
+    let dir = TempDir::new("ziptol-notzip");
+    let mut bytes = pseudo_random(5_000, 2);
+    bytes.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
+    bytes.extend_from_slice(&pseudo_random(300, 3));
+
+    let error = Archive::new(dir.write("not.zip", &bytes)).set_type(ttarchive::ArchiveType::Zip).entries().expect_err("random bytes are not a zip");
+    assert!(matches!(error, Error::Malformed { .. }), "{error}");
+}

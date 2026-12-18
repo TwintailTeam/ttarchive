@@ -59,30 +59,39 @@ pub(crate) fn find<R: Read + Seek>(reader: &mut R) -> Result<Directory> {
 
 fn locate_eocd(tail: &[u8], tail_base: u64, file_len: u64) -> Result<(Eocd, u64)> {
     let sig = EOCD_SIG.to_le_bytes();
-    let mut search = tail;
 
-    loop {
-        let Some(pos) = rfind(search, &sig) else {
-            return Err(Error::malformed(
-                "no end of central directory signature found; not a ZIP archive \
-                 (or the archive is truncated)",
-            ));
-        };
+    // A record whose comment ends exactly at the end of the file is the
+    // normal case and wins outright. Failing that, take the last record that
+    // fits and whose directory lies before it: the archive has bytes after
+    // it (padding, a signature block), which every other reader shrugs off.
+    for exact in [true, false] {
+        let mut search = tail;
 
-        if search.len() - pos >= EOCD_LEN
-            && let Ok(eocd) = parse_eocd(&search[pos..])
-        {
+        while let Some(pos) = rfind(search, &sig) {
+            search = &search[..pos];
+
+            if tail.len() - pos < EOCD_LEN {
+                continue;
+            }
+            let Ok(eocd) = parse_eocd(&tail[pos..]) else { continue };
+
             let absolute = tail_base + pos as u64;
             let expected_end = absolute + EOCD_LEN as u64 + eocd.comment_len as u64;
 
-            if expected_end == file_len {
+            let fits = if exact { expected_end == file_len } else { expected_end < file_len && directory_precedes(&eocd, absolute) };
+            if fits {
                 return Ok((eocd, absolute));
             }
         }
-
-        search = &search[..pos];
     }
+
+    Err(Error::malformed(
+        "no end of central directory signature found; not a ZIP archive \
+         (or the archive is truncated)",
+    ))
 }
+
+fn directory_precedes(eocd: &Eocd, at: u64) -> bool { eocd.size == U32_MAX || eocd.offset == U32_MAX || eocd.offset as u64 + eocd.size as u64 <= at }
 
 fn parse_eocd(buf: &[u8]) -> Result<Eocd> {
     let mut c = Cursor::new(buf, 0);
