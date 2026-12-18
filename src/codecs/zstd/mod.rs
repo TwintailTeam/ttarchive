@@ -286,10 +286,11 @@ impl<R: Read> Reader<R> {
         let kind = (value >> 1) & 0x3;
         let size = (value >> 3) as usize;
 
-        let stored = if kind == 1 { 1 } else { size };
-        if stored > MAX_BLOCK {
-            return Err(Error::malformed(format!("zstd block claims {stored} bytes, past the format's limit")));
+        let limit = self.open.as_ref().map_or(MAX_BLOCK, |open| block_limit(open.window_size));
+        if size > limit {
+            return Err(Error::malformed(format!("zstd block claims {size} bytes, past the {limit} its frame allows")));
         }
+        let stored = if kind == 1 { 1 } else { size };
 
         let mut body = std::mem::take(&mut self.scratch);
         body.clear();
@@ -368,9 +369,15 @@ impl<R: Read> Read for Reader<R> {
     }
 }
 
+fn block_limit(window_size: u64) -> usize { window_size.min(MAX_BLOCK as u64) as usize }
+
 fn decode_compressed_block(body: &[u8], out: &mut Window, frame: &mut Frame, window_size: u64) -> Result<()> {
+    let limit = block_limit(window_size);
     let (literals, used) = decode_literals(body, frame)?;
-    let mut target = sequences::Target { out, window_size };
+    if literals.len() > limit {
+        return Err(Error::malformed(format!("zstd literals regenerate {} bytes, past the {limit} a block may hold", literals.len())));
+    }
+    let mut target = sequences::Target { out, window_size, limit };
     sequences::execute(&body[used..], &literals, &mut target, &mut frame.tables, &mut frame.repeats)
 }
 

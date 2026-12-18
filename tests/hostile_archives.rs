@@ -66,3 +66,11 @@ fn zstd_four_stream_literals_too_short_to_split_are_an_error_rather_than_a_panic
     let error = zstd_fails("z_panic_4streams0.zst");
     assert!(matches!(error, Error::Malformed { .. }), "{error}");
 }
+
+#[test]
+fn a_zstd_block_may_not_regenerate_more_than_its_frame_allows() {
+    for name in ["z_bomb_1g.zst", "z_rle_big.zst", "z_rlelit_big.zst"] {
+        let error = zstd_fails(name);
+        assert!(matches!(error, Error::Malformed { .. }), "{name}: {error}");
+    }
+}

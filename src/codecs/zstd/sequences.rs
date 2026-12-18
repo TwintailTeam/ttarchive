@@ -84,11 +84,14 @@ fn take_table(mode: Mode, data: &[u8], offset: &mut usize, kept: &mut Option<Tab
 pub(crate) struct Target<'a> {
     pub(crate) out: &'a mut Window,
     pub(crate) window_size: u64,
+    pub(crate) limit: usize,
 }
 
 pub(crate) fn execute(data: &[u8], literals: &[u8], target: &mut Target<'_>, tables: &mut Tables, repeats: &mut [u32; 3]) -> Result<()> {
-    let Target { out, window_size } = target;
+    let Target { out, window_size, limit } = target;
     let window_size = *window_size;
+    let limit = *limit as u64;
+    let mut produced = 0u64;
     let (count, mut offset) = sequence_count(data)?;
 
     if count == 0 {
@@ -138,6 +141,11 @@ pub(crate) fn execute(data: &[u8], literals: &[u8], target: &mut Target<'_>, tab
         let match_length = MATCH_LENGTH_BASE[match_code] as u64 + bits.bits(MATCH_LENGTH_EXTRA[match_code] as u32);
         let literal_length = LITERAL_LENGTH_BASE[literal_code] as u64 + bits.bits(LITERAL_LENGTH_EXTRA[literal_code] as u32);
 
+        produced += literal_length + match_length;
+        if produced > limit {
+            return Err(Error::malformed(format!("zstd block regenerates more than the {limit} bytes its frame allows")));
+        }
+
         let distance = resolve_offset(raw_offset, literal_length, repeats)?;
 
         let piece = Piece { literal_length: literal_length as usize, distance, match_length: match_length as usize };
@@ -150,7 +158,11 @@ pub(crate) fn execute(data: &[u8], literals: &[u8], target: &mut Target<'_>, tab
         }
     }
 
-    out.extend(&literals[literal_pos..]);
+    let rest = &literals[literal_pos..];
+    if produced + rest.len() as u64 > limit {
+        return Err(Error::malformed(format!("zstd block regenerates more than the {limit} bytes its frame allows")));
+    }
+    out.extend(rest);
     Ok(())
 }
 
