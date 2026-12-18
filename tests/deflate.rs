@@ -227,6 +227,45 @@ fn rejects_truncated_streams() {
 }
 
 #[test]
+fn every_proper_prefix_of_a_stream_is_rejected() {
+    let mut inputs: Vec<Vec<u8>> = vec![b"hello world, hello world".to_vec(), b"a".to_vec(), vec![0u8; 3000], prose(5_000)];
+    inputs.push((0..=255u8).cycle().take(2_000).collect());
+
+    for input in &inputs {
+        for level in [Level::None, Level::Fast, Level::Default, Level::Best] {
+            let whole = compress(input, level);
+            assert_eq!(decompress(&whole, input.len()).unwrap(), *input);
+
+            for cut in 0..whole.len() {
+                assert!(decompress(&whole[..cut], 0).is_err(), "{level:?}: {} of {} bytes decoded as if the stream were whole", cut, whole.len());
+            }
+        }
+    }
+
+    let fixed = [0x03u8];
+    assert!(decompress(&fixed, 0).is_err(), "seven zero bits past the end are not an end-of-block code");
+}
+
+#[test]
+fn the_reader_accounts_for_exactly_the_bytes_the_stream_used() {
+    let stream = [0x03u8, 0x00, 0xAA, 0xBB];
+    let mut reader = InflateReader::new(&stream[..]);
+    let mut out = Vec::new();
+    reader.read_to_end(&mut out).unwrap();
+
+    assert!(out.is_empty());
+    assert_eq!(reader.consumed(), 2, "the empty fixed block ends in the second byte");
+    let (_, rest) = reader.into_parts();
+    assert_eq!(rest, [0xAA, 0xBB], "what follows the stream is handed back untouched");
+
+    let alone = [0x03u8, 0x00];
+    let mut reader = InflateReader::new(&alone[..]);
+    reader.read_to_end(&mut out).unwrap();
+    assert_eq!(reader.consumed(), 2);
+    assert!(reader.into_parts().1.is_empty(), "padding the reader invented is not input to hand back");
+}
+
+#[test]
 fn rejects_reserved_block_type() {
     assert!(decompress(&[0b0000_0111], 0).is_err());
 }

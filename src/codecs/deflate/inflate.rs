@@ -106,6 +106,8 @@ impl<R: Read> InflateReader<R> {
     pub fn into_inner(self) -> R { self.inner }
 
     pub fn into_parts(mut self) -> (R, Vec<u8>) {
+        self.bit_count -= self.padding;
+        self.padding = 0;
         let partial = self.bit_count % 8;
         self.bit_buf >>= partial;
         self.bit_count -= partial;
@@ -123,7 +125,7 @@ impl<R: Read> InflateReader<R> {
 
     pub fn is_finished(&self) -> bool { self.state == State::Done && self.out_read == self.out_len }
 
-    pub fn consumed(&self) -> usize { self.in_total - (self.in_end - self.in_pos) - (self.bit_count / 8) as usize }
+    pub fn consumed(&self) -> usize { self.in_total - (self.in_end - self.in_pos) - ((self.bit_count - self.padding) / 8) as usize }
 
     fn fill_input(&mut self) -> Result<()> {
         if self.input_eof {
@@ -188,10 +190,20 @@ impl<R: Read> InflateReader<R> {
         Ok(())
     }
 
+    /// Consume `n` bits that `need` made available.
+    ///
+    /// Past the end of the input `need` pads the buffer with zero bits, so
+    /// that a symbol near the end can be looked up at full width. Those bits
+    /// sit above the real ones and may be looked at but never used: a stream
+    /// that needs them is truncated, however well the zeros happen to decode.
     #[inline]
-    fn drop_bits(&mut self, n: u32) {
+    fn drop_bits(&mut self, n: u32) -> Result<()> {
         self.bit_buf >>= n;
         self.bit_count -= n;
+        if self.bit_count < self.padding {
+            return Err(Error::malformed("truncated deflate stream: the input ends before its last block does"));
+        }
+        Ok(())
     }
 
     #[inline]
@@ -201,21 +213,21 @@ impl<R: Read> InflateReader<R> {
         }
         self.need(n)?;
         let v = (self.bit_buf & ((1u64 << n) - 1)) as u32;
-        self.drop_bits(n);
+        self.drop_bits(n)?;
         Ok(v)
     }
 
     #[inline]
-    fn align_to_byte(&mut self) {
+    fn align_to_byte(&mut self) -> Result<()> {
         let extra = self.bit_count % 8;
-        self.drop_bits(extra);
+        self.drop_bits(extra)
     }
 
     #[inline]
     fn decode_symbol(&mut self, decoder: &Decoder) -> Result<u16> {
         self.need(MAX_BITS as u32)?;
         let (symbol, used) = decoder.decode(self.bit_buf)?;
-        self.drop_bits(used);
+        self.drop_bits(used)?;
         Ok(symbol)
     }
 
@@ -230,7 +242,7 @@ impl<R: Read> InflateReader<R> {
 
         match btype {
             0 => {
-                self.align_to_byte();
+                self.align_to_byte()?;
                 let len = self.bits(16)? as u16;
                 let nlen = self.bits(16)? as u16;
                 if len != !nlen {
@@ -324,7 +336,7 @@ impl<R: Read> InflateReader<R> {
             if self.bit_count >= 8 {
                 self.out[self.out_len] = (self.bit_buf & 0xff) as u8;
                 self.out_len += 1;
-                self.drop_bits(8);
+                self.drop_bits(8)?;
                 remaining -= 1;
                 continue;
             }
