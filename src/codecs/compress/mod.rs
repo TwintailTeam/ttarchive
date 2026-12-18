@@ -100,13 +100,14 @@ pub struct Reader<R> {
     input: Vec<u8>,
     bit_pos: usize,
     dropped_bits: usize,
+    run_start: usize,
     out: Vec<u8>,
     read: usize,
     finished: bool,
 }
 
 impl<R: Read> Reader<R> {
-    pub fn new(inner: R) -> Self { Reader { inner, state: None, input: Vec::new(), bit_pos: 0, dropped_bits: 0, out: Vec::new(), read: 0, finished: false } }
+    pub fn new(inner: R) -> Self { Reader { inner, state: None, input: Vec::new(), bit_pos: 0, dropped_bits: 0, run_start: 0, out: Vec::new(), read: 0, finished: false } }
 
     fn have(&mut self, bits: usize) -> Result<bool> {
         loop {
@@ -149,6 +150,20 @@ impl<R: Read> Reader<R> {
         Ok(())
     }
 
+    /// Close a run of codes of one width, at a clear code or when the
+    /// width grows.
+    ///
+    /// compress writes codes eight at a time and pads the last group of a
+    /// run, so the next run starts on a group boundary. The groups count
+    /// from where the run began, not from the start of the stream: the two
+    /// only agree while every run so far has been a whole number of groups.
+    fn end_run(&mut self, width: usize) {
+        let absolute = self.dropped_bits + self.bit_pos;
+        let next = self.run_start + skip_to_group(absolute - self.run_start, width as u32);
+        self.bit_pos = next - self.dropped_bits;
+        self.run_start = next;
+    }
+
     fn produce(&mut self) -> Result<()> {
         if self.state.is_none() {
             return self.header();
@@ -166,9 +181,8 @@ impl<R: Read> Reader<R> {
 
             let state = self.state.as_mut().expect("the header was read");
             if state.block_mode && code == CLEAR {
-                let absolute = self.dropped_bits + self.bit_pos;
-                self.bit_pos = skip_to_group(absolute, width as u32) - self.dropped_bits;
                 state.clear();
+                self.end_run(width);
                 continue;
             }
 
@@ -176,6 +190,10 @@ impl<R: Read> Reader<R> {
             let result = state.step(code, &mut out);
             self.out = out;
             result?;
+
+            if self.state.as_ref().is_some_and(|state| state.width as usize != width) {
+                self.end_run(width);
+            }
         }
 
         self.compact();

@@ -897,3 +897,25 @@ fn an_lzma_stream_cannot_produce_more_than_the_size_it_declares() {
         }
     }
 }
+
+#[test]
+fn compress_output_decodes_at_every_code_width_it_can_be_asked_for() {
+    if !have("compress") {
+        return common::skip("compress");
+    }
+
+    let dir = common::TempDir::new("z-widths");
+    let mut data = common::compressible(250_000);
+    data.extend_from_slice(&common::pseudo_random(120_000, 4));
+    data.extend_from_slice(&common::compressible(250_000));
+    data.extend_from_slice(&vec![0u8; 60_000]);
+    dir.write("mixed.bin", &data);
+
+    for bits in 10..=16 {
+        let out = Command::new(common::resolve("compress")).args(["-b", &bits.to_string(), "-c", "mixed.bin"]).current_dir(dir.path()).output().expect("compress");
+        assert!(!out.stdout.is_empty(), "compress -b {bits} wrote nothing: {}", String::from_utf8_lossy(&out.stderr));
+
+        let back = compress::decompress(&out.stdout, data.len()).unwrap_or_else(|e| panic!("-b {bits}: {e}"));
+        assert!(back == data, "-b {bits}: decoded to {} bytes that are not the original", back.len());
+    }
+}
