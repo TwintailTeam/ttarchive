@@ -340,3 +340,36 @@ fn an_info_zip_split_set_with_a_zip64_end_record_reads() {
     Archive::new(dir.join("set/a.zip")).extract_to(dir.join("out")).unwrap();
     assert_eq!(snapshot(&dir.join("out/src")), snapshot(&dir.join("src")));
 }
+
+#[test]
+fn the_closing_records_name_the_volumes_they_and_the_directory_really_sit_on() {
+    let dir = TempDir::new("zipmv-boundary");
+    for index in 0..6u32 {
+        dir.write(format!("src/f{index}.bin"), pseudo_random(30_000 + index as usize * 1_000, index + 1));
+    }
+
+    let mut rolled = 0;
+    for pad in (65_200..66_900).step_by(13) {
+        dir.write("src/pad.bin", pseudo_random(pad, 99));
+        let archive = dir.join(format!("p{pad}/a.zip"));
+        fs::create_dir_all(archive.parent().unwrap()).unwrap();
+        Archive::new(&archive).set_level(ttarchive::Level::None).set_volume_size(MIN_VOLUME_SIZE).create_from([dir.join("src")]).unwrap();
+
+        let volumes = volume_files(&archive);
+        let last = fs::read(volumes.last().unwrap()).unwrap();
+        let end = last.windows(4).rposition(|w| w == [0x50, 0x4b, 0x05, 0x06]).expect("an end record on the last volume");
+        let field16 = |at: usize| u16::from_le_bytes([last[end + at], last[end + at + 1]]) as usize;
+        let directory_at = u32::from_le_bytes(last[end + 16..end + 20].try_into().unwrap()) as usize;
+
+        assert_eq!(field16(4), volumes.len() - 1, "pad {pad}: the end record must name the volume it is on");
+        assert!(end >= 20, "pad {pad}: Info-ZIP reads the 20 bytes before the end record, so it cannot start a volume");
+
+        let holder = fs::read(&volumes[field16(6)]).unwrap();
+        assert_eq!(holder.get(directory_at..directory_at + 4), Some(&[0x50, 0x4b, 0x01, 0x02][..]), "pad {pad}: no directory at volume {} offset {directory_at}", field16(6));
+        rolled += usize::from(directory_at == 0);
+
+        assert_eq!(Archive::new(&archive).entries().unwrap().iter().filter(|entry| entry.is_file()).count(), 7, "pad {pad}");
+        fs::remove_dir_all(archive.parent().unwrap()).unwrap();
+    }
+    assert!(rolled > 0, "the sweep should cross a volume boundary at least once");
+}

@@ -369,10 +369,16 @@ impl<S: Sink> ZipWriter<S> {
         let records = std::mem::take(&mut self.records);
 
         let directory_offset = self.sink.offset();
-        let (directory_disk, directory_local) = self.sink.get_mut().locate(directory_offset);
         let mut entries_on_last_disk = 0u64;
+        let mut counted_disk = 0u32;
 
-        for record in &records {
+        // Info-ZIP looks for a Zip64 locator in the twenty bytes before the
+        // end record and gives up on the archive if the end record starts a
+        // volume. Placing the last header with room for the closing records
+        // behind it keeps them together.
+        let closing_room = 22 + self.comment.len() as u64 + ZIP64_END_LEN;
+
+        for (index, record) in records.iter().enumerate() {
             let need = Zip64Need { uncompressed_size: record.uncompressed_size >= U32_MAX as u64, compressed_size: record.compressed_size >= U32_MAX as u64, local_header_offset: record.local_header_offset >= U32_MAX as u64, disk_start: false };
 
             let mut extra_field = Vec::new();
@@ -388,7 +394,8 @@ impl<S: Sink> ZipWriter<S> {
             let zip64 = !need.is_empty();
 
             let mut header = Vec::with_capacity(46 + record.raw_name.len() + extra_field.len());
-            self.sink.get_mut().begin_record(header.capacity() as u64)?;
+            let room = header.capacity() as u64 + if index + 1 == records.len() { closing_room } else { 0 };
+            self.sink.get_mut().begin_record(room)?;
             put_u32(&mut header, CENTRAL_HEADER_SIG);
             put_u16(&mut header, make_version_made_by(host_system(), 63));
             put_u16(&mut header, version_needed(record.method, zip64, record.aes.is_some()));
@@ -413,29 +420,40 @@ impl<S: Sink> ZipWriter<S> {
             self.sink.write_all(&header)?;
 
             let (disk_here, _) = self.sink.get_mut().locate(before);
-            let last_disk = self.sink.get_mut().disks().saturating_sub(1);
-            if disk_here == last_disk {
-                entries_on_last_disk += 1;
-            } else {
+            if disk_here != counted_disk {
+                counted_disk = disk_here;
                 entries_on_last_disk = 0;
             }
+            entries_on_last_disk += 1;
         }
 
         let directory_size = self.sink.offset() - directory_offset;
         let count = records.len() as u64;
         self.records = records;
 
-        let last_disk = self.sink.get_mut().disks().saturating_sub(1);
+        // The records that close the archive name the volume they sit on and
+        // the volume the directory starts on, so both are read only once the
+        // closing records have their place. Asking for room for all of them
+        // at once keeps them on one volume, and whether Zip64 is needed is
+        // judged as if that had already cost a volume.
+        let (_, local_before) = self.sink.get_mut().locate(directory_offset);
+        let needs_zip64 = count > U16_MAX as u64 || directory_size >= U32_MAX as u64 || local_before >= U32_MAX as u64 || self.sink.get_mut().disks() >= U16_MAX as u32;
 
-        let needs_zip64 = count > U16_MAX as u64 || directory_size >= U32_MAX as u64 || directory_local >= U32_MAX as u64 || last_disk >= U16_MAX as u32;
+        let mut eocd = Vec::with_capacity(22 + self.comment.len());
+        let closing = eocd.capacity() as u64 + if needs_zip64 { ZIP64_END_LEN } else { 0 };
+        self.sink.get_mut().begin_record(closing)?;
+
+        let last_disk = self.sink.get_mut().disks().saturating_sub(1);
+        let (directory_disk, directory_local) = self.sink.get_mut().locate(directory_offset);
+        if counted_disk != last_disk {
+            entries_on_last_disk = 0;
+        }
 
         if needs_zip64 {
             let directory = Directory { offset: directory_local, size: directory_size, count, count_this_disk: entries_on_last_disk, directory_disk, last_disk };
             self.write_zip64_end(&directory)?;
         }
 
-        let mut eocd = Vec::with_capacity(22 + self.comment.len());
-        self.sink.get_mut().begin_record(eocd.capacity() as u64)?;
         put_u32(&mut eocd, EOCD_SIG);
         put_u16(&mut eocd, saturate16(last_disk as u64));
         put_u16(&mut eocd, saturate16(directory_disk as u64));
@@ -456,8 +474,7 @@ impl<S: Sink> ZipWriter<S> {
         let record_offset = self.sink.offset();
         let (record_disk, record_local) = self.sink.get_mut().locate(record_offset);
 
-        let mut buf = Vec::with_capacity(76);
-        self.sink.get_mut().begin_record(76)?;
+        let mut buf = Vec::with_capacity(ZIP64_END_LEN as usize);
         put_u32(&mut buf, ZIP64_EOCD_SIG);
         put_u64(&mut buf, 44);
         put_u16(&mut buf, make_version_made_by(host_system(), 63));
@@ -478,6 +495,9 @@ impl<S: Sink> ZipWriter<S> {
         Ok(())
     }
 }
+
+/// The Zip64 end record and its locator, written as one piece.
+const ZIP64_END_LEN: u64 = 76;
 
 struct LocalHeaderValues {
     method: Method,
