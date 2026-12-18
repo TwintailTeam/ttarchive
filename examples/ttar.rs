@@ -274,6 +274,10 @@ fn extract(archive: Archive, args: &Args, rest: &[String]) -> Result<(), Failure
 
 fn list(archive: Archive, args: &Args) -> Result<(), Failure> {
     let long = args.has("--long");
+    let archive = match args.value("--password") {
+        Some(password) => archive.set_password(password),
+        None => archive,
+    };
     let entries = archive.entries()?;
 
     let mut files = 0u64;
