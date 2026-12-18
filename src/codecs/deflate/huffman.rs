@@ -16,6 +16,7 @@ pub(crate) struct Decoder {
     fast: Box<[Entry]>,
     counts: [u16; MAX_BITS + 1],
     symbols: Box<[u16]>,
+    complete: bool,
 }
 
 impl Decoder {
@@ -38,8 +39,13 @@ impl Decoder {
             }
         }
 
+        // An incomplete set is legal in exactly two shapes, the ones zlib
+        // accepts: no codes at all, which a block of nothing but literals
+        // uses for its distances, and a single code of one bit. Using a code
+        // the table does not have is caught when it is decoded.
         let total_codes: u32 = counts[1..=MAX_BITS].iter().map(|&c| c as u32).sum();
-        if left > 0 && total_codes != 1 {
+        let lone_bit = total_codes == 1 && counts[1] == 1;
+        if left > 0 && total_codes != 0 && !lone_bit {
             return Err(Error::malformed("incomplete huffman code table"));
         }
 
@@ -80,8 +86,11 @@ impl Decoder {
             code = (code + count as u32) << 1;
         }
 
-        Ok(Decoder { fast, counts, symbols })
+        Ok(Decoder { fast, counts, symbols, complete: left == 0 })
     }
+
+    /// Whether every bit pattern decodes to a symbol.
+    pub(crate) fn is_complete(&self) -> bool { self.complete }
 
     #[inline]
     pub(crate) fn decode(&self, bits: u64) -> Result<(u16, u32)> {

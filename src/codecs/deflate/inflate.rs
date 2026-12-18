@@ -281,6 +281,9 @@ impl<R: Read> InflateReader<R> {
             code_lengths[slot] = self.bits(3)? as u8;
         }
         let code_decoder = Decoder::new(&code_lengths)?;
+        if !code_decoder.is_complete() {
+            return Err(Error::malformed("incomplete code-length code table"));
+        }
 
         let total = hlit + hdist;
         let mut lengths = vec![0u8; total];
@@ -326,6 +329,9 @@ impl<R: Read> InflateReader<R> {
             return Err(Error::malformed("no end-of-block code in dynamic block"));
         }
 
+        if lengths[256] == 0 {
+            return Err(Error::malformed("deflate block has no end-of-block code"));
+        }
         self.literal = Some(Decoder::new(&lengths[..hlit])?);
         self.distance = Some(Decoder::new(&lengths[hlit..])?);
         Ok(())

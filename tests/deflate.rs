@@ -265,6 +265,16 @@ fn the_reader_accounts_for_exactly_the_bytes_the_stream_used() {
     assert!(reader.into_parts().1.is_empty(), "padding the reader invented is not input to hand back");
 }
 
+fn edge(name: &str) -> Vec<u8> { fs::read(fixture_dir().join("edge").join(name)).unwrap() }
+
+#[test]
+fn incomplete_distance_sets_are_judged_the_way_zlib_judges_them() {
+    assert_eq!(decompress(&edge("no_dist.deflate"), 0).unwrap(), b"aaaa", "a block of literals needs no distance codes at all");
+    assert_eq!(decompress(&edge("only_eob_no_dist.deflate"), 0).unwrap(), b"");
+    assert_eq!(decompress(&edge("single_dist_len1.deflate"), 0).unwrap(), b"aaaa", "one distance code of one bit is the other legal incomplete set");
+    assert!(decompress(&edge("single_dist_len2.deflate"), 0).is_err(), "a lone code of two bits is not a prefix code zlib accepts");
+}
+
 #[test]
 fn rejects_reserved_block_type() {
     assert!(decompress(&[0b0000_0111], 0).is_err());
