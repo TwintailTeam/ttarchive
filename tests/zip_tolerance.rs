@@ -1,0 +1,35 @@
+mod common;
+
+use std::path::PathBuf;
+
+use common::{TempDir, compressible, pseudo_random};
+use ttarchive::{Archive, Error};
+
+fn sample(dir: &TempDir) -> (PathBuf, Vec<u8>) {
+    dir.write("src/prose.txt", compressible(40_000));
+    dir.write("src/noise.bin", pseudo_random(9_000, 5));
+    dir.write("src/empty.txt", b"");
+
+    let archive = dir.join("sample.zip");
+    Archive::new(&archive).create_from([dir.join("src")]).unwrap();
+    let bytes = std::fs::read(&archive).unwrap();
+    (archive, bytes)
+}
+
+fn end_record(bytes: &[u8]) -> usize { bytes.windows(4).rposition(|w| w == [0x50, 0x4b, 0x05, 0x06]).expect("an end of central directory record") }
+
+#[test]
+fn a_directory_shorter_than_the_archive_declares_is_an_error_rather_than_a_short_listing() {
+    let dir = TempDir::new("ziptol-count");
+    let (_, mut bytes) = sample(&dir);
+
+    let end = end_record(&bytes);
+    let declared = u16::from_le_bytes([bytes[end + 10], bytes[end + 11]]);
+    for field in [end + 8, end + 10] {
+        bytes[field..field + 2].copy_from_slice(&(declared + 1).to_le_bytes());
+    }
+
+    let lying = dir.write("lying.zip", &bytes);
+    let error = Archive::new(&lying).entries().expect_err("one entry is missing from the directory");
+    assert!(matches!(error, Error::Malformed { .. }), "{error}");
+}

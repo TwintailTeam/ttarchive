@@ -20,6 +20,13 @@ pub(crate) fn parse_all(buf: &[u8], base: u64, expected: u64) -> Result<Vec<Entr
         entries.push(parse_one(&mut cursor)?);
     }
 
+    // The 16-bit count wraps in archives of 65536 entries or more written
+    // without Zip64, so only a difference that is not a whole wrap is wrong.
+    let found = entries.len() as u64;
+    if found < expected || (found - expected) % (1 << 16) != 0 {
+        return Err(Error::malformed_at(format!("central directory holds {found} entries where the archive declares {expected}"), base));
+    }
+
     Ok(entries)
 }
 
