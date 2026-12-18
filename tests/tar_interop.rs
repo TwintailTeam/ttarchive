@@ -483,3 +483,40 @@ fn both_tools_count_the_same_entries_we_do() {
         assert_eq!(theirs, ours, "{tool} sees {theirs} entries where we see {ours}:\n{listing}");
     }
 }
+
+#[test]
+fn gnu_tar_and_bsdtar_restore_sparse_files_that_end_in_a_hole_at_full_length() {
+    if !have("tar") || !have("bsdtar") {
+        return skip("tar and bsdtar");
+    }
+
+    let dir = TempDir::new("ti-sparse-tail");
+    let mut tail_hole = vec![0u8; 3 << 20];
+    tail_hole[..4].copy_from_slice(b"data");
+    let mut lead_hole = vec![0u8; 1 << 20];
+    lead_hole.extend_from_slice(&pseudo_random(5_000, 3));
+    let mut short_runs = Vec::new();
+    for _ in 0..600 {
+        short_runs.extend_from_slice(&[0u8; 511]);
+        short_runs.push(1);
+    }
+
+    dir.write("src/tail_hole.bin", &tail_hole);
+    dir.write("src/all_zero.bin", vec![0u8; 2 << 20]);
+    dir.write("src/lead_hole.bin", &lead_hole);
+    dir.write("src/short_runs.bin", &short_runs);
+    let expected = snapshot(&dir.join("src"));
+
+    Archive::new(dir.join("s.tar")).set_sparse(true).create_from([dir.join("src")]).unwrap();
+    assert!(std::fs::metadata(dir.join("s.tar")).unwrap().len() < 1 << 20, "the archive should hold the holes as holes");
+
+    for tool in ["tar", "bsdtar"] {
+        let dest = dir.join(format!("{tool}-out"));
+        std::fs::create_dir_all(&dest).unwrap();
+        must_run(dir.path(), tool, &["-xf", "s.tar", "-C", dest.to_str().unwrap()]);
+        assert_eq!(snapshot(&dest.join("src")), expected, "{tool} restored a sparse file differently");
+    }
+
+    Archive::new(dir.join("s.tar")).extract_to(dir.join("ours")).unwrap();
+    assert_eq!(snapshot(&dir.join("ours/src")), expected, "we restored our own sparse file differently");
+}

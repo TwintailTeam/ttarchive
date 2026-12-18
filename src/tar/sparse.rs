@@ -123,28 +123,44 @@ const MIN_HOLE: usize = BLOCK;
 
 pub(crate) fn scan(data: &[u8]) -> Map {
     let mut segments: Vec<Segment> = Vec::new();
-    let mut at = 0usize;
-
-    while at < data.len() {
-        while at < data.len() && data[at] == 0 && zeros_from(data, at) >= MIN_HOLE {
-            at += zeros_from(data, at);
-        }
-        if at >= data.len() {
-            break;
-        }
-
-        let start = at;
-        while at < data.len() && !(data[at] == 0 && zeros_from(data, at) >= MIN_HOLE) {
-            at += 1;
-        }
-
+    let mut keep = |start: usize, end: usize| {
         let from = start / BLOCK * BLOCK;
-        let to = (at.div_ceil(BLOCK) * BLOCK).min(data.len());
+        let to = (end.div_ceil(BLOCK) * BLOCK).min(data.len());
 
         match segments.last_mut() {
             Some(last) if (last.offset + last.length) as usize >= from => *last = Segment { offset: last.offset, length: to as u64 - last.offset },
             _ => segments.push(Segment { offset: from as u64, length: (to - from) as u64 }),
         }
+    };
+
+    let mut at = 0usize;
+    let mut start: Option<usize> = None;
+
+    while at < data.len() {
+        if data[at] != 0 {
+            start.get_or_insert(at);
+            at += data[at..].iter().position(|&b| b == 0).unwrap_or(data.len() - at);
+            continue;
+        }
+
+        let zeros = zeros_from(data, at);
+        if zeros < MIN_HOLE {
+            start.get_or_insert(at);
+        } else if let Some(start) = start.take() {
+            keep(start, at);
+        }
+        at += zeros;
+    }
+    if let Some(start) = start {
+        keep(start, data.len());
+    }
+
+    // GNU tar sizes the file from the map's last entry rather than from the
+    // recorded real size, so a file ending in a hole needs an empty segment
+    // at its end, as GNU tar itself writes.
+    let reach = segments.last().map_or(0, |last| last.offset + last.length);
+    if reach < data.len() as u64 {
+        segments.push(Segment { offset: data.len() as u64, length: 0 });
     }
 
     Map { segments, real_size: data.len() as u64, in_data: false, stored: 0 }
