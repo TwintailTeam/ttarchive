@@ -130,7 +130,8 @@ impl ArchiveType {
     ///
     /// Matches the whole name rather than the last extension, so `.tar.gz` is
     /// distinguished from a bare `.gz`. Shorthands such as `.tgz` are
-    /// recognised, as is one volume of a 7z set, `.7z.001`.
+    /// recognised, as is one volume of a 7z set, `.7z.001`, or of a split
+    /// ZIP, `.z01`.
     pub fn from_extension(path: &Path) -> Option<Self> {
         let name = path.file_name()?.to_str()?.to_ascii_lowercase();
 
@@ -151,6 +152,12 @@ impl ArchiveType {
         let last = name.rsplit_once('.')?.1;
         if last == "7z" {
             return Some(ArchiveType::SevenZ);
+        }
+        if let Some(digits) = last.strip_prefix('z')
+            && digits.len() >= 2
+            && digits.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Some(ArchiveType::Zip);
         }
         ZIP_SUFFIXES.iter().any(|suffix| suffix[1..] == *last).then_some(ArchiveType::Zip)
     }

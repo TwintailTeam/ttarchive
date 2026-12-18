@@ -19,6 +19,11 @@ fn archive_type_is_detected_from_extension() {
     for name in ["a.zip", "a.ZIP", "a.jar", "a.apk", "a.docx", "a.epub", "a.whl", "a.xpi"] {
         assert_eq!(ArchiveType::from_extension(Path::new(name)), Some(ArchiveType::Zip), "{name}");
     }
+    for name in ["a.z01", "a.z02", "A.Z17", "a.z100"] {
+        assert_eq!(ArchiveType::from_extension(Path::new(name)), Some(ArchiveType::Zip), "{name}: a piece of a split zip");
+    }
+    assert_eq!(ArchiveType::from_extension(Path::new("a.z")), None);
+    assert_eq!(ArchiveType::from_extension(Path::new("a.z1")), None);
     assert_eq!(ArchiveType::from_extension(Path::new("a.tar")), Some(ArchiveType::Tar));
     assert_eq!(ArchiveType::from_extension(Path::new("a.tar.gz")), Some(ArchiveType::TarGz));
     assert_eq!(ArchiveType::from_extension(Path::new("a.7z")), Some(ArchiveType::SevenZ));

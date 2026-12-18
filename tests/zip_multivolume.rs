@@ -153,7 +153,7 @@ fn extracting_from_a_middle_segment_chains_the_set() {
 
     let middle = work.join("a.z02");
     let dest = TempDir::new("mv-mid-dest");
-    Archive::new(&middle).set_type(ArchiveType::Zip).extract_to(dest.path()).unwrap();
+    Archive::new(&middle).extract_to(dest.path()).unwrap();
 
     let stem = src.path().file_name().unwrap().to_string_lossy().into_owned();
     assert_eq!(snapshot(src.path()), snapshot(&dest.join(&stem)));
