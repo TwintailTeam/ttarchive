@@ -110,6 +110,10 @@ fn gnu_tar_extracts_every_wrapper_we_write_byte_for_byte() {
     let expected = snapshot(&src);
 
     for (kind, name) in WRITABLE {
+        if kind == ArchiveType::TarLz && !have("lzip") {
+            skip("lzip");
+            continue;
+        }
         Archive::new(dir.join(name)).set_type(kind).create_from([&src]).unwrap_or_else(|e| panic!("{name}: {e}"));
 
         let dest = dir.join(format!("{name}-out"));
