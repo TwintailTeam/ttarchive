@@ -344,13 +344,16 @@ fn implicit_substreams(folders: &[Folder]) -> Result<SubStreams> {
 
 fn read_files_info(cursor: &mut Cursor<'_>) -> Result<Vec<FileEntry>> {
     let num_files = count(cursor, "files")?;
-    if num_files > cursor.remaining() {
-        return Err(Error::malformed_at(format!("7z FilesInfo declares {num_files} files in {} bytes", cursor.remaining()), cursor.offset()));
+    if num_files > cursor.remaining() / 2 {
+        return Err(Error::malformed_at(format!("7z FilesInfo declares {num_files} files in {} bytes, too few to name them", cursor.remaining()), cursor.offset()));
     }
-    let mut files = vec![FileEntry::default(); num_files];
 
-    let mut empty_streams = vec![false; num_files];
+    let mut empty_streams = None;
     let mut names = None;
+    let mut ctimes = None;
+    let mut atimes = None;
+    let mut mtimes = None;
+    let mut attributes = None;
 
     let mut empty_file_body = None;
     let mut anti_body = None;
@@ -367,35 +370,34 @@ fn read_files_info(cursor: &mut Cursor<'_>) -> Result<Vec<FileEntry>> {
         let mut property = Cursor::new(body, at);
 
         if id == property::EMPTY_STREAM as u64 {
-            empty_streams = bits(&mut property, num_files, "the empty stream vector")?;
+            empty_streams = Some(bits(&mut property, num_files, "the empty stream vector")?);
         } else if id == property::EMPTY_FILE as u64 {
             empty_file_body = Some((body, at));
         } else if id == property::ANTI as u64 {
             anti_body = Some((body, at));
         } else if id == property::NAME as u64 {
             names = Some(read_names(&mut property, num_files)?);
-        } else if id == property::CTIME as u64 || id == property::ATIME as u64 || id == property::MTIME as u64 {
-            let times = read_times(&mut property, num_files)?;
-            for (file, time) in files.iter_mut().zip(times) {
-                match id as u8 {
-                    property::CTIME => file.ctime = time,
-                    property::ATIME => file.atime = time,
-                    _ => file.mtime = time,
-                }
-            }
+        } else if id == property::CTIME as u64 {
+            ctimes = Some(read_times(&mut property, num_files)?);
+        } else if id == property::ATIME as u64 {
+            atimes = Some(read_times(&mut property, num_files)?);
+        } else if id == property::MTIME as u64 {
+            mtimes = Some(read_times(&mut property, num_files)?);
         } else if id == property::WIN_ATTRIBUTES as u64 {
-            for (file, value) in files.iter_mut().zip(read_attributes(&mut property, num_files)?) {
-                file.attributes = value;
-            }
+            attributes = Some(read_attributes(&mut property, num_files)?);
         }
     }
 
-    let names = names.ok_or_else(|| Error::malformed("7z FilesInfo carries no names"))?;
+    if num_files == 0 && names.is_none() {
+        return Ok(Vec::new());
+    }
+    let names: Vec<String> = names.ok_or_else(|| Error::malformed("7z FilesInfo carries no names"))?;
     if names.len() != num_files {
         return Err(Error::malformed(format!("7z FilesInfo declares {num_files} files but names {}", names.len())));
     }
 
-    let streamless = empty_streams.iter().filter(|&&empty| empty).count();
+    let has_stream = |index: usize| empty_streams.as_ref().is_none_or(|empty: &Vec<bool>| !empty[index]);
+    let streamless = (0..num_files).filter(|&index| !has_stream(index)).count();
     let empty_files = match empty_file_body {
         Some((body, at)) => bits(&mut Cursor::new(body, at), streamless, "the empty file vector")?,
         None => Vec::new(),
@@ -405,15 +407,19 @@ fn read_files_info(cursor: &mut Cursor<'_>) -> Result<Vec<FileEntry>> {
         None => Vec::new(),
     };
 
+    let at = |values: &Option<Vec<Option<u64>>>, index: usize| values.as_ref().and_then(|values| values.get(index).copied().flatten());
+
+    let mut files = Vec::with_capacity(num_files);
     let mut empty = 0usize;
-    for (index, file) in files.iter_mut().enumerate() {
-        file.name = names[index].clone();
-        file.has_stream = !empty_streams[index];
+    for (index, name) in names.into_iter().enumerate() {
+        let mut file = FileEntry { name, has_stream: has_stream(index), ctime: at(&ctimes, index), atime: at(&atimes, index), mtime: at(&mtimes, index), ..FileEntry::default() };
+        file.attributes = attributes.as_ref().and_then(|values| values.get(index).copied().flatten());
         if !file.has_stream {
             file.is_empty_file = empty_files.get(empty).copied().unwrap_or(false);
             file.is_anti = anti.get(empty).copied().unwrap_or(false);
             empty += 1;
         }
+        files.push(file);
     }
 
     Ok(files)

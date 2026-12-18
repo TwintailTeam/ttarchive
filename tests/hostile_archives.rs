@@ -21,3 +21,15 @@ fn a_7z_header_with_its_sections_out_of_order_is_refused_rather_than_indexed_pas
         assert!(matches!(error, Error::Malformed { .. }), "{name}: {error}");
     }
 }
+
+#[test]
+fn a_7z_header_declaring_more_files_than_it_could_name_is_refused_before_the_table_is_built() {
+    let error = listing_fails("bomb_16M.7z");
+    assert!(matches!(error, Error::Malformed { .. }), "{error}");
+}
+
+#[test]
+fn a_7z_archive_with_no_files_and_no_names_lists_as_empty() {
+    let entries = Archive::new(hostile("zero_files.7z")).entries().expect("an empty archive is still an archive");
+    assert!(entries.is_empty());
+}
