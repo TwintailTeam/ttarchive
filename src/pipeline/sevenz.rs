@@ -171,6 +171,8 @@ pub fn extract(archive: &Path, dest: &Path, options: &ExtractOptions, reporter: 
     let mut links = links.into_inner().unwrap_or_else(|p| p.into_inner());
     links.sort_by_key(|(slot, _)| *slot);
 
+    let planned_links: policy::PlannedLinks = links.iter().map(|(slot, _)| root.join(&plan[*slot].path)).collect();
+
     for (slot, link_target) in links {
         stopper.check()?;
         let item = &plan[slot];
@@ -181,7 +183,7 @@ pub fn extract(archive: &Path, dest: &Path, options: &ExtractOptions, reporter: 
             continue;
         }
 
-        if policy::symlink_target_escapes(&root, &target_path, &link_target) {
+        if policy::symlink_target_escapes(&root, &target_path, &link_target, &planned_links) {
             if options.unsafe_entries == UnsafeEntries::Skip {
                 summary.refused += 1;
                 continue;

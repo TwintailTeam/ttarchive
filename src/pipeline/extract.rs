@@ -100,6 +100,8 @@ pub fn extract(archive: &Path, dest: &Path, options: &ExtractOptions, reporter: 
         let mut source = volumes.open()?;
         let mut buffer = vec![0u8; COPY_BUF];
 
+        let planned_links: policy::PlannedLinks = plan.iter().filter(|p| p.kind == EntryKind::Symlink).map(|p| root.join(&p.path)).collect();
+
         for item in plan.iter().filter(|p| p.kind == EntryKind::Symlink) {
             stopper.check()?;
             let target_path = root.join(&item.path);
@@ -112,7 +114,7 @@ pub fn extract(archive: &Path, dest: &Path, options: &ExtractOptions, reporter: 
 
             reporter.finish_entry();
 
-            if policy::symlink_target_escapes(&root, &target_path, &link_target) {
+            if policy::symlink_target_escapes(&root, &target_path, &link_target, &planned_links) {
                 if options.unsafe_entries == UnsafeEntries::Skip {
                     summary.refused += 1;
                     continue;

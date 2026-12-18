@@ -355,3 +355,20 @@ fn extracting_into_a_symlinked_destination_is_refused() {
 
     assert!(Archive::new(&archive).extract_to(&link).is_err(), "a symlinked destination must be refused");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_tar_link_that_walks_through_another_link_is_refused() {
+    let dir = common::TempDir::new("tar-safe-chain");
+    std::fs::create_dir_all(dir.join("src/x")).unwrap();
+    std::os::unix::fs::symlink("..", dir.join("src/x/l")).unwrap();
+    std::os::unix::fs::symlink("x/l/..", dir.join("src/m")).unwrap();
+
+    let archive = dir.join("chain.tar");
+    ttarchive::Archive::new(&archive).create_from([dir.join("src/x"), dir.join("src/m")]).unwrap();
+
+    let dest = dir.join("deep/dest");
+    let error = ttarchive::Archive::new(&archive).extract_to(&dest).expect_err("m resolves to the parent of the destination");
+    assert!(matches!(error, ttarchive::Error::UnsafeEntryPath { .. }), "{error}");
+    assert!(std::fs::symlink_metadata(dest.join("m")).is_err(), "the escaping link must not be created");
+}

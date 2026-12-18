@@ -116,7 +116,18 @@ pub fn to_entry_name(path: &Path, is_dir: bool) -> Option<String> {
     Some(name)
 }
 
-pub fn symlink_target_escapes(root: &Path, link_path: &Path, target: &str) -> bool {
+/// The paths an extraction is about to turn into symbolic links.
+pub type PlannedLinks = std::collections::HashSet<std::path::PathBuf>;
+
+/// Whether a link at `link_path` pointing at `target` could resolve outside
+/// `root`.
+///
+/// Counting `..` against the link's depth is not enough on its own: with
+/// `x/l -> ..` in place, `m -> x/l/..` counts as staying inside while it
+/// resolves to the parent of `root`. So a target is also refused when it
+/// passes through anything that is a link, whether one this extraction has
+/// planned or one already on disk.
+pub fn symlink_target_escapes(root: &Path, link_path: &Path, target: &str, planned: &PlannedLinks) -> bool {
     if is_rooted(target) || has_drive_prefix(target) {
         return true;
     }
@@ -130,18 +141,41 @@ pub fn symlink_target_escapes(root: &Path, link_path: &Path, target: &str) -> bo
     };
     let mut depth = rel.components().filter(|c| matches!(c, Component::Normal(_))).count() as i64;
 
-    for component in target.split(['/', '\\']) {
-        match component {
-            "" | "." => {}
-            ".." => {
-                depth -= 1;
-                if depth < 0 {
-                    return true;
-                }
+    let mut at = parent.to_path_buf();
+    let mut components = target.split(['/', '\\']).filter(|component| !matches!(*component, "" | ".")).peekable();
+
+    while let Some(component) = components.next() {
+        if component == ".." {
+            depth -= 1;
+            if depth < 0 {
+                return true;
             }
-            _ => depth += 1,
+            at.pop();
+            continue;
+        }
+
+        depth += 1;
+        at.push(component);
+        if components.peek().is_some() && is_link(&at, planned) {
+            return true;
         }
     }
 
     false
 }
+
+/// Whether `relative`, joined to `root`, passes through a symbolic link
+/// before its last component.
+pub fn crosses_link(root: &Path, relative: &Path) -> bool {
+    let mut at = root.to_path_buf();
+    let mut components = relative.components().peekable();
+    while let Some(component) = components.next() {
+        at.push(component);
+        if components.peek().is_some() && is_link(&at, &PlannedLinks::new()) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_link(path: &Path, planned: &PlannedLinks) -> bool { planned.contains(path) || std::fs::symlink_metadata(path).is_ok_and(|md| md.file_type().is_symlink()) }

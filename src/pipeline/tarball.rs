@@ -754,6 +754,8 @@ pub fn extract(archive: &Path, dest: &Path, wrapper: Wrapper, options: &ExtractO
     let mut pending_links: Vec<(std::path::PathBuf, std::path::PathBuf)> = Vec::new();
     let mut directories: Vec<(std::path::PathBuf, usize)> = Vec::new();
 
+    let planned_links: crate::platform::policy::PlannedLinks = planned.iter().filter(|(_, index)| found[*index].meta.kind == EntryKind::Symlink).map(|(relative, _)| root.join(relative)).collect();
+
     for (relative, index) in &planned {
         stopper.check()?;
         let entry = &found[*index];
@@ -792,7 +794,7 @@ pub fn extract(archive: &Path, dest: &Path, wrapper: Wrapper, options: &ExtractO
                 if let Some(parent) = relative.parent().filter(|p| !p.as_os_str().is_empty()) {
                     layout::create_directory(&root, parent)?;
                 }
-                if crate::platform::policy::symlink_target_escapes(&root, &target, &entry.linkname) {
+                if crate::platform::policy::symlink_target_escapes(&root, &target, &entry.linkname, &planned_links) {
                     if options.unsafe_entries == crate::pipeline::UnsafeEntries::Skip {
                         summary.refused += 1;
                         continue;
@@ -837,6 +839,10 @@ pub fn extract(archive: &Path, dest: &Path, wrapper: Wrapper, options: &ExtractO
             continue;
         }
 
+        if crate::platform::policy::crosses_link(&root, &link_target) {
+            summary.refused += 1;
+            continue;
+        }
         if !source.exists() {
             summary.skipped += 1;
             continue;

@@ -90,3 +90,41 @@ fn a_symlink_entry_carrying_megabytes_of_target_is_refused_before_it_is_read() {
     let error = Archive::new(hostile("symlink_150M.7z")).extract_to(dir.join("out")).expect_err("no link target is 150 MB long");
     assert!(matches!(error, Error::Malformed { .. }), "{error}");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_chain_of_links_cannot_climb_out_of_the_destination() {
+    for name in ["symlink_chain.7z", "symlink_chain.zip"] {
+        let dir = common::TempDir::new("hostile-chain");
+        let dest = dir.join("deep/dest");
+
+        let error = Archive::new(hostile(name)).extract_to(&dest).expect_err(&format!("{name} holds a link that walks through another link"));
+        assert!(matches!(error, Error::UnsafeEntryPath { .. }), "{name}: {error}");
+
+        let summary = Archive::new(hostile(name)).set_unsafe_entries(ttarchive::UnsafeEntries::Skip).set_overwrite(ttarchive::Overwrite::Always).extract_to(&dest).unwrap();
+        assert!(summary.refused > 0, "{name}: the chained links should be counted as refused");
+
+        let inside = std::fs::canonicalize(&dest).unwrap();
+        for entry in walk(&dest) {
+            if let Ok(resolved) = std::fs::canonicalize(&entry) {
+                assert!(resolved.starts_with(&inside), "{name}: {} resolves to {}", entry.display(), resolved.display());
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn walk(root: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if std::fs::symlink_metadata(&path).is_ok_and(|md| md.is_dir()) {
+                stack.push(path.clone());
+            }
+            found.push(path);
+        }
+    }
+    found
+}

@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use ttarchive::platform::policy::{NamePolicy, has_directory_suffix, symlink_target_escapes, to_entry_name, to_relative_path, validate};
+use ttarchive::platform::policy::{NamePolicy, PlannedLinks, has_directory_suffix, symlink_target_escapes, to_entry_name, to_relative_path, validate};
 use ttarchive::utils::error::PathRejection;
 
 #[test]
@@ -115,14 +115,26 @@ fn to_entry_name_produces_forward_slashes() {
 #[test]
 fn detects_escaping_symlink_targets() {
     let root = Path::new("/dest");
+    let none = PlannedLinks::new();
 
-    assert!(symlink_target_escapes(root, &root.join("link"), "/etc"));
-    assert!(symlink_target_escapes(root, &root.join("link"), "C:\\Windows"));
+    assert!(symlink_target_escapes(root, &root.join("link"), "/etc", &none));
+    assert!(symlink_target_escapes(root, &root.join("link"), "C:\\Windows", &none));
 
-    assert!(symlink_target_escapes(root, &root.join("link"), "../outside"));
-    assert!(symlink_target_escapes(root, &root.join("a").join("link"), "../../../outside"));
+    assert!(symlink_target_escapes(root, &root.join("link"), "../outside", &none));
+    assert!(symlink_target_escapes(root, &root.join("a").join("link"), "../../../outside", &none));
 
-    assert!(!symlink_target_escapes(root, &root.join("link"), "sibling"));
-    assert!(!symlink_target_escapes(root, &root.join("a").join("link"), "../b"));
-    assert!(!symlink_target_escapes(root, &root.join("a").join("link"), "./x/../y"));
+    assert!(!symlink_target_escapes(root, &root.join("link"), "sibling", &none));
+    assert!(!symlink_target_escapes(root, &root.join("a").join("link"), "../b", &none));
+    assert!(!symlink_target_escapes(root, &root.join("a").join("link"), "./x/../y", &none));
+}
+
+#[test]
+fn a_target_that_passes_through_another_link_is_treated_as_escaping() {
+    let root = Path::new("/dest");
+    let planned = PlannedLinks::from([root.join("x").join("l")]);
+
+    assert!(symlink_target_escapes(root, &root.join("m"), "x/l/..", &planned), "x/l is a link, so what follows it resolves somewhere else");
+    assert!(symlink_target_escapes(root, &root.join("m"), "x/l/etc/passwd", &planned));
+    assert!(!symlink_target_escapes(root, &root.join("m"), "x/l", &planned), "pointing at a link is fine; walking through one is not");
+    assert!(!symlink_target_escapes(root, &root.join("m"), "x/other/..", &planned));
 }
