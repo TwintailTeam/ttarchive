@@ -3,11 +3,13 @@ use std::io::Read;
 use crate::crypto::Password;
 use crate::crypto::aes::{BLOCK_SIZE, CbcDecrypt};
 use crate::crypto::sha256::Sha256;
-use crate::utils::error::{Error, Result};
+use crate::utils::error::{Error, Result, Unsupported};
 
 pub const MAX_FIELD: usize = 16;
 
 const CYCLES_LITERAL: u8 = 0x3F;
+
+pub const MAX_CYCLES: u8 = 24;
 
 const CHUNK: usize = 64 * 1024;
 
@@ -24,6 +26,9 @@ impl Properties {
 
         let (&flags, rest) = bytes.split_first().ok_or_else(short)?;
         let cycles = flags & 0x3F;
+        if cycles > MAX_CYCLES && cycles != CYCLES_LITERAL {
+            return Err(Error::Unsupported(Unsupported::Other("7zAES key derivation of more than 2^24 rounds, which 7-Zip refuses as well")));
+        }
 
         if flags & 0xC0 == 0 {
             return Ok(Properties { cycles, salt: Vec::new(), iv: [0; BLOCK_SIZE] });

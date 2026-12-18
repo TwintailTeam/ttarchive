@@ -33,3 +33,13 @@ fn a_7z_archive_with_no_files_and_no_names_lists_as_empty() {
     let entries = Archive::new(hostile("zero_files.7z")).entries().expect("an empty archive is still an archive");
     assert!(entries.is_empty());
 }
+
+#[test]
+fn a_7z_key_derivation_past_what_7zip_allows_is_refused_before_it_starts() {
+    use ttarchive::crypto::sevenz_aes::Properties;
+
+    assert!(matches!(Properties::parse(&[25]), Err(Error::Unsupported(_))));
+    assert!(matches!(Properties::parse(&[62]), Err(Error::Unsupported(_))));
+    assert_eq!(Properties::parse(&[24]).unwrap().cycles, 24);
+    assert_eq!(Properties::parse(&[0x3F]).unwrap().cycles, 0x3F, "the literal-key mode costs nothing and stays legal");
+}
