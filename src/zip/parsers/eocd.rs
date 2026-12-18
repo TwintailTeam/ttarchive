@@ -2,6 +2,7 @@ use std::io::{Read, Seek, SeekFrom};
 
 use crate::utils::bytes::{Cursor, rfind};
 use crate::utils::error::{Error, Result};
+use crate::zip::volumes::{Scheme, VolumeLayout};
 use crate::zip::spec::{EOCD_LEN, EOCD_SIG, MAX_COMMENT_LEN, U16_MAX, U32_MAX, ZIP64_EOCD_SIG, ZIP64_LOCATOR_LEN, ZIP64_LOCATOR_SIG};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,7 +32,7 @@ struct Eocd {
     comment_len: u16,
 }
 
-pub(crate) fn find<R: Read + Seek>(reader: &mut R) -> Result<Directory> {
+pub(crate) fn find<R: Read + Seek>(reader: &mut R, layout: &VolumeLayout) -> Result<Directory> {
     let file_len = reader.seek(SeekFrom::End(0))?;
     if file_len < EOCD_LEN as u64 {
         return Err(Error::malformed(format!("file is {file_len} bytes, too short to contain a ZIP end of central directory")));
@@ -50,7 +51,7 @@ pub(crate) fn find<R: Read + Seek>(reader: &mut R) -> Result<Directory> {
     let comment_start = (eocd_offset - search_start) as usize + EOCD_LEN;
     let comment = tail.get(comment_start..comment_start + eocd.comment_len as usize).unwrap_or(&[]).to_vec();
 
-    if needs_zip64 && let Some(dir) = read_zip64(reader, eocd_offset, comment.clone(), file_len)? {
+    if needs_zip64 && let Some(dir) = read_zip64(reader, eocd_offset, comment.clone(), file_len, layout)? {
         return Ok(dir);
     }
 
@@ -102,7 +103,7 @@ fn parse_eocd(buf: &[u8]) -> Result<Eocd> {
     Ok(Eocd { disk: c.u16("number of this disk")?, directory_disk: c.u16("disk with central directory")?, entries_this_disk: c.u16("entries on this disk")?, entries_total: c.u16("total entries")?, size: c.u32("central directory size")?, offset: c.u32("central directory offset")?, comment_len: c.u16("comment length")? })
 }
 
-fn read_zip64<R: Read + Seek>(reader: &mut R, eocd_offset: u64, comment: Vec<u8>, file_len: u64) -> Result<Option<Directory>> {
+fn read_zip64<R: Read + Seek>(reader: &mut R, eocd_offset: u64, comment: Vec<u8>, file_len: u64, layout: &VolumeLayout) -> Result<Option<Directory>> {
     if eocd_offset < ZIP64_LOCATOR_LEN as u64 {
         return Ok(None);
     }
@@ -120,7 +121,9 @@ fn read_zip64<R: Read + Seek>(reader: &mut R, eocd_offset: u64, comment: Vec<u8>
     let zip64_eocd_offset = c.u64("zip64 eocd offset")?;
     let total_disks = c.u32("total disks")?;
 
-    let _ = locator_disk;
+    // In a split archive the offset counts from the start of the volume the
+    // locator names, not from the start of the set.
+    let zip64_eocd_offset = if layout.scheme() == Scheme::Split { layout.global_offset(locator_disk, zip64_eocd_offset)? } else { zip64_eocd_offset };
     if zip64_eocd_offset >= file_len {
         return Err(Error::malformed_at("zip64 end of central directory offset points past end of file", locator_offset));
     }

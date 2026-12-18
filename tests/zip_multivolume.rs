@@ -319,3 +319,24 @@ fn split_and_single_extract_to_identical_trees() {
 
     assert_eq!(snapshot(d1.path()), snapshot(d2.path()));
 }
+
+#[test]
+fn an_info_zip_split_set_with_a_zip64_end_record_reads() {
+    if !common::have("zip") {
+        return common::skip("zip");
+    }
+
+    let dir = TempDir::new("zipmv-infozip64");
+    for index in 0..6 {
+        dir.write(format!("src/f{index}.bin"), pseudo_random(150_000, index + 1));
+    }
+
+    fs::create_dir_all(dir.join("set")).unwrap();
+    let made = std::process::Command::new(common::resolve("zip")).args(["-q", "-fz", "-s", "100k", "-r", "set/a.zip", "src"]).current_dir(dir.path()).output().expect("zip");
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    assert!(dir.join("set/a.z01").exists(), "zip should have split the archive");
+
+    assert_eq!(Archive::new(dir.join("set/a.zip")).entries().unwrap().iter().filter(|entry| entry.is_file()).count(), 6);
+    Archive::new(dir.join("set/a.zip")).extract_to(dir.join("out")).unwrap();
+    assert_eq!(snapshot(&dir.join("out/src")), snapshot(&dir.join("src")));
+}

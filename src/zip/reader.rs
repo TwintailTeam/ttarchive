@@ -53,7 +53,7 @@ impl<R: Read + Seek> ZipReader<R> {
     }
 
     pub fn with_layout(mut source: R, layout: VolumeLayout) -> Result<Self> {
-        let directory = eocd::find(&mut source)?;
+        let directory = eocd::find(&mut source, &layout)?;
 
         let recorded = layout.global_offset(directory.directory_disk, directory.offset)?;
         let prefix = if layout.scheme() == Scheme::Single { prefix_len(&mut source, &directory, recorded)? } else { 0 };
