@@ -43,3 +43,10 @@ fn a_7z_key_derivation_past_what_7zip_allows_is_refused_before_it_starts() {
     assert_eq!(Properties::parse(&[24]).unwrap().cycles, 24);
     assert_eq!(Properties::parse(&[0x3F]).unwrap().cycles, 0x3F, "the literal-key mode costs nothing and stays legal");
 }
+
+#[test]
+fn a_7z_folder_checksum_still_guards_its_only_file_when_the_substreams_carry_none() {
+    let dir = common::TempDir::new("hostile-foldercrc");
+    let error = Archive::new(hostile("foldercrc_sub_nocrc_corrupt.7z")).extract_to(dir.join("out")).expect_err("the folder CRC does not match the data");
+    assert!(matches!(error, Error::ChecksumMismatch { .. }), "{error}");
+}

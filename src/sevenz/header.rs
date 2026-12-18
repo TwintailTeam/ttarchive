@@ -328,7 +328,10 @@ fn read_sub_streams_info(cursor: &mut Cursor<'_>, folders: &[Folder]) -> Result<
     }
 
     if crcs.is_empty() {
-        crcs = vec![None; sizes.len()];
+        for (index, folder) in folders.iter().enumerate() {
+            let inherited = if counts[index] == 1 { folder.crc } else { None };
+            crcs.extend(std::iter::repeat_n(inherited, counts[index]));
+        }
     }
     Ok(SubStreams { counts, sizes, crcs })
 }
