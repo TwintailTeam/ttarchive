@@ -135,6 +135,68 @@ fn a_zip_entry_that_lies_about_its_size_fails_instead_of_reserving_what_it_claim
     }
 }
 
+fn zip_claiming(name: &str, method: u16, packed: &[u8], crc: u32, claimed: u32) -> Vec<u8> {
+    let mut local = Vec::new();
+    local.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+    for field in [20u16, 0, method, 0, 0x21] {
+        local.extend_from_slice(&field.to_le_bytes());
+    }
+    for field in [crc, packed.len() as u32, claimed] {
+        local.extend_from_slice(&field.to_le_bytes());
+    }
+    local.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    local.extend_from_slice(&0u16.to_le_bytes());
+    local.extend_from_slice(name.as_bytes());
+
+    let mut central = Vec::new();
+    central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+    for field in [20u16, 20, 0, method, 0, 0x21] {
+        central.extend_from_slice(&field.to_le_bytes());
+    }
+    for field in [crc, packed.len() as u32, claimed] {
+        central.extend_from_slice(&field.to_le_bytes());
+    }
+    for field in [name.len() as u16, 0, 0, 0, 0] {
+        central.extend_from_slice(&field.to_le_bytes());
+    }
+    central.extend_from_slice(&0u32.to_le_bytes());
+    central.extend_from_slice(&0u32.to_le_bytes());
+    central.extend_from_slice(name.as_bytes());
+
+    let mut out = local;
+    out.extend_from_slice(packed);
+    let directory_at = out.len() as u32;
+    out.extend_from_slice(&central);
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    for field in [0u16, 0, 1, 1] {
+        out.extend_from_slice(&field.to_le_bytes());
+    }
+    out.extend_from_slice(&(central.len() as u32).to_le_bytes());
+    out.extend_from_slice(&directory_at.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+#[test]
+fn a_zip_entry_that_inflates_past_its_declared_size_stops_there_and_leaves_no_file() {
+    let dir = TempDir::new("mal-zip-bomb");
+    let zeros = vec![0u8; 16 << 20];
+    let packed = ttarchive::codecs::deflate::compress::compress(&zeros, ttarchive::Level::Default);
+    assert!(packed.len() < 64 << 10, "the payload should be a small bomb, not {} bytes", packed.len());
+
+    let archive = dir.write("bomb.zip", zip_claiming("file", 8, &packed, crc32::checksum(&zeros), 10));
+    let error = Archive::new(&archive).extract_to(dir.join("out")).expect_err("the entry claims 10 bytes");
+
+    match error {
+        Error::SizeMismatch { expected, found, .. } => {
+            assert_eq!(expected, 10);
+            assert!(found < 1 << 20, "decoding should stop within one buffer of the claim, not after {found} bytes");
+        }
+        other => panic!("expected a size mismatch, got {other}"),
+    }
+    assert!(!dir.join("out/file").exists(), "the half-written entry should not be left behind");
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn none_of_the_malicious_inputs_raise_the_resident_set() {

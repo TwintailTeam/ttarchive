@@ -183,8 +183,11 @@ pub fn read_range<R: Read + Seek>(source: R, range: &EntryRange, name: &str, out
             Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(Error::from(e)),
         };
-        out.write_all(&buffer[..n])?;
         written += n as u64;
+        if written > range.uncompressed_size {
+            return Err(Error::SizeMismatch { entry: name.to_owned(), expected: range.uncompressed_size, found: written });
+        }
+        out.write_all(&buffer[..n])?;
         reporter.add_bytes(n as u64);
     }
 

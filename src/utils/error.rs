@@ -113,6 +113,10 @@ impl Error {
     /// Whether the cause is a missing feature rather than a broken archive.
     pub fn is_unsupported(&self) -> bool { matches!(self, Error::Unsupported(_)) }
 
+    /// Whether the bytes an entry produced before failing are known to be
+    /// wrong, so that a file holding them should not be left behind.
+    pub(crate) fn condemns_output(&self) -> bool { matches!(self, Error::Malformed { .. } | Error::ChecksumMismatch { .. } | Error::SizeMismatch { .. } | Error::WrongPassword | Error::AuthenticationFailed) }
+
     /// Whether a correct password is all that is missing.
     pub fn needs_password(&self) -> bool { matches!(self, Error::PasswordRequired { .. } | Error::WrongPassword) }
 }
