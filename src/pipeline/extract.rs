@@ -104,6 +104,7 @@ pub fn extract(archive: &Path, dest: &Path, options: &ExtractOptions, reporter: 
             stopper.check()?;
             let target_path = root.join(&item.path);
 
+            crate::utils::limits::link_target(item.range.uncompressed_size, &item.name)?;
             let mut link_bytes = Vec::new();
             crate::zip::reader::read_range(&mut source, &item.range, &item.name, &mut link_bytes, reporter, &mut buffer, options.password.as_ref())?;
 

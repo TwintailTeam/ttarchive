@@ -129,7 +129,8 @@ pub fn extract(archive: &Path, dest: &Path, options: &ExtractOptions, reporter: 
                 }
 
                 if item.kind == EntryKind::Symlink {
-                    let mut target = Vec::with_capacity(location.size.min(1 << 16) as usize);
+                    crate::utils::limits::link_target(location.size, &item.name)?;
+                    let mut target = Vec::with_capacity(location.size as usize);
                     copy_entry(&mut stream, &mut target, location, &item.name, reporter, buffer).map_err(explain)?;
                     links.lock().unwrap_or_else(|p| p.into_inner()).push((slot, String::from_utf8_lossy(&target).into_owned()));
                     at += location.size;

@@ -83,3 +83,10 @@ fn malformed_tar_headers_are_errors_rather_than_panics() {
         assert!(matches!(error, Error::Malformed { .. }), "{name}: {error}");
     }
 }
+
+#[test]
+fn a_symlink_entry_carrying_megabytes_of_target_is_refused_before_it_is_read() {
+    let dir = common::TempDir::new("hostile-biglink");
+    let error = Archive::new(hostile("symlink_150M.7z")).extract_to(dir.join("out")).expect_err("no link target is 150 MB long");
+    assert!(matches!(error, Error::Malformed { .. }), "{error}");
+}

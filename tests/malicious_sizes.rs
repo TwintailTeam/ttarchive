@@ -272,3 +272,22 @@ fn a_sparse_entry_claiming_four_terabytes_of_stored_bytes_is_refused_rather_than
     let listed = Archive::new(&archive).entries();
     assert!(listed.is_ok() || listed.is_err(), "listing must return rather than abort");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_zip_symlink_carrying_megabytes_of_target_is_refused_before_it_is_read() {
+    let dir = TempDir::new("mal-zip-biglink");
+    let zeros = vec![0u8; 16 << 20];
+    let packed = ttarchive::codecs::deflate::compress::compress(&zeros, ttarchive::Level::Default);
+
+    let mut bytes = zip_claiming("link", 8, &packed, crc32::checksum(&zeros), zeros.len() as u32);
+    let central = find(&bytes, &[0x50, 0x4b, 0x01, 0x02]).expect("a central directory entry");
+    bytes[central + 5] = 3;
+    bytes[central + 38..central + 42].copy_from_slice(&(0o120777u32 << 16).to_le_bytes());
+
+    let archive = dir.write("biglink.zip", bytes);
+    assert!(Archive::new(&archive).entries().unwrap()[0].is_symlink(), "the crafted entry should read as a link");
+
+    let error = Archive::new(&archive).extract_to(dir.join("out")).expect_err("no link target is 16 MiB long");
+    assert!(matches!(error, Error::Malformed { .. }), "{error}");
+}
