@@ -11,6 +11,7 @@ pub(crate) struct RangeDecoder<R> {
     range: u32,
     code: u32,
     exhausted: bool,
+    failure: Option<std::io::Error>,
 }
 
 impl<R: Read> RangeDecoder<R> {
@@ -22,23 +23,35 @@ impl<R: Read> RangeDecoder<R> {
             return Err(Error::malformed("ppmd var. H stream does not open with its zero byte"));
         }
 
-        Ok(RangeDecoder { inner, range: u32::MAX, code: u32::from_be_bytes([header[1], header[2], header[3], header[4]]), exhausted: false })
+        Ok(RangeDecoder { inner, range: u32::MAX, code: u32::from_be_bytes([header[1], header[2], header[3], header[4]]), exhausted: false, failure: None })
     }
 
     pub(crate) fn is_finished(&self) -> bool { self.code == 0 }
 
     pub(crate) fn ran_dry(&self) -> bool { self.exhausted }
 
+    /// The read error that ended the input, if one did. Without this a
+    /// failing disk reads as a corrupt archive.
+    pub(crate) fn take_failure(&mut self) -> Option<std::io::Error> { self.failure.take() }
+
     fn byte(&mut self) -> u8 {
         if self.exhausted {
             return 0;
         }
         let mut byte = [0u8; 1];
-        match self.inner.read(&mut byte) {
-            Ok(1) => byte[0],
-            _ => {
-                self.exhausted = true;
-                0
+        loop {
+            match self.inner.read(&mut byte) {
+                Ok(1) => return byte[0],
+                Err(ref error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => {
+                    self.failure = Some(error);
+                    self.exhausted = true;
+                    return 0;
+                }
+                Ok(_) => {
+                    self.exhausted = true;
+                    return 0;
+                }
             }
         }
     }

@@ -67,6 +67,9 @@ impl<R: Read> Read for Reader<R> {
         while filled < buf.len() && self.produced < self.expected {
             let symbol = model.decode_symbol();
             if symbol < 0 {
+                if let Some(failure) = model.take_failure() {
+                    return Err(failure);
+                }
                 if symbol == SYM_ERROR {
                     return Err(Error::malformed("ppmd stream is corrupt").into());
                 }
@@ -79,6 +82,9 @@ impl<R: Read> Read for Reader<R> {
             self.produced += 1;
         }
 
+        if let Some(failure) = model.take_failure() {
+            return Err(failure);
+        }
         if self.produced >= self.expected {
             self.stage = Stage::Done;
         }

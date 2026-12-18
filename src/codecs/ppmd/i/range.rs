@@ -13,6 +13,7 @@ pub(crate) struct RangeDecoder<R> {
     code: u32,
     low: u32,
     exhausted: bool,
+    failure: Option<std::io::Error>,
 }
 
 impl<R: Read> RangeDecoder<R> {
@@ -25,7 +26,7 @@ impl<R: Read> RangeDecoder<R> {
             return Err(Error::malformed("ppmd stream begins with an impossible code value"));
         }
 
-        Ok(RangeDecoder { inner, range: u32::MAX, code, low: 0, exhausted: false })
+        Ok(RangeDecoder { inner, range: u32::MAX, code, low: 0, exhausted: false, failure: None })
     }
 
     #[inline]
@@ -35,16 +36,28 @@ impl<R: Read> RangeDecoder<R> {
     #[inline]
     pub(crate) fn set_range(&mut self, range: u32) { self.range = range; }
 
+    /// The read error that ended the input, if one did. Without this a
+    /// failing disk reads as a corrupt archive.
+    pub(crate) fn take_failure(&mut self) -> Option<std::io::Error> { self.failure.take() }
+
     fn byte(&mut self) -> u8 {
         if self.exhausted {
             return 0;
         }
         let mut b = [0u8; 1];
-        match self.inner.read(&mut b) {
-            Ok(1) => b[0],
-            _ => {
-                self.exhausted = true;
-                0
+        loop {
+            match self.inner.read(&mut b) {
+                Ok(1) => return b[0],
+                Err(ref error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => {
+                    self.failure = Some(error);
+                    self.exhausted = true;
+                    return 0;
+                }
+                Ok(_) => {
+                    self.exhausted = true;
+                    return 0;
+                }
             }
         }
     }

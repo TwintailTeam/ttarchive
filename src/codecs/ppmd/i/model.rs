@@ -1160,6 +1160,8 @@ impl<R: Read> Ppmd8<R> {
         (row, column)
     }
 
+    pub(crate) fn take_failure(&mut self) -> Option<std::io::Error> { self.rc.take_failure() }
+
     pub(crate) fn decode_symbol(&mut self) -> i32 {
         let mut char_mask = [0u8; 256];
 

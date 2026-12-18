@@ -207,3 +207,46 @@ fn properties_that_name_a_different_model_than_the_stream_was_written_for_fail_c
         let _ = decode_with(&altered, &packed, expected);
     }
 }
+
+struct Flaky<'a> {
+    data: &'a [u8],
+    at: usize,
+    trip_at: usize,
+    kind: std::io::ErrorKind,
+    tripped: bool,
+}
+
+impl Read for Flaky<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.at >= self.trip_at && !self.tripped {
+            self.tripped = true;
+            return Err(std::io::Error::new(self.kind, "injected"));
+        }
+        let n = buf.len().min(self.data.len() - self.at).min(self.trip_at.saturating_sub(self.at).max(1));
+        buf[..n].copy_from_slice(&self.data[self.at..self.at + n]);
+        self.at += n;
+        Ok(n)
+    }
+}
+
+#[test]
+fn a_read_error_under_a_ppmd_stream_is_retried_or_reported_but_never_called_corruption() {
+    if !have("7z") {
+        return skip("7z");
+    }
+
+    let dir = TempDir::new("ppmd-flaky");
+    let (properties, expected, packed) = packed_ppmd_folder(&dir);
+    let (whole, error) = decode_with(&properties, &packed, expected);
+    assert!(error.is_none(), "{error:?}");
+
+    let flaky = |kind| Flaky { data: &packed, at: 0, trip_at: 1_000, kind, tripped: false };
+
+    let mut out = Vec::new();
+    ppmd::h::from_properties(flaky(std::io::ErrorKind::Interrupted), &properties, expected).unwrap().read_to_end(&mut out).expect("an interrupted read is retried");
+    assert!(out == whole, "the retried stream should decode to the same bytes");
+
+    let mut out = Vec::new();
+    let error = ppmd::h::from_properties(flaky(std::io::ErrorKind::PermissionDenied), &properties, expected).unwrap().read_to_end(&mut out).expect_err("the read failed");
+    assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied, "the caller should see the error that happened, not {error}");
+}

@@ -51,6 +51,9 @@ impl<R: Read> Read for Reader<R> {
             let symbol = model.decode_symbol();
             if symbol < 0 {
                 if symbol == SYM_ERROR {
+                    if let Some(failure) = model.take_failure() {
+                        return Err(failure);
+                    }
                     return Err(Error::malformed("ppmd var. H stream is corrupt").into());
                 }
                 debug_assert_eq!(symbol, SYM_END);
@@ -66,6 +69,10 @@ impl<R: Read> Read for Reader<R> {
         let ran_dry = model.ran_dry();
         self.produced = produced;
 
+        if let Some(failure) = model.take_failure() {
+            self.model = None;
+            return Err(failure);
+        }
         if ran_dry {
             self.model = None;
             return Err(Error::malformed(format!("ppmd var. H folder runs out of packed bytes after {produced} of the {} it declares", self.expected)).into());
