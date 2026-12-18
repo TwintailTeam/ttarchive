@@ -161,15 +161,27 @@ pub fn read_streams_info(cursor: &mut Cursor<'_>) -> Result<StreamsInfo> {
     let mut folders = Vec::new();
     let mut substreams = None;
 
+    let mut stage = 0u8;
+    let mut enter = |section: u8, name: &str| -> Result<()> {
+        if stage >= section {
+            return Err(Error::malformed(format!("7z streams info repeats its {name} section or gives it out of order")));
+        }
+        stage = section;
+        Ok(())
+    };
+
     loop {
         let id = read_id(cursor)?;
         if id == property::END as u64 {
             break;
         } else if id == property::PACK_INFO as u64 {
+            enter(1, "PackInfo")?;
             pack = read_pack_info(cursor)?;
         } else if id == property::UNPACK_INFO as u64 {
+            enter(2, "UnpackInfo")?;
             folders = read_unpack_info(cursor)?;
         } else if id == property::SUB_STREAMS_INFO as u64 {
+            enter(3, "SubStreamsInfo")?;
             substreams = Some(read_sub_streams_info(cursor, &folders)?);
         } else {
             skip_property(cursor)?;

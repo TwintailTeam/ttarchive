@@ -14,3 +14,10 @@ fn a_7z_coder_declaring_millions_of_streams_is_refused_rather_than_allocated() {
     assert!(matches!(error, Error::Malformed { .. }), "{error}");
 }
 
+#[test]
+fn a_7z_header_with_its_sections_out_of_order_is_refused_rather_than_indexed_past_its_end() {
+    for name in ["sub_before_unpack.7z", "unpack_twice.7z"] {
+        let error = listing_fails(name);
+        assert!(matches!(error, Error::Malformed { .. }), "{name}: {error}");
+    }
+}

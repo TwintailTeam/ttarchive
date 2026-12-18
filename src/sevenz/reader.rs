@@ -91,8 +91,10 @@ impl<S: Source> SevenZReader<S> {
                 return Err(Error::malformed("7z archive has more files with data than its folders hold substreams"));
             }
 
-            let size = streams.substreams.sizes[flat];
-            locations.push(Location { file: index, folder, offset, size, crc: streams.substreams.crcs[flat] });
+            let (Some(&size), Some(&crc)) = (streams.substreams.sizes.get(flat), streams.substreams.crcs.get(flat)) else {
+                return Err(Error::malformed("7z archive has more files with data than its folders hold substreams"));
+            };
+            locations.push(Location { file: index, folder, offset, size, crc });
             offset += size;
             within += 1;
             flat += 1;
