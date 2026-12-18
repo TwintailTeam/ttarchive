@@ -59,6 +59,13 @@ pub(crate) fn strip_leading(path: &Path, count: usize) -> PathBuf {
 }
 
 pub(crate) fn place(name: &str, strip: usize, options: &ExtractOptions, rejected: &mut Rejected) -> Result<Option<PathBuf>> {
+    // "./" names the destination itself, which is how bsdtar and others
+    // record the directory an archive was made from. There is nothing to
+    // create and nothing unsafe about it.
+    if !name.is_empty() && policy::components(name).next().is_none() {
+        return Ok(None);
+    }
+
     let relative = match policy::to_relative_path(name, options.name_policy) {
         Ok(path) => path,
         Err(reason) => {

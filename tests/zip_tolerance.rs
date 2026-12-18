@@ -78,3 +78,22 @@ fn a_file_that_only_mentions_the_end_signature_is_still_not_an_archive() {
     let error = Archive::new(dir.write("not.zip", &bytes)).set_type(ttarchive::ArchiveType::Zip).entries().expect_err("random bytes are not a zip");
     assert!(matches!(error, Error::Malformed { .. }), "{error}");
 }
+
+#[test]
+fn an_entry_naming_the_archive_root_is_passed_over_rather_than_refused() {
+    if !common::have("bsdtar") {
+        return common::skip("bsdtar");
+    }
+
+    let dir = TempDir::new("ziptol-dot");
+    dir.write("src/a.txt", b"alpha");
+    dir.write("src/sub/b.txt", b"beta");
+
+    let made = std::process::Command::new(common::resolve("bsdtar")).args(["-cf", "dot.zip", "--format", "zip", "-C", "src", "."]).current_dir(dir.path()).output().expect("bsdtar");
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    assert!(Archive::new(dir.join("dot.zip")).entries().unwrap().iter().any(|entry| entry.name == "./"), "bsdtar should have stored the root as ./");
+
+    let summary = Archive::new(dir.join("dot.zip")).extract_to(dir.join("out")).unwrap();
+    assert_eq!(summary.refused, 0);
+    assert_eq!(common::snapshot(&dir.join("out")), common::snapshot(&dir.join("src")));
+}
