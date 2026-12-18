@@ -5,6 +5,8 @@ use crate::utils::error::{Error, Result, Unsupported};
 
 const MAX_CODERS: usize = 64;
 
+const MAX_STREAMS: usize = 64;
+
 #[derive(Debug, Clone)]
 pub struct Coder {
     pub id: CoderId,
@@ -62,8 +64,11 @@ impl Folder {
                 Vec::new()
             };
 
-            total_in += in_streams;
-            total_out += out_streams;
+            total_in = total_in.saturating_add(in_streams);
+            total_out = total_out.saturating_add(out_streams);
+            if total_in > MAX_STREAMS || total_out > MAX_STREAMS {
+                return Err(Error::malformed(format!("7z folder declares more than the {MAX_STREAMS} coder streams a folder may have")));
+            }
             coders.push(Coder { id, codec: Codec::from_id(id)?, in_streams, out_streams, properties });
         }
 
