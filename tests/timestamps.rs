@@ -184,3 +184,22 @@ fn archives_written_by_other_tools_have_their_times_restored() {
         eprintln!("skipping: none of tar, zip or 7z is installed");
     }
 }
+
+#[test]
+fn a_zip_carries_times_past_2038_through_its_own_round_trip() {
+    let dir = TempDir::new("time-2040");
+    const IN_2040: u64 = 2_222_222_222;
+    const IN_2100: u64 = 4_102_444_800;
+
+    dir.write("src/near.txt", b"near");
+    dir.write("src/far.txt", b"far");
+    set_mtime(&dir.join("src/near.txt"), IN_2040);
+    set_mtime(&dir.join("src/far.txt"), IN_2100);
+
+    let archive = dir.join("t.zip");
+    Archive::new(&archive).create_from([dir.join("src")]).unwrap();
+    Archive::new(&archive).extract_to(dir.join("out")).unwrap();
+
+    assert_eq!(mtime(&dir.join("out/src/near.txt")), IN_2040, "2040 does not fit a signed 32-bit time, and must not come back as 1904");
+    assert_eq!(mtime(&dir.join("out/src/far.txt")), IN_2100);
+}

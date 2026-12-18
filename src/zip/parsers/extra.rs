@@ -101,18 +101,21 @@ fn parse_ntfs(block: &[u8], out: &mut ExtraFields) {
     }
 }
 
+/// The field's times are 32-bit seconds since 1970. Info-ZIP's notes call
+/// them signed, but unzip, 7-Zip and libarchive all read them unsigned,
+/// which is what lets the field reach 2106 instead of stopping in 2038.
 fn parse_extended_timestamp(block: &[u8], out: &mut ExtraFields) {
     let mut c = Cursor::new(block, 0);
     let Ok(flags) = c.u8("timestamp flags") else { return };
 
     if flags & 0x01 != 0 && c.remaining() >= 4 {
-        out.mtime = c.u32("mtime").ok().map(|v| v as i32 as i64);
+        out.mtime = c.u32("mtime").ok().map(i64::from);
     }
     if flags & 0x02 != 0 && c.remaining() >= 4 {
-        out.atime = c.u32("atime").ok().map(|v| v as i32 as i64);
+        out.atime = c.u32("atime").ok().map(i64::from);
     }
     if flags & 0x04 != 0 && c.remaining() >= 4 {
-        out.ctime = c.u32("ctime").ok().map(|v| v as i32 as i64);
+        out.ctime = c.u32("ctime").ok().map(i64::from);
     }
 }
 
@@ -176,13 +179,17 @@ pub(crate) fn write_zip64(out: &mut Vec<u8>, need: Zip64Need, uncompressed: u64,
     }
 }
 
+/// Record `mtime` to the second, if the field can hold it. A time before
+/// 1970 or after 2106 is left to the DOS date in the header, which is at
+/// least not a different year than the one meant.
 pub(crate) fn write_extended_timestamp(out: &mut Vec<u8>, mtime: i64) {
+    let Ok(seconds) = u32::try_from(mtime) else { return };
     let flags = 0x01u8;
 
     put_u16(out, extra_id::EXTENDED_TIMESTAMP);
     put_u16(out, 5);
     out.push(flags);
-    put_u32(out, mtime.clamp(0, u32::MAX as i64) as u32);
+    put_u32(out, seconds);
 }
 
 pub(crate) fn write_aes(out: &mut Vec<u8>, aes: &AesExtra) {
