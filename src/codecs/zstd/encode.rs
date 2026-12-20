@@ -1,11 +1,8 @@
 use std::io::Write;
 
 use crate::codecs::sliding::{Feed, Sliding};
-use crate::codecs::zstd::bits::BitWriter;
-use crate::codecs::zstd::fse::{EncTable, Table};
-use crate::codecs::zstd::huffman;
-use crate::codecs::zstd::sequences::{DEFAULT_LITERAL_LENGTH, DEFAULT_LITERAL_LENGTH_LOG, DEFAULT_MATCH_LENGTH, DEFAULT_MATCH_LENGTH_LOG, DEFAULT_OFFSET, DEFAULT_OFFSET_LOG, LITERAL_LENGTH_BASE, LITERAL_LENGTH_EXTRA, MATCH_LENGTH_BASE, MATCH_LENGTH_EXTRA};
-use crate::utils::error::{Error, Result};
+use crate::codecs::zstd::entropy::{Entropy, Seq};
+use crate::utils::error::Result;
 use crate::utils::xxhash::XxHash64;
 
 pub const MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
@@ -18,8 +15,6 @@ const COMPRESSED_BLOCK: u32 = 2;
 
 const WINDOW_LOG: u32 = 23;
 pub const WINDOW_SIZE: usize = 1 << WINDOW_LOG;
-
-const MAX_PREDEFINED_OFFSET_CODE: u32 = 28;
 
 const MIN_MATCH: usize = 3;
 const SKIP_SHIFT: u32 = 6;
@@ -66,12 +61,6 @@ fn write_block_header(out: &mut Vec<u8>, kind: u32, size: usize, last: bool) {
 fn rle_byte(block: &[u8]) -> Option<u8> {
     let first = *block.first()?;
     if block.iter().all(|&b| b == first) { Some(first) } else { None }
-}
-
-struct Sequence {
-    literals: u32,
-    length: u32,
-    distance: u32,
 }
 
 struct Finder {
@@ -139,183 +128,6 @@ impl Finder {
     }
 }
 
-struct Predefined {
-    literal: EncTable,
-    match_length: EncTable,
-    offset: EncTable,
-}
-
-impl Predefined {
-    fn new() -> Result<Self> { Ok(Predefined { literal: EncTable::new(Table::from_counts(&DEFAULT_LITERAL_LENGTH, DEFAULT_LITERAL_LENGTH_LOG)?)?, match_length: EncTable::new(Table::from_counts(&DEFAULT_MATCH_LENGTH, DEFAULT_MATCH_LENGTH_LOG)?)?, offset: EncTable::new(Table::from_counts(&DEFAULT_OFFSET, DEFAULT_OFFSET_LOG)?)? }) }
-}
-
-#[derive(Clone, Copy)]
-struct Code {
-    symbol: u8,
-    extra: u64,
-    bits: u32,
-}
-
-struct Coded {
-    literal: Code,
-    match_length: Code,
-    offset: Code,
-}
-
-fn code_for(bases: &[u32], value: u32) -> usize { bases.partition_point(|&base| base <= value) - 1 }
-
-fn encode_sequence(sequence: &Sequence) -> Result<Coded> {
-    let literal = {
-        let code = code_for(&LITERAL_LENGTH_BASE, sequence.literals);
-        Code { symbol: code as u8, extra: (sequence.literals - LITERAL_LENGTH_BASE[code]) as u64, bits: u32::from(LITERAL_LENGTH_EXTRA[code]) }
-    };
-
-    let match_length = {
-        let code = code_for(&MATCH_LENGTH_BASE, sequence.length);
-        Code { symbol: code as u8, extra: (sequence.length - MATCH_LENGTH_BASE[code]) as u64, bits: u32::from(MATCH_LENGTH_EXTRA[code]) }
-    };
-
-    let base = sequence.distance + 3;
-    let code = u32::BITS - 1 - base.leading_zeros();
-    if code > MAX_PREDEFINED_OFFSET_CODE {
-        return Err(Error::malformed(format!("zstd offset code {code} is outside the predefined table")));
-    }
-    let offset = Code { symbol: code as u8, extra: u64::from(base - (1 << code)), bits: code };
-
-    Ok(Coded { literal, match_length, offset })
-}
-
-fn write_sequence_count(out: &mut Vec<u8>, count: usize) {
-    if count < 128 {
-        out.push(count as u8);
-    } else if count < 0x7F00 {
-        out.push(0x80 | (count >> 8) as u8);
-        out.push(count as u8);
-    } else {
-        let value = count - 0x7F00;
-        out.push(0xFF);
-        out.push(value as u8);
-        out.push((value >> 8) as u8);
-    }
-}
-
-fn write_raw_literals(out: &mut Vec<u8>, literals: &[u8]) {
-    let len = literals.len();
-
-    if len < 32 {
-        out.push((len as u8) << 3);
-    } else if len < 4096 {
-        let header = (1u32 << 2) | ((len as u32) << 4);
-        out.extend_from_slice(&header.to_le_bytes()[..2]);
-    } else {
-        let header = (3u32 << 2) | ((len as u32) << 4);
-        out.extend_from_slice(&header.to_le_bytes()[..3]);
-    }
-
-    out.extend_from_slice(literals);
-}
-
-fn huffman_literals(literals: &[u8]) -> Option<Vec<u8>> {
-    if literals.len() < 64 {
-        return None;
-    }
-
-    let mut freqs = [0u32; 256];
-    for &byte in literals {
-        freqs[byte as usize] += 1;
-    }
-
-    let weights = huffman::Table::build(&freqs)?;
-    let codes = huffman::Table::codes(&weights).ok()?;
-    let description = huffman::Table::describe(&weights);
-
-    let per_stream = literals.len().div_ceil(4);
-    let mut streams: Vec<Vec<u8>> = Vec::with_capacity(4);
-
-    for index in 0..4 {
-        let start = (index * per_stream).min(literals.len());
-        let end = ((index + 1) * per_stream).min(literals.len());
-
-        let mut writer = BitWriter::new();
-        for &byte in literals[start..end].iter().rev() {
-            let (code, bits) = codes[byte as usize];
-            if bits == 0 {
-                return None;
-            }
-            writer.add(code as u64, bits as u32);
-        }
-        streams.push(writer.finish());
-    }
-
-    if streams.iter().any(|s| s.len() > u16::MAX as usize) {
-        return None;
-    }
-
-    let compressed = description.len() + 6 + streams.iter().map(Vec::len).sum::<usize>();
-    if compressed + 5 >= literals.len() {
-        return None;
-    }
-
-    let mut out = Vec::with_capacity(compressed + 5);
-    let value = 2u64 | (3 << 2) | ((literals.len() as u64) << 4) | ((compressed as u64) << 22);
-    out.extend_from_slice(&value.to_le_bytes()[..5]);
-
-    out.extend_from_slice(&description);
-    for stream in streams.iter().take(3) {
-        out.extend_from_slice(&(stream.len() as u16).to_le_bytes());
-    }
-    for stream in &streams {
-        out.extend_from_slice(stream);
-    }
-
-    Some(out)
-}
-
-fn compressed_body(literals: &[u8], sequences: &[Sequence], tables: &Predefined) -> Result<Vec<u8>> {
-    let mut out = Vec::with_capacity(literals.len() + sequences.len() * 4 + 16);
-    match huffman_literals(literals) {
-        Some(coded) => out.extend_from_slice(&coded),
-        None => write_raw_literals(&mut out, literals),
-    }
-
-    write_sequence_count(&mut out, sequences.len());
-    if sequences.is_empty() {
-        return Ok(out);
-    }
-
-    out.push(0);
-
-    let coded: Vec<Coded> = sequences.iter().map(encode_sequence).collect::<Result<_>>()?;
-    let (last, rest) = coded.split_last().expect("the sequence list is not empty");
-
-    let mut writer = BitWriter::new();
-
-    let mut literal_state = tables.literal.start(last.literal.symbol)?;
-    let mut offset_state = tables.offset.start(last.offset.symbol)?;
-    let mut match_state = tables.match_length.start(last.match_length.symbol)?;
-
-    writer.add(last.literal.extra, last.literal.bits);
-    writer.add(last.match_length.extra, last.match_length.bits);
-    writer.add(last.offset.extra, last.offset.bits);
-
-    for sequence in rest.iter().rev() {
-        tables.offset.encode(&mut offset_state, sequence.offset.symbol, &mut writer)?;
-        tables.match_length.encode(&mut match_state, sequence.match_length.symbol, &mut writer)?;
-        tables.literal.encode(&mut literal_state, sequence.literal.symbol, &mut writer)?;
-
-        writer.add(sequence.literal.extra, sequence.literal.bits);
-        writer.add(sequence.match_length.extra, sequence.match_length.bits);
-        writer.add(sequence.offset.extra, sequence.offset.bits);
-    }
-
-    tables.match_length.flush(match_state, &mut writer);
-    tables.offset.flush(offset_state, &mut writer);
-    tables.literal.flush(literal_state, &mut writer);
-
-    out.extend_from_slice(&writer.finish());
-    Ok(out)
-}
-
 fn worth_coding(length: usize, distance: usize) -> bool {
     match length {
         3 => distance < 1024,
@@ -324,7 +136,7 @@ fn worth_coding(length: usize, distance: usize) -> bool {
     }
 }
 
-fn tokenise(feed: &Feed, start: usize, finder: &mut Finder, literals: &mut Vec<u8>, sequences: &mut Vec<Sequence>) -> usize {
+fn tokenise(feed: &Feed, start: usize, finder: &mut Finder, literals: &mut Vec<u8>, sequences: &mut Vec<Seq>) -> usize {
     literals.clear();
     sequences.clear();
 
@@ -338,7 +150,7 @@ fn tokenise(feed: &Feed, start: usize, finder: &mut Finder, literals: &mut Vec<u
 
         match finder.find(feed, at, max_len).filter(|&(length, distance)| worth_coding(length, distance)) {
             Some((length, distance)) => {
-                sequences.push(Sequence { literals: pending, length: length as u32, distance: distance as u32 });
+                sequences.push(Seq { lit_len: pending, match_len: length as u32, offset: distance as u32 + 3 });
                 pending = 0;
 
                 for step in 0..length {
@@ -365,11 +177,11 @@ fn tokenise(feed: &Feed, start: usize, finder: &mut Finder, literals: &mut Vec<u
 
 pub struct Writer<W: Write> {
     out: W,
-    tables: Predefined,
+    entropy: Entropy,
     finder: Finder,
     window: Sliding,
     literals: Vec<u8>,
-    sequences: Vec<Sequence>,
+    sequences: Vec<Seq>,
     digest: XxHash64,
     at: usize,
     checksum: bool,
@@ -383,7 +195,7 @@ impl<W: Write> Writer<W> {
         header.push(((WINDOW_LOG - 10) << 3) as u8);
         out.write_all(&header)?;
 
-        Ok(Writer { out, tables: Predefined::new()?, finder: Finder::new(usize::MAX, depth), window: Sliding::new(WINDOW_SIZE + BLOCK_MAX), literals: Vec::with_capacity(BLOCK_MAX), sequences: Vec::new(), digest: XxHash64::new(0), at: 0, checksum })
+        Ok(Writer { out, entropy: Entropy::new(), finder: Finder::new(usize::MAX, depth), window: Sliding::new(WINDOW_SIZE + BLOCK_MAX), literals: Vec::with_capacity(BLOCK_MAX), sequences: Vec::new(), digest: XxHash64::new(0), at: 0, checksum })
     }
 
     pub fn push(&mut self, bytes: &[u8]) -> Result<()> {
@@ -415,7 +227,7 @@ impl<W: Write> Writer<W> {
     }
 
     fn block(&mut self) -> Result<()> {
-        let Writer { out, tables, finder, window, literals, sequences, at, .. } = self;
+        let Writer { out, entropy, finder, window, literals, sequences, at, .. } = self;
 
         let feed = window.feed();
         let end = tokenise(&feed, *at, finder, literals, sequences);
@@ -428,12 +240,15 @@ impl<W: Write> Writer<W> {
                 framed.push(byte);
             }
             None => {
-                let body = compressed_body(literals, sequences, tables)?;
+                let mut body = Vec::with_capacity(block.len() / 2 + 64);
+                entropy.encode_block(literals, sequences, &mut body);
 
                 if body.len() < block.len() {
+                    entropy.commit();
                     write_block_header(&mut framed, COMPRESSED_BLOCK, body.len(), false);
                     framed.extend_from_slice(&body);
                 } else {
+                    entropy.discard();
                     write_block_header(&mut framed, RAW_BLOCK, block.len(), false);
                     framed.extend_from_slice(block);
                 }
@@ -455,7 +270,7 @@ pub fn compress_at(data: &[u8], checksum: bool, depth: usize) -> Result<Vec<u8>>
     if data.is_empty() {
         write_block_header(&mut out, RAW_BLOCK, 0, true);
     } else {
-        let tables = Predefined::new()?;
+        let mut entropy = Entropy::new();
         let mut finder = Finder::new(data.len(), depth);
         let mut literals = Vec::with_capacity(BLOCK_MAX);
         let mut sequences = Vec::new();
@@ -473,12 +288,15 @@ pub fn compress_at(data: &[u8], checksum: bool, depth: usize) -> Result<Vec<u8>>
                     out.push(byte);
                 }
                 None => {
-                    let body = compressed_body(&literals, &sequences, &tables)?;
+                    let mut body = Vec::with_capacity(block.len() / 2 + 64);
+                    entropy.encode_block(&literals, &sequences, &mut body);
 
                     if body.len() < block.len() {
+                        entropy.commit();
                         write_block_header(&mut out, COMPRESSED_BLOCK, body.len(), last);
                         out.extend_from_slice(&body);
                     } else {
+                        entropy.discard();
                         write_block_header(&mut out, RAW_BLOCK, block.len(), last);
                         out.extend_from_slice(block);
                     }

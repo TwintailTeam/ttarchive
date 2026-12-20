@@ -146,12 +146,6 @@ impl Table {
             *slot = decoder.next(bits);
         }
     }
-
-    fn symbol_at(&self, slot: usize) -> u8 { self.entries[slot] as u8 }
-
-    fn length_at(&self, slot: usize) -> u8 { (self.entries[slot] >> 8) as u8 }
-
-    fn slots(&self) -> usize { self.entries.len() }
 }
 
 pub(crate) struct Decoder<'a> {
@@ -165,76 +159,5 @@ impl Decoder<'_> {
         let entry = self.entries[bits.peek(self.max_bits) as usize];
         bits.consume((entry >> 8) as u32);
         entry as u8
-    }
-}
-
-pub(crate) const MAX_DIRECT_SYMBOLS: usize = 129;
-
-impl Table {
-    pub(crate) fn build(freqs: &[u32; SYMBOLS]) -> Option<Vec<u8>> {
-        let highest = freqs.iter().rposition(|&f| f > 0)?;
-        if highest >= MAX_DIRECT_SYMBOLS {
-            return None;
-        }
-
-        let used = freqs.iter().filter(|&&f| f > 0).count();
-        if used < 2 {
-            return None;
-        }
-
-        let lengths = crate::codecs::lengths::assign_lengths(&freqs[..=highest], MAX_BITS as usize);
-        let longest = *lengths.iter().max()? as u32;
-
-        let weights: Vec<u8> = lengths.iter().map(|&len| if len == 0 { 0 } else { (longest + 1 - len as u32) as u8 }).collect();
-
-        Some(weights)
-    }
-
-    pub(crate) fn codes(weights: &[u8]) -> Result<Vec<(u16, u8)>> {
-        let table = Table::from_complete(weights)?;
-
-        let mut codes = vec![(0u16, 0u8); SYMBOLS];
-        let mut next = vec![0u32; (table.max_bits + 2) as usize];
-
-        let mut counts = vec![0u32; (table.max_bits + 2) as usize];
-        for slot in 0..table.slots() {
-            if slot == 0 || table.symbol_at(slot) != table.symbol_at(slot - 1) {
-                counts[table.length_at(slot) as usize] += 1;
-            }
-        }
-
-        let mut code = 0u32;
-        for length in (1..=table.max_bits).rev() {
-            next[length as usize] = code;
-            code = (code + counts[length as usize]) >> 1;
-        }
-
-        let mut seen = vec![false; SYMBOLS];
-        for slot in 0..table.slots() {
-            let symbol = table.symbol_at(slot) as usize;
-            let length = table.length_at(slot);
-            if seen[symbol] || length == 0 {
-                continue;
-            }
-            seen[symbol] = true;
-            codes[symbol] = (next[length as usize] as u16, length);
-            next[length as usize] += 1;
-        }
-
-        Ok(codes)
-    }
-
-    pub(crate) fn describe(weights: &[u8]) -> Vec<u8> {
-        let count = weights.len() - 1;
-        let mut out = Vec::with_capacity(2 + count / 2);
-        out.push((127 + count) as u8);
-
-        for pair in weights[..count].chunks(2) {
-            let high = pair[0] << 4;
-            let low = pair.get(1).copied().unwrap_or(0);
-            out.push(high | low);
-        }
-
-        out
     }
 }

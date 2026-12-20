@@ -1,5 +1,6 @@
 pub mod bits;
 pub mod encode;
+pub(crate) mod entropy;
 pub mod fse;
 pub(crate) mod huffman;
 pub(crate) mod sequences;
