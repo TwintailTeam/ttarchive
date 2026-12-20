@@ -72,7 +72,7 @@ impl Folder {
             if total_in > MAX_STREAMS || total_out > MAX_STREAMS {
                 return Err(Error::malformed(format!("7z folder declares more than the {MAX_STREAMS} coder streams a folder may have")));
             }
-            coders.push(Coder { id, codec: Codec::from_id(id)?, in_streams, out_streams, properties });
+            coders.push(Coder { id, codec: Codec::recognise(id), in_streams, out_streams, properties });
         }
 
         let mut bind_pairs = Vec::with_capacity(total_out - 1);
@@ -135,6 +135,10 @@ impl Folder {
     }
 
     pub fn packed_stream_at(&self, in_index: usize) -> Option<usize> { self.packed_indices.iter().position(|&i| i == in_index) }
+
+    /// Why this folder cannot be decoded, if one of its coders is not one
+    /// this build can run.
+    pub fn unsupported(&self) -> Option<Error> { self.coders.iter().find(|coder| coder.codec == Codec::Foreign).and_then(|coder| Codec::from_id(coder.id).err()) }
 
     pub fn is_encrypted(&self) -> bool { self.coders.iter().any(|coder| coder.codec == Codec::Aes256Sha256) }
 

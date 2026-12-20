@@ -122,6 +122,11 @@ pub enum Codec {
     Deflate,
     Deflate64,
     Aes256Sha256,
+    /// A coder this build cannot run, such as the Zstandard of the 7-Zip ZS
+    /// fork. The folder that uses it cannot be decoded, but it is kept so the
+    /// archive can still be listed and its other folders read.
+    /// [`Codec::from_id`] never returns it; it reports the coder instead.
+    Foreign,
 }
 
 impl Codec {
@@ -150,6 +155,9 @@ impl Codec {
         Ok(codec)
     }
 
+    /// The codec for `id`, or [`Codec::Foreign`] for one this build cannot run.
+    pub fn recognise(id: CoderId) -> Self { Codec::from_id(id).unwrap_or(Codec::Foreign) }
+
     pub fn name(self) -> &'static str {
         match self {
             Codec::Copy => "Copy",
@@ -170,6 +178,7 @@ impl Codec {
             Codec::Deflate => "Deflate",
             Codec::Deflate64 => "Deflate64",
             Codec::Aes256Sha256 => "7zAES",
+            Codec::Foreign => "unrecognised",
         }
     }
 }
@@ -187,6 +196,29 @@ fn foreign_coder(id: &[u8]) -> &'static str {
         [0x04, 0x03] => "a 7z archive using the Unix compress coder",
         [0x04, 0x04] => "a 7z archive using the Reserved coder",
         [0x06, 0xF1, 0x03, 0x01] => "a 7z archive using the Rar29 coder",
-        _ => "a 7z archive using an unrecognised coder",
+        other => unrecognised(other),
     }
+}
+
+/// A message naming a coder nothing here knows by its id.
+///
+/// The error type carries fixed text, so each id met is written out once and
+/// kept. Only so many are: an archive can invent ids without end, and past
+/// the limit the message stops naming them.
+fn unrecognised(id: &[u8]) -> &'static str {
+    const KEPT: usize = 64;
+    static NAMED: std::sync::Mutex<Vec<(Vec<u8>, &'static str)>> = std::sync::Mutex::new(Vec::new());
+
+    let mut named = NAMED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((_, text)) = named.iter().find(|(known, _)| known == id) {
+        return text;
+    }
+    if named.len() >= KEPT {
+        return "a 7z folder packed with a coder this build does not know";
+    }
+
+    let hex: String = id.iter().map(|byte| format!("{byte:02X}")).collect();
+    let text: &'static str = Box::leak(format!("a 7z folder packed with coder {hex}, which this build does not know").into_boxed_str());
+    named.push((id.to_vec(), text));
+    text
 }

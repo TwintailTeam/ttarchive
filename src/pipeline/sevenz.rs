@@ -100,7 +100,11 @@ pub fn extract(archive: &Path, dest: &Path, options: &ExtractOptions, reporter: 
         reporter.finish_entry();
     }
 
-    let groups = group_by_folder(&plan);
+    // A folder packed with a coder this build cannot run takes only its own
+    // entries with it. Everything else is extracted first, and the folder is
+    // reported once that is done.
+    let folders = &reader.header().streams.folders;
+    let (groups, blocked): (Vec<_>, Vec<_>) = group_by_folder(&plan).into_iter().partition(|(folder, _)| folders.get(*folder).is_none_or(|folder| folder.unsupported().is_none()));
     let threads = thread_count(options.threads, groups.len());
 
     let written = AtomicU64::new(0);
@@ -221,6 +225,10 @@ pub fn extract(archive: &Path, dest: &Path, options: &ExtractOptions, reporter: 
                 restore.apply(&target, &item.meta)?;
             }
         }
+    }
+
+    if let Some(error) = blocked.first().and_then(|(folder, _)| folders.get(*folder)).and_then(|folder| folder.unsupported()) {
+        return Err(error);
     }
 
     summary.owners_not_restored = restore.refused();

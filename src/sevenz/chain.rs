@@ -60,6 +60,7 @@ fn coder_reader<'a>(coder: &Coder, inputs: Vec<Stream<'a>>, size: u64, password:
     };
 
     match coder.codec {
+        Codec::Foreign => Err(Codec::from_id(coder.id).err().unwrap_or(Error::Unsupported(Unsupported::Other("a 7z folder packed with a coder this build does not know")))),
         Codec::Copy => Ok(Box::new(Limited::new(single(inputs)?, size))),
         Codec::Lzma => {
             let props: [u8; 5] = coder.properties[..].try_into().map_err(|_| Error::malformed(format!("7z LZMA coder carries {} property bytes; the format has 5", coder.properties.len())))?;
