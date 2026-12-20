@@ -103,27 +103,74 @@ impl Properties {
     }
 }
 
-pub fn cbc_encrypt(plain: &[u8], key: &[u8], iv: [u8; BLOCK_SIZE]) -> Result<Vec<u8>> {
-    let cipher = crate::crypto::aes::Aes::new(key).ok_or_else(|| Error::malformed(format!("7zAES was handed a {} byte key", key.len())))?;
+/// AES-CBC encryption that carries its chain from one call to the next, for
+/// data that arrives in pieces.
+pub struct CbcEncrypt {
+    backend: EncryptBackend,
+    chain: [u8; BLOCK_SIZE],
+}
 
-    let blocks = plain.len().div_ceil(BLOCK_SIZE).max(1);
-    let mut out = Vec::with_capacity(blocks * BLOCK_SIZE);
-    let mut chain = iv;
+enum EncryptBackend {
+    Software(crate::crypto::aes::Aes),
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+    Hardware(crate::crypto::aes_ni::AesNi),
+}
 
-    for index in 0..blocks {
-        let mut block = [0u8; BLOCK_SIZE];
-        let at = index * BLOCK_SIZE;
-        let take = plain.len().saturating_sub(at).min(BLOCK_SIZE);
-        block[..take].copy_from_slice(&plain[at..at + take]);
-
-        for (byte, previous) in block.iter_mut().zip(chain.iter()) {
-            *byte ^= previous;
+impl CbcEncrypt {
+    pub fn new(key: &[u8], iv: [u8; BLOCK_SIZE]) -> Option<Self> {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+        if let Some(hardware) = crate::crypto::aes_ni::AesNi::new(key) {
+            return Some(CbcEncrypt { backend: EncryptBackend::Hardware(hardware), chain: iv });
         }
-        cipher.encrypt_block(&mut block);
-        chain = block;
-        out.extend_from_slice(&block);
+
+        Some(CbcEncrypt { backend: EncryptBackend::Software(crate::crypto::aes::Aes::new(key)?), chain: iv })
     }
 
+    pub fn is_hardware_accelerated(&self) -> bool {
+        match self.backend {
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+            EncryptBackend::Hardware(_) => true,
+            EncryptBackend::Software(_) => false,
+        }
+    }
+
+    /// Encrypt `data`, which must be whole blocks, in place.
+    ///
+    /// Each block is mixed with the one before it, so unlike decryption the
+    /// blocks cannot be worked on side by side. The processor's AES
+    /// instructions are reached through the routine that makes counter-mode
+    /// keystream, asked for one block at a time: enciphering a counter and
+    /// enciphering a block are the same operation.
+    pub fn apply(&mut self, data: &mut [u8]) {
+        debug_assert_eq!(data.len() % BLOCK_SIZE, 0);
+
+        for block in data.chunks_exact_mut(BLOCK_SIZE) {
+            let mut mixed = self.chain;
+            for (byte, plain) in mixed.iter_mut().zip(block.iter()) {
+                *byte ^= plain;
+            }
+
+            match &self.backend {
+                EncryptBackend::Software(cipher) => cipher.encrypt_block(&mut mixed),
+                #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+                EncryptBackend::Hardware(cipher) => {
+                    let block = u128::from_le_bytes(mixed);
+                    cipher.keystream(block, 1, &mut mixed);
+                }
+            }
+
+            block.copy_from_slice(&mixed);
+            self.chain = mixed;
+        }
+    }
+}
+
+pub fn cbc_encrypt(plain: &[u8], key: &[u8], iv: [u8; BLOCK_SIZE]) -> Result<Vec<u8>> {
+    let mut cipher = CbcEncrypt::new(key, iv).ok_or_else(|| Error::malformed(format!("7zAES was handed a {} byte key", key.len())))?;
+
+    let mut out = plain.to_vec();
+    out.resize(plain.len().div_ceil(BLOCK_SIZE).max(1) * BLOCK_SIZE, 0);
+    cipher.apply(&mut out);
     Ok(out)
 }
 
