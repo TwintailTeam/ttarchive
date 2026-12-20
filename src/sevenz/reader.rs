@@ -13,6 +13,8 @@ use crate::utils::limits::MemoryLimit;
 
 const MAX_HEADER_LEN: u64 = 1 << 31;
 
+const MAX_HEADER_WRAPPINGS: usize = 4;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Location {
     pub file: usize,
@@ -56,17 +58,27 @@ impl<S: Source> SevenZReader<S> {
 
         let mut budget = limit.budget();
         budget.charge(signature.next_header_size, "the 7z header")?;
-        let bytes = read_header_bytes(&source, &signature)?;
-        let header = match header::read_within(&bytes, signature.header_at()?, &mut budget)? {
-            RawHeader::Plain(header) => *header,
-            RawHeader::Encoded(streams) => {
-                let decoded = decode_header(&source, &streams, &chain::Context { password: password.as_ref(), limit }, &mut budget).map_err(|error| match streams.folders.first() {
-                    Some(folder) => folder.explain(error),
-                    None => error,
-                })?;
-                match header::read_within(&decoded, 0, &mut budget)? {
-                    RawHeader::Plain(header) => *header,
-                    RawHeader::Encoded(_) => return Err(Error::malformed("7z encoded header decodes to another encoded header")),
+        let mut bytes = read_header_bytes(&source, &signature)?;
+        let mut at = signature.header_at()?;
+        let mut wrappings = 0usize;
+
+        // An encoded header is a small header saying where the real one is
+        // packed, and what it unpacks to may be an encoded header again.
+        // 7-Zip's reader is written as a loop over such layers, though 7zz
+        // 26.06 refuses the second; here they are unwrapped until a plain
+        // header is reached. Every layer is charged to the same budget, and
+        // the depth is bounded so a header cannot be made to unwrap for ever.
+        let header = loop {
+            match header::read_within(&bytes, at, &mut budget)? {
+                RawHeader::Plain(header) => break *header,
+                RawHeader::Encoded(_) if wrappings == MAX_HEADER_WRAPPINGS => return Err(Error::malformed(format!("7z header is wrapped in more than {MAX_HEADER_WRAPPINGS} encoded headers"))),
+                RawHeader::Encoded(streams) => {
+                    bytes = decode_header(&source, &streams, &chain::Context { password: password.as_ref(), limit }, &mut budget).map_err(|error| match streams.folders.first() {
+                        Some(folder) => folder.explain(error),
+                        None => error,
+                    })?;
+                    at = 0;
+                    wrappings += 1;
                 }
             }
         };

@@ -39,6 +39,65 @@ fn a_coder_nothing_knows_is_named_by_its_id() {
     assert_eq!(Codec::recognise(CoderId::new(&[0x21]).unwrap()), Codec::Lzma2);
 }
 
+/// Store the archive's header as one more packed stream and put an encoded
+/// header after it that says so, which is what packing a header means.
+fn wrap_the_header_once_more(archive: &mut Vec<u8>) {
+    use ttarchive::sevenz::number::put_number;
+    use ttarchive::utils::crc32::checksum;
+
+    let offset = u64::from_le_bytes(archive[12..20].try_into().unwrap());
+    let size = u64::from_le_bytes(archive[20..28].try_into().unwrap());
+    let inner = archive[32 + offset as usize..].to_vec();
+    assert_eq!(inner.len() as u64, size, "the header should be the last thing in the file");
+
+    let mut outer = vec![0x17, 0x06];
+    put_number(&mut outer, offset);
+    put_number(&mut outer, 1);
+    outer.push(0x09);
+    put_number(&mut outer, size);
+    outer.extend_from_slice(&[0x00, 0x07, 0x0B, 0x01, 0x00, 0x01, 0x01, 0x00, 0x0C]);
+    put_number(&mut outer, size);
+    outer.extend_from_slice(&[0x0A, 0x01]);
+    outer.extend_from_slice(&checksum(&inner).to_le_bytes());
+    outer.extend_from_slice(&[0x00, 0x00]);
+
+    archive[12..20].copy_from_slice(&(offset + size).to_le_bytes());
+    archive[20..28].copy_from_slice(&(outer.len() as u64).to_le_bytes());
+    archive[28..32].copy_from_slice(&checksum(&outer).to_le_bytes());
+    let start = checksum(&archive[12..32]);
+    archive[8..12].copy_from_slice(&start.to_le_bytes());
+    archive.extend_from_slice(&outer);
+}
+
+#[test]
+fn a_header_packed_more_than_once_is_unwrapped_as_far_as_it_goes_but_not_for_ever() {
+    let dir = TempDir::new("7z-nested-header");
+    for index in 0..40 {
+        dir.write(format!("src/file-{index:02}.txt"), format!("contents of file {index}"));
+    }
+    let archive = dir.join("a.7z");
+    Archive::new(&archive).create_from([dir.join("src")]).unwrap();
+
+    let mut bytes = std::fs::read(&archive).unwrap();
+    let plain = Archive::new(&archive).entries().unwrap().len();
+    assert!(plain >= 40);
+
+    // The writer packs the header once. Three more layers still open.
+    for layers in 2..=4 {
+        wrap_the_header_once_more(&mut bytes);
+        let wrapped = dir.write(format!("wrapped-{layers}.7z"), &bytes);
+        assert_eq!(Archive::new(&wrapped).entries().unwrap_or_else(|e| panic!("{layers} layers: {e}")).len(), plain, "{layers} layers");
+
+        let out = dir.join(format!("out-{layers}"));
+        assert_eq!(Archive::new(&wrapped).extract_to(&out).unwrap().files, 40, "{layers} layers");
+    }
+
+    wrap_the_header_once_more(&mut bytes);
+    let too_deep = dir.write("wrapped-5.7z", &bytes);
+    let error = Archive::new(&too_deep).entries().expect_err("a header five layers deep was unwrapped");
+    assert!(matches!(error, ttarchive::Error::Malformed { .. }) && error.to_string().contains("wrapped"), "{error}");
+}
+
 #[test]
 fn a_coder_asking_for_more_memory_than_the_limit_is_refused_by_name_and_allowed_once_the_limit_is_lifted() {
     use ttarchive::Error;
