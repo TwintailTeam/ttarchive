@@ -131,7 +131,10 @@ fn runs(program: &str) -> bool {
     let status = Command::new(program).arg("--version").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
     match program {
         "jar" | "java" | "python3" => status.is_ok_and(|s| s.success()),
-        _ => status.is_ok(),
+        // 127 is what is left of a program that could not be started once the
+        // failure is no longer reported as one: under qemu's user emulation
+        // the spawn itself succeeds and only the exit status tells.
+        _ => status.is_ok_and(|s| s.code() != Some(127)),
     }
 }
 

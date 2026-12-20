@@ -269,13 +269,18 @@ fn a_filter_changes_what_is_stored_and_an_encrypted_one_still_does() {
     let plain = dir.join("plain.7z");
     let filtered = dir.join("filtered.7z");
     write_one(&plain, "code.bin", &code, Options::default());
-    write_one(&filtered, "code.bin", &code, Options { filter: Some(Filter::Branch(Branch::X86)), ..Options::default() });
+    // The code is this test's own program, so the filter that helps it is the
+    // one for the machine the test was built for.
+    let native = if cfg!(target_arch = "aarch64") { Branch::Arm64 } else { Branch::X86 };
+    write_one(&filtered, "code.bin", &code, Options { filter: Some(Filter::Branch(native)), ..Options::default() });
 
     let size = |path: &Path| std::fs::metadata(path).unwrap().len();
-    assert!(size(&filtered) < size(&plain), "x86 machine code should pack smaller once its calls are converted: {} vs {}", size(&filtered), size(&plain));
+    if cfg!(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")) {
+        assert!(size(&filtered) < size(&plain), "machine code should pack smaller once its calls are converted: {} vs {}", size(&filtered), size(&plain));
+    }
 
     let secret = dir.join("secret.7z");
-    let options = Options { filter: Some(Filter::Branch(Branch::X86)), password: Some(Password::from("pw")), encrypt_header: true, ..Options::default() };
+    let options = Options { filter: Some(Filter::Branch(native)), password: Some(Password::from("pw")), encrypt_header: true, ..Options::default() };
     write_one(&secret, "code.bin", &code, options);
 
     let reader = SevenZReader::open_with(&secret, Some(Password::from("pw"))).unwrap();
