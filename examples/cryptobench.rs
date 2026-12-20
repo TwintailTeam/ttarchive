@@ -5,12 +5,13 @@ use ttarchive::crypto::aes::{Aes, AesCtr, AesDecrypt, BLOCK_SIZE};
 use ttarchive::crypto::hmac::pbkdf2_sha1;
 use ttarchive::crypto::sevenz_aes;
 use ttarchive::crypto::{Password, sha1, sha256, sha512};
+use ttarchive::utils::{crc32, crc64};
 
 const BYTES: usize = 64 * 1024 * 1024;
 
 fn rate(label: &str, bytes: usize, elapsed: f64) {
     let mbps = (bytes as f64 / (1024.0 * 1024.0)) / elapsed;
-    println!("{label:<34} {mbps:>8.0} MiB/s   {elapsed:>6.2}s");
+    println!("{label:<34} {mbps:>8.0} MiB/s   {elapsed:>7.3}s");
 }
 
 fn timed(label: &str, bytes: usize, mut body: impl FnMut()) {
@@ -102,8 +103,37 @@ fn main() {
         println!("{:<34} {:>8.3}s   ({} rounds)", format!("7zAES, 2^{cycles} rounds"), elapsed, 1u64 << cycles);
     }
 
-    let start = Instant::now();
-    let mut out = [0u8; 32];
-    pbkdf2_sha1(b"benchmark", b"salt", 1_000, &mut out);
-    println!("{:<34} {:>8.3}s   (1000 rounds)", "winzip aes, pbkdf2-sha1", start.elapsed().as_secs_f64());
+    // WinZip AES-256 asks for 66 bytes: two keys and a two-byte check.
+    let mut fastest = f64::MAX;
+    for _ in 0..200 {
+        let start = Instant::now();
+        let mut out = [0u8; 66];
+        pbkdf2_sha1(b"benchmark", b"sixteen byte salt", 1_000, &mut out);
+        std::hint::black_box(&out);
+        fastest = fastest.min(start.elapsed().as_secs_f64());
+    }
+    println!("{:<34} {:>8.1} us   (1000 rounds, 66 bytes, best of 200)", "winzip aes, pbkdf2-sha1", fastest * 1e6);
+
+    println!();
+    println!("CHECKSUMS BY CALL SIZE");
+    for size in [16usize, 64, 128, 256, 1024, 4096, 1 << 20] {
+        let calls = (BYTES / 4 / size).max(8);
+        let slice = &data[3..3 + size];
+
+        let start = Instant::now();
+        let mut sum = 0u32;
+        for _ in 0..calls {
+            sum ^= crc32::checksum(std::hint::black_box(slice));
+        }
+        std::hint::black_box(sum);
+        rate(&format!("crc32, {size} byte calls"), calls * size, start.elapsed().as_secs_f64());
+
+        let start = Instant::now();
+        let mut sum = 0u64;
+        for _ in 0..calls {
+            sum ^= crc64::checksum(std::hint::black_box(slice));
+        }
+        std::hint::black_box(sum);
+        rate(&format!("crc64, {size} byte calls"), calls * size, start.elapsed().as_secs_f64());
+    }
 }
