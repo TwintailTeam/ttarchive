@@ -3,6 +3,7 @@ use std::io::{BufWriter, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use crate::codecs::{Level, Method};
+use crate::pipeline::output::{Landing, Own};
 use crate::pipeline::{CreateOptions, CreateSummary, MEMORY_BUDGET, Stopper, pool, thread_count};
 use crate::platform::{EntryKind, EntryMeta, policy, sys};
 use crate::utils::crc32::Crc32;
@@ -36,8 +37,9 @@ pub(crate) struct Source {
 pub(crate) fn create<I: IntoIterator<Item = P>, P: AsRef<Path>>(archive: &Path, inputs: I, options: &CreateOptions, reporter: &Reporter) -> Result<CreateSummary> {
     let mut sources = Vec::new();
     let mut specials = 0u64;
+    let own = Own::of(archive);
     for input in inputs {
-        collect(input.as_ref(), input.as_ref(), &mut sources, options, &mut specials)?;
+        collect(input.as_ref(), input.as_ref(), &mut sources, options, &mut specials, &own)?;
     }
 
     sources.sort_by(|a, b| a.name.cmp(&b.name));
@@ -77,7 +79,7 @@ pub(crate) fn create<I: IntoIterator<Item = P>, P: AsRef<Path>>(archive: &Path, 
         }
 
         None => {
-            let out = crate::utils::io::create(archive)?;
+            let (out, landing) = Landing::open(archive)?;
             let sink = SingleSink(BufWriter::with_capacity(COPY_BUF, out));
             let mut writer = ZipWriter::new(sink)?;
             configure(&mut writer, options);
@@ -86,6 +88,8 @@ pub(crate) fn create<I: IntoIterator<Item = P>, P: AsRef<Path>>(archive: &Path, 
             let file = writer.finish()?.0.into_inner().map_err(|e| Error::Io(e.into_error()))?;
             summary.volumes = 1;
             summary.archive_size = file.metadata()?.len();
+            drop(file);
+            landing.settle()?;
         }
     }
 
@@ -341,7 +345,7 @@ fn compress_best(data: &[u8], method: Method, level: Level) -> Result<(Method, V
 
     if packed.len() < data.len() { Ok((method, packed)) } else { Ok((Method::Store, data.to_vec())) }
 }
-pub(crate) fn collect(path: &Path, base: &Path, out: &mut Vec<Source>, options: &CreateOptions, specials: &mut u64) -> Result<()> {
+pub(crate) fn collect(path: &Path, base: &Path, out: &mut Vec<Source>, options: &CreateOptions, specials: &mut u64, own: &Own) -> Result<()> {
     let relative = match base.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => path.strip_prefix(parent).unwrap_or(path),
         _ => path,
@@ -351,10 +355,10 @@ pub(crate) fn collect(path: &Path, base: &Path, out: &mut Vec<Source>, options: 
         return Err(unportable(path));
     };
 
-    walk(path, name, out, options, specials)
+    walk(path, name, out, options, specials, own)
 }
 
-fn walk(path: &Path, name: String, out: &mut Vec<Source>, options: &CreateOptions, specials: &mut u64) -> Result<()> {
+fn walk(path: &Path, name: String, out: &mut Vec<Source>, options: &CreateOptions, specials: &mut u64, own: &Own) -> Result<()> {
     let md = match fs::symlink_metadata(path) {
         Ok(md) => md,
         Err(e) => return Err(Error::Io(std::io::Error::new(e.kind(), format!("{}: {e}", path.display())))),
@@ -372,7 +376,7 @@ fn walk(path: &Path, name: String, out: &mut Vec<Source>, options: &CreateOption
     match meta.kind {
         EntryKind::Symlink if !options.store_symlinks => {
             let resolved = fs::metadata(path)?;
-            if resolved.is_file() {
+            if resolved.is_file() && !own.is(path, &resolved) {
                 out.push(Source { path: path.to_path_buf(), name, meta: EntryMeta::file(), size: resolved.len(), identity: None });
             }
             Ok(())
@@ -404,11 +408,13 @@ fn walk(path: &Path, name: String, out: &mut Vec<Source>, options: &CreateOption
                 below.push('/');
                 below.push_str(text);
 
-                walk(&child, below, out, options, specials)?;
+                walk(&child, below, out, options, specials, own)?;
             }
 
             Ok(())
         }
+        // The archive being made is not one of its own entries.
+        EntryKind::File if own.is(path, &md) => Ok(()),
         EntryKind::File => {
             out.push(Source { path: path.to_path_buf(), name, meta, size: md.len(), identity: sys::identity(&md) });
             Ok(())

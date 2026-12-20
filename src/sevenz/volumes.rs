@@ -186,10 +186,6 @@ pub struct VolumeSink {
 
 impl VolumeSink {
     pub fn create(base: &Path, volume_size: u64) -> Result<Self> {
-        if base.is_file() {
-            fs::remove_file(base)?;
-        }
-
         let mut sink = VolumeSink { base: base.to_path_buf(), volume_size: volume_size.max(MIN_VOLUME_SIZE), paths: Vec::new(), lengths: Vec::new(), open: None, position: 0 };
         sink.add_volume()?;
         Ok(sink)
@@ -203,6 +199,13 @@ impl VolumeSink {
             if index > self.paths.len() {
                 fs::remove_file(volume_name(&self.base, index))?;
             }
+        }
+
+        // An archive in one piece under the set's own name would be read in
+        // its place. It goes only now, when there is a whole set to stand
+        // for it.
+        if self.base.is_file() {
+            fs::remove_file(&self.base)?;
         }
 
         Ok(std::mem::take(&mut self.paths))
@@ -230,6 +233,17 @@ impl VolumeSink {
         }
 
         Ok(&mut self.open.as_mut().expect("a volume is open").1)
+    }
+}
+
+/// A set that was not finished is no archive, so the volumes written for it
+/// are taken away again. [`VolumeSink::finish`] leaves none to take.
+impl Drop for VolumeSink {
+    fn drop(&mut self) {
+        self.open = None;
+        for path in self.paths.drain(..) {
+            let _ = fs::remove_file(path);
+        }
     }
 }
 

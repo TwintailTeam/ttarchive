@@ -474,7 +474,9 @@ impl Archive {
     ///
     /// Creating, it is read before each entry, on every read of a file, and
     /// by the threads that compress, so the call returns
-    /// [`Error::Cancelled`] in well under a second at any level.
+    /// [`Error::Cancelled`] in well under a second at any level. What had
+    /// been written of the archive is removed, as after any other failure;
+    /// see [`Archive::create_from`].
     ///
     /// [`Archive::entries`] reads the flag too when it lists a tarball, since
     /// a compressed one has to be decoded from end to end to be listed.
@@ -649,6 +651,20 @@ impl Archive {
     /// file as links rather than as another copy of its contents. Entries no
     /// format here can store, such as device nodes and fifos, are counted in
     /// [`CreateSummary::specials`] and left out.
+    ///
+    /// The archive is written under a temporary name beside its own,
+    /// `<name>.<process>-<n>.tmp`, and renamed once it is whole. So a
+    /// creation that fails or is cancelled leaves nothing behind, and an
+    /// archive already at the path is replaced only by a finished one; until
+    /// then it is not touched. Where no file can be made beside it, the
+    /// archive is written in place and removed if it fails. A split archive
+    /// is written in place as well: its volumes are removed if it fails, and
+    /// volumes of the same names from an earlier set are overwritten as it
+    /// goes.
+    ///
+    /// The archive itself is never one of its own entries: if it is already
+    /// there among `inputs`, as it is the second time a directory is
+    /// archived into itself, it is passed over.
     pub fn create_from<I: IntoIterator<Item = P>, P: AsRef<Path>>(self, inputs: I) -> Result<CreateSummary> {
         let kind = self.resolve_for_write()?;
         let reporter = self.reporter(Operation::Create);

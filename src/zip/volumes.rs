@@ -362,15 +362,26 @@ impl VolumeSink {
         }
         self.files.clear();
 
-        let last = self.paths.pop().expect("at least one segment");
+        let last = self.paths.last_mut().expect("at least one segment");
         let _ = fs::remove_file(&self.base);
-        fs::rename(&last, &self.base)?;
-        self.paths.push(self.base.clone());
+        fs::rename(&*last, &self.base)?;
+        *last = self.base.clone();
 
         Ok(std::mem::take(&mut self.paths))
     }
 
     fn volume_at(&self, offset: u64) -> usize { self.starts.partition_point(|&s| s <= offset).saturating_sub(1) }
+}
+
+/// A set that was not finished is no archive, so the volumes written for it
+/// are taken away again. [`VolumeSink::finish`] leaves none to take.
+impl Drop for VolumeSink {
+    fn drop(&mut self) {
+        self.files.clear();
+        for path in self.paths.drain(..) {
+            let _ = fs::remove_file(path);
+        }
+    }
 }
 
 impl Write for VolumeSink {

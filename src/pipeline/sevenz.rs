@@ -427,8 +427,9 @@ pub fn create<I: IntoIterator<Item = P>, P: AsRef<Path>>(archive: &Path, inputs:
 
     let mut sources = Vec::new();
     let mut specials = 0u64;
+    let own = crate::pipeline::output::Own::of(archive);
     for input in inputs {
-        create::collect(input.as_ref(), input.as_ref(), &mut sources, options, &mut specials)?;
+        create::collect(input.as_ref(), input.as_ref(), &mut sources, options, &mut specials, &own)?;
     }
     sources.sort_by(|a, b| a.name.cmp(&b.name));
 
@@ -450,13 +451,16 @@ pub fn create<I: IntoIterator<Item = P>, P: AsRef<Path>>(archive: &Path, inputs:
         }
 
         None => {
-            let out = BufWriter::with_capacity(COPY_BUF, crate::utils::io::create(archive)?);
+            let (file, landing) = crate::pipeline::output::Landing::open(archive)?;
+            let out = BufWriter::with_capacity(COPY_BUF, file);
             let mut writer = SevenZWriter::new(out, write_options(options, packing))?;
             fill(&mut writer, &sources, options, packing, &mut summary, reporter, &stopper)?;
 
             let finished = writer.finish()?.into_inner().map_err(|e| Error::Io(e.into_error()))?;
             summary.volumes = 1;
             summary.archive_size = finished.metadata()?.len();
+            drop(finished);
+            landing.settle()?;
         }
     }
 

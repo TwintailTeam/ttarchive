@@ -2,6 +2,7 @@ pub(crate) mod create;
 pub mod entry;
 pub mod extract;
 pub(crate) mod layout;
+pub(crate) mod output;
 pub(crate) mod pool;
 pub mod sevenz;
 pub mod tarball;
@@ -258,7 +259,8 @@ pub struct CreateOptions {
     /// Checked before each entry, on every read of a file being stored, and
     /// by the threads that compress, each within a couple of megabytes of
     /// its work, so a long creation stops in well under a second. The call
-    /// returns [`crate::Error::Cancelled`].
+    /// returns [`crate::Error::Cancelled`] and what it had written of the
+    /// archive is removed.
     pub cancel: Option<Arc<AtomicBool>>,
 }
 

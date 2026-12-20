@@ -582,8 +582,8 @@ impl Write for Sink {
 }
 
 impl Sink {
-    fn open(path: &Path, wrapper: Wrapper, level: Level, threads: Option<usize>, stop: Option<Arc<AtomicBool>>) -> Result<Self> {
-        let file = BufWriter::with_capacity(COPY_BUF, crate::utils::io::create(path)?);
+    fn over(file: File, wrapper: Wrapper, level: Level, threads: Option<usize>, stop: Option<Arc<AtomicBool>>) -> Result<Self> {
+        let file = BufWriter::with_capacity(COPY_BUF, file);
 
         Ok(match wrapper {
             Wrapper::None => Sink::Plain(file),
@@ -617,8 +617,9 @@ where
 
     let mut sources = Vec::new();
     let mut specials = 0u64;
+    let own = crate::pipeline::output::Own::of(archive);
     for input in inputs {
-        collect(input.as_ref(), input.as_ref(), &mut sources, options, &mut specials)?;
+        crate::pipeline::create::collect(input.as_ref(), input.as_ref(), &mut sources, options, &mut specials, &own)?;
     }
     sources.sort_by(|a, b| a.name.cmp(&b.name));
 
@@ -629,9 +630,10 @@ where
 
     let mut summary = CreateSummary { volumes: 1, specials, ..CreateSummary::default() };
     let stopper = Stopper::of(options);
+    let (file, landing) = crate::pipeline::output::Landing::open(archive)?;
 
     {
-        let sink = Sink::open(archive, wrapper, options.level, options.threads, stopper.flag())?;
+        let sink = Sink::over(file, wrapper, options.level, options.threads, stopper.flag())?;
         let mut tar = TarWriter::with_format(sink, Format::Pax);
         let mut owners = Owners::new();
 
@@ -704,6 +706,7 @@ where
         tar.finish()?.finish()?;
     }
 
+    landing.settle()?;
     summary.archive_size = fs::metadata(archive)?.len();
     reporter.finish();
     Ok(summary)
@@ -725,8 +728,6 @@ fn refuse_options_a_tarball_cannot_keep(options: &CreateOptions) -> Result<()> {
 
     Ok(())
 }
-
-fn collect(base: &Path, path: &Path, out: &mut Vec<crate::pipeline::create::Source>, options: &CreateOptions, specials: &mut u64) -> Result<()> { crate::pipeline::create::collect(path, base, out, options, specials) }
 
 fn find_hard_links(sources: &[crate::pipeline::create::Source]) -> HashMap<usize, String> {
     let mut first: HashMap<(u64, u64), &str> = HashMap::new();
