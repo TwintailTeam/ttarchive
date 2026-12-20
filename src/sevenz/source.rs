@@ -48,7 +48,7 @@ impl Source for FileSource {
     fn open(&self, start: u64, len: u64) -> Result<Box<dyn Read + Send + '_>> {
         self.check_range(start, len)?;
         let section = SectionReader::new(crate::utils::io::open(&self.path)?, start, len)?;
-        Ok(Box::new(BufReader::with_capacity(STREAM_BUFFER.min(len.max(1) as usize), section)))
+        Ok(Box::new(BufReader::with_capacity((STREAM_BUFFER as u64).min(len.max(1)) as usize, section)))
     }
 
     fn size(&self) -> u64 { self.size }

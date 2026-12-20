@@ -38,7 +38,7 @@ pub(crate) fn find<R: Read + Seek>(reader: &mut R, layout: &VolumeLayout) -> Res
         return Err(Error::malformed(format!("file is {file_len} bytes, too short to contain a ZIP end of central directory")));
     }
 
-    let search_len = (EOCD_LEN + MAX_COMMENT_LEN).min(file_len as usize);
+    let search_len = ((EOCD_LEN + MAX_COMMENT_LEN) as u64).min(file_len) as usize;
     let search_start = file_len - search_len as u64;
     let mut tail = vec![0u8; search_len];
     reader.seek(SeekFrom::Start(search_start))?;

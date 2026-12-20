@@ -113,7 +113,7 @@ impl Source for VolumeSource {
         }
 
         let span = SpanReader { pieces, at: 0, open: None };
-        Ok(Box::new(BufReader::with_capacity(crate::sevenz::source::STREAM_BUFFER.min(len.max(1) as usize), span)))
+        Ok(Box::new(BufReader::with_capacity((crate::sevenz::source::STREAM_BUFFER as u64).min(len.max(1)) as usize, span)))
     }
 
     fn size(&self) -> u64 { self.set.total_len() }

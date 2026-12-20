@@ -60,7 +60,8 @@ impl<R: Read + Seek> ZipReader<R> {
         let directory_offset = recorded + prefix;
         eocd::validate_range(directory_offset, directory.size, layout.total_len())?;
 
-        let mut buf = vec![0u8; directory.size as usize];
+        let size = usize::try_from(directory.size).map_err(|_| Error::malformed_at(format!("central directory of {} bytes is more than this build can address", directory.size), directory_offset))?;
+        let mut buf = crate::utils::limits::zeroed(size)?;
         source.seek(std::io::SeekFrom::Start(directory_offset))?;
         source.read_exact(&mut buf).map_err(|e| if e.kind() == std::io::ErrorKind::UnexpectedEof { Error::malformed_at("central directory is truncated", directory_offset) } else { Error::Io(e) })?;
 

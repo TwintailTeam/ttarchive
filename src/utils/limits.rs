@@ -85,8 +85,25 @@ pub fn codec_memory(declared: u32, codec: &'static str) -> Result<usize> {
 }
 
 pub fn zeroed(len: usize) -> Result<Vec<u8>> {
-    let mut probe: Vec<u8> = Vec::new();
-    probe.try_reserve_exact(len).map_err(|_| Error::malformed(format!("this build cannot set aside the {len} bytes the archive asks a codec for")))?;
-    drop(probe);
-    Ok(vec![0u8; len])
+    let refused = || Error::malformed(format!("this build cannot set aside the {len} bytes the archive asks a codec for"));
+    if len == 0 {
+        return Ok(Vec::new());
+    }
+    let layout = std::alloc::Layout::array::<u8>(len).map_err(|_| refused())?;
+
+    // Asked of the allocator directly, for two things `vec![0; len]` cannot
+    // give together: a refusal comes back as a null pointer rather than an
+    // abort, and the memory arrives zeroed without being written, so pages
+    // of it that are never used are never made real.
+    //
+    // SAFETY: the layout has a size above zero. A pointer that is not null
+    // is to `len` bytes, all zero, from the global allocator under exactly
+    // the layout a `Vec<u8>` of capacity `len` frees with.
+    unsafe {
+        let pointer = std::alloc::alloc_zeroed(layout);
+        if pointer.is_null() {
+            return Err(refused());
+        }
+        Ok(Vec::from_raw_parts(pointer, len, len))
+    }
 }
