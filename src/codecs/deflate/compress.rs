@@ -451,6 +451,21 @@ impl BlockWriter {
 
         let stored_bits = stored_bits(bytes.len());
 
+        // A match costs a length and a distance, some twenty bits, however
+        // short it is. Where the bytes are few in kind, the literals it
+        // stands for can cost less than that, and the block is smaller with
+        // no matches in it at all. The entropy of a sample of the bytes says
+        // whether that is likely, and only then is the block costed that way.
+        let best = stored_bits.min(fixed_bits).min(dynamic_bits);
+        if tokens.len() < bytes.len() && sampled_entropy_bits(bytes) < best {
+            let plain = Freqs::of_bytes(bytes);
+            let header = DynamicHeader::build(&plain);
+            if 3 + header.header_bits() + payload_bits(&plain, &header.lit_lengths, &header.dist_lengths) < best {
+                self.write_literal_block(bytes, &header, is_final);
+                return;
+            }
+        }
+
         if stored_bits <= fixed_bits && stored_bits <= dynamic_bits {
             self.write_stored(bytes, is_final);
         } else if fixed_bits <= dynamic_bits {
@@ -491,8 +506,12 @@ impl BlockWriter {
             self.write_stored(data, is_final);
             return;
         }
+        self.write_literal_block(data, &header, is_final);
+    }
 
-        self.write_dynamic_header(&header, is_final);
+    /// Write `data` as a block of literals under the code in `header`.
+    fn write_literal_block(&mut self, data: &[u8], header: &DynamicHeader, is_final: bool) {
+        self.write_dynamic_header(header, is_final);
         let codes = canonical_codes(&header.lit_lengths);
         for &byte in data {
             self.bits.write_bits(codes[byte as usize] as u32, header.lit_lengths[byte as usize] as u32);
@@ -554,6 +573,37 @@ impl BlockWriter {
             }
         }
     }
+}
+
+/// Roughly how many bits `data` would take if each byte were coded by how
+/// often it occurs, going by every fourth byte.
+///
+/// The logarithm is taken in fixed point and interpolated in a straight line
+/// between powers of two, which is out by at most a twelfth of a bit a
+/// byte: near enough to decide whether the exact sum is worth working out,
+/// and the same on every machine.
+fn sampled_entropy_bits(data: &[u8]) -> u64 {
+    const STEP: usize = 4;
+
+    /// The base-two logarithm of `n`, in 256ths.
+    fn log2_q8(n: u32) -> u64 {
+        let whole = n.ilog2();
+        let fraction = ((n as u64) << 8 >> whole) - 256;
+        ((whole as u64) << 8) + fraction
+    }
+
+    let mut counts = [0u32; 256];
+    for &byte in data.iter().step_by(STEP) {
+        counts[byte as usize] += 1;
+    }
+    let total: u32 = counts.iter().sum();
+    if total == 0 {
+        return 0;
+    }
+
+    let total_log = log2_q8(total);
+    let sampled: u64 = counts.iter().filter(|&&count| count > 0).map(|&count| count as u64 * (total_log - log2_q8(count))).sum();
+    (sampled >> 8) * data.len() as u64 / total as u64
 }
 
 /// What `len` bytes cost as stored blocks: a header for each 65,535 of them,

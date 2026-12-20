@@ -310,6 +310,20 @@ fn a_block_ends_where_its_contents_change() {
 }
 
 #[test]
+fn matches_are_left_out_where_literals_are_cheaper() {
+    // Bytes this few in kind repeat all the time, three or four at a go, and
+    // each such match costs more than the literals it replaces: zlib -9
+    // makes 120 KB of this, and Huffman coding alone 104 KB.
+    let data = fibonacci_skewed();
+
+    for level in [Level::Fast, Level::Default, Level::Best] {
+        let packed = compress(&data, level);
+        assert_eq!(decompress(&packed, data.len()).unwrap(), data, "{level:?}");
+        assert!(packed.len() < 110_000, "{level:?}: 2.5 bits of entropy a byte is 100 KB, got {}", packed.len());
+    }
+}
+
+#[test]
 fn round_trips_multi_block_input() {
     let mut data = Vec::with_capacity(1_500_000);
     let mut x: u32 = 0x1234_5678;
@@ -466,11 +480,10 @@ fn a_block_cannot_decode_through_the_tables_of_the_block_before() {
     }
 }
 
-#[test]
-fn codes_too_long_for_one_lookup_decode_the_same_by_every_path() {
-    // Symbol counts that follow the Fibonacci numbers make the deepest
-    // Huffman tree there is, so the code lengths run up to the limit of 15
-    // and most symbols are found through a second table.
+/// 317,810 bytes in 26 symbols whose counts follow the Fibonacci numbers,
+/// shuffled. That makes the deepest Huffman tree there is, and 2.5 bits of
+/// entropy a byte.
+fn fibonacci_skewed() -> Vec<u8> {
     let mut counts = vec![1usize, 1];
     while counts.len() < 26 {
         counts.push(counts[counts.len() - 1] + counts[counts.len() - 2]);
@@ -481,6 +494,14 @@ fn codes_too_long_for_one_lookup_decode_the_same_by_every_path() {
         let pick = u32::from_le_bytes(order[i * 4..i * 4 + 4].try_into().unwrap()) as usize % (i + 1);
         data.swap(i, pick);
     }
+    data
+}
+
+#[test]
+fn codes_too_long_for_one_lookup_decode_the_same_by_every_path() {
+    // The code lengths run up to the limit of 15, so most symbols are found
+    // through a second table.
+    let data = fibonacci_skewed();
 
     for level in [Level::Fast, Level::Default] {
         let packed = compress(&data, level);
