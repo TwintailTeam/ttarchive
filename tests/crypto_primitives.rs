@@ -243,6 +243,31 @@ fn sevenz_aes_cbc_encrypt_is_undone_by_the_reader() {
 }
 
 #[test]
+fn salts_and_ivs_do_not_repeat_and_are_not_visibly_patterned() {
+    // This cannot show that the bytes come from the system's generator, only
+    // catch a generator that is plainly broken: a constant, a counter, or one
+    // that starts over.
+    let mut seen = std::collections::HashSet::new();
+    let mut all = Vec::new();
+    for _ in 0..4000 {
+        let properties = sevenz_aes::Properties::generate(19);
+        assert_eq!(properties.salt.len(), 8);
+        assert!(seen.insert((properties.salt.clone(), properties.iv)), "a salt and IV came up twice in 4000 draws");
+        all.extend_from_slice(&properties.salt);
+        all.extend_from_slice(&properties.iv[..8]);
+    }
+
+    let ones: u32 = all.iter().map(|byte| byte.count_ones()).sum();
+    let bits = all.len() as u32 * 8;
+    assert!(ones > bits * 49 / 100 && ones < bits * 51 / 100, "{ones} of {bits} bits are set");
+
+    let mut counts = [0u32; 256];
+    all.iter().for_each(|&byte| counts[byte as usize] += 1);
+    let expected = all.len() as u32 / 256;
+    assert!(counts.iter().all(|&count| count > expected / 2 && count < expected * 2), "some byte value is far from its share of {expected}: {counts:?}");
+}
+
+#[test]
 fn constant_time_eq_behaves_like_eq() {
     assert!(constant_time_eq(b"abc", b"abc"));
     assert!(!constant_time_eq(b"abc", b"abd"));

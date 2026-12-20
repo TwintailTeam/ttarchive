@@ -125,7 +125,7 @@ impl<W: Write> EncryptWriter<W> {
                 let mut cipher = ZipCrypto::new(password.as_bytes());
 
                 let mut seed = [0u8; HEADER_LEN];
-                random::fill(&mut seed);
+                random::try_fill(&mut seed)?;
                 let header = cipher.encrypt_header(&seed, check_byte);
                 inner.write_all(&header)?;
 

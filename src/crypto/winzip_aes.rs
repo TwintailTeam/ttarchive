@@ -133,7 +133,7 @@ pub(crate) struct AesEncryptor {
 impl AesEncryptor {
     pub(crate) fn new(password: &[u8], strength: Strength) -> Result<Self> {
         let mut salt = vec![0u8; strength.salt_len()];
-        random::fill(&mut salt);
+        random::try_fill(&mut salt)?;
         Self::with_salt(password, strength, &salt)
     }
 
