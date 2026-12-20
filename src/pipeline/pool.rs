@@ -28,33 +28,55 @@ pub(crate) fn for_each<S: Send, I: Fn() -> Result<S> + Sync, F: Fn(&mut S, usize
         failed.store(true, Ordering::Release);
     };
 
-    std::thread::scope(|scope| {
-        for _ in 0..threads {
-            scope.spawn(|| {
-                let mut state = match init() {
-                    Ok(s) => s,
-                    Err(e) => {
-                        record(e);
-                        return;
-                    }
-                };
-
-                loop {
-                    if failed.load(Ordering::Acquire) {
-                        return;
-                    }
-                    let index = next.fetch_add(1, Ordering::Relaxed);
-                    if index >= count {
-                        return;
-                    }
-                    if let Err(e) = task(&mut state, index) {
-                        record(e);
-                        return;
-                    }
-                }
-            });
+    // A worker that panics must not take the caller down with it, nor leave
+    // the others working on a result nobody will get. Dropping this on the
+    // way out of a panic tells the rest to stop; joining each handle keeps
+    // the scope from passing the panic on.
+    struct Alarm<'a>(&'a AtomicBool);
+    impl Drop for Alarm<'_> {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                self.0.store(true, Ordering::Release);
+            }
         }
+    }
+
+    let panicked = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    let _alarm = Alarm(&failed);
+                    let mut state = match init() {
+                        Ok(s) => s,
+                        Err(e) => {
+                            record(e);
+                            return;
+                        }
+                    };
+
+                    loop {
+                        if failed.load(Ordering::Acquire) {
+                            return;
+                        }
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        if index >= count {
+                            return;
+                        }
+                        if let Err(e) = task(&mut state, index) {
+                            record(e);
+                            return;
+                        }
+                    }
+                })
+            })
+            .collect();
+
+        workers.into_iter().map(|worker| worker.join().is_err()).fold(false, |any, one| any | one)
     });
+
+    if panicked {
+        return Err(Error::WorkerPanic);
+    }
 
     match error.into_inner().unwrap_or_else(|p| p.into_inner()) {
         Some(e) => Err(e),
