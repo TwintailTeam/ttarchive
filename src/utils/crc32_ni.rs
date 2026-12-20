@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 
 use super::crc32::sliced;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-use super::crc32::{ONE, inverse_power_of_x, multiply, over_x, power_of_x, times_x};
+use super::crc32::{over_x, power_of_x};
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 const BLOCK: usize = 16;
@@ -15,61 +15,45 @@ const LANES: usize = 8;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 const GROUP: usize = LANES * BLOCK;
 
+/// The shortest input worth handing to the hardware path. Below it the
+/// tables are as fast or faster.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-pub(crate) const MIN_BYTES: usize = GROUP * 4;
+pub(crate) const MIN_BYTES: usize = 2 * BLOCK;
 
 #[cfg(target_arch = "aarch64")]
 pub(crate) const MIN_BYTES: usize = 8;
 
+/// The pair of constants that carries a 128-bit value `distance` bytes
+/// forward in the message: one for its low half, which lies 64 bits further
+/// back, and one for its high half.
+///
+/// A carry-less product of two bit-reflected values comes out one bit low,
+/// which dividing the constant by x beforehand makes up for. The 32-bit
+/// constant sits in the top half of its 64-bit operand for the same reason
+/// the polynomial does.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-const AHEAD: u32 = power_of_x(64);
+const fn carry(distance: usize) -> [u64; 2] { [(over_x(power_of_x(8 * distance as u64 + 64)) as u64) << 32, (over_x(power_of_x(8 * distance as u64)) as u64) << 32] }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-const RESIDUE: u32 = power_of_x(32);
+const CARRY_GROUP: [u64; 2] = carry(GROUP);
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-const BEHIND: u32 = inverse_power_of_x(32);
+const CARRY_BLOCK: [u64; 2] = carry(BLOCK);
 
+/// What brings each lane but the last level with the last one.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-const FOLD_LOW: u32 = over_x(power_of_x(8 * GROUP as u64 + 64));
-
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-const FOLD_HIGH: u32 = over_x(power_of_x(8 * GROUP as u64));
-
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-const LANE_SHIFT: [u32; LANES] = lane_shifts();
-
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-const fn lane_shifts() -> [u32; LANES] {
-    let mut shifts = [0u32; LANES];
+const CARRY_LANE: [[u64; 2]; LANES - 1] = {
+    let mut constants = [[0u64; 2]; LANES - 1];
     let mut lane = 0;
-    while lane < LANES {
-        shifts[lane] = power_of_x(8 * BLOCK as u64 * (LANES - 1 - lane) as u64);
+    while lane < LANES - 1 {
+        constants[lane] = carry(BLOCK * (LANES - 1 - lane));
         lane += 1;
     }
-    shifts
-}
+    constants
+};
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-const fn widened(value: u32) -> u64 { (value as u64) << 32 }
-
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-const fn narrowed(value: u64) -> u32 {
-    let mut result = 0u32;
-    let mut term = ONE;
-    let mut power = 0;
-
-    while power < 64 {
-        if value >> (63 - power) & 1 == 1 {
-            result ^= term;
-        }
-        term = times_x(term);
-        power += 1;
-    }
-
-    result
-}
-
+/// Whether this CPU has the instructions the hardware path uses, and gives
+/// the same answers with them as the tables do.
 pub fn available() -> bool {
     static READY: OnceLock<bool> = OnceLock::new();
     *READY.get_or_init(|| {
@@ -83,72 +67,111 @@ pub fn available() -> bool {
 }
 
 fn agrees() -> bool {
-    let mut data = [0u8; MIN_BYTES * 3 + 37];
+    let mut data = [0u8; 700];
     for (index, slot) in data.iter_mut().enumerate() {
         *slot = (index as u8).wrapping_mul(37).wrapping_add(11);
     }
 
-    [MIN_BYTES, MIN_BYTES + 1, MIN_BYTES + 7, MIN_BYTES * 2, MIN_BYTES * 3 - 7, data.len()].into_iter().all(|len| {
-        let slice = &data[..len];
-        [u32::MAX, 0, 0xdead_beef].into_iter().all(|seed| update(seed, slice) == sliced(seed, slice))
+    // Every length through three groups and their tails, at a start that is
+    // not aligned to anything.
+    (MIN_BYTES..data.len() - 3).all(|len| {
+        let slice = &data[3..3 + len];
+        [u32::MAX, 0, 0xdead_beef].into_iter().all(|seed| {
+            // SAFETY: `available` calls this only after the CPU reported the
+            // instructions, and `slice` is at least `MIN_BYTES` long.
+            unsafe { hardware(seed, slice) == sliced(seed, slice) }
+        })
     })
 }
 
+/// Continue a CRC-32 over `data`, by the CPU's instructions where it has
+/// them and the input is long enough to gain, and by the tables otherwise.
 pub fn update(crc: u32, data: &[u8]) -> u32 {
-    if data.len() < MIN_BYTES {
+    if data.len() < MIN_BYTES || !available() {
         return sliced(crc, data);
     }
-
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    {
-        let covered = data.len() / GROUP * GROUP;
-        let folded = unsafe { fold(crc, &data[..covered]) };
-        sliced(folded, &data[covered..])
-    }
-
-    #[cfg(target_arch = "aarch64")]
-    unsafe {
-        native(crc, data)
-    }
+    // SAFETY: `available` returned true, so the CPU has the instructions
+    // `hardware` is compiled with, and `data` is at least `MIN_BYTES` long.
+    unsafe { hardware(crc, data) }
 }
 
+/// # Safety
+///
+/// The CPU must have PCLMULQDQ and SSE2, and `data` must be at least
+/// [`MIN_BYTES`] long.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "pclmulqdq,sse2")]
-unsafe fn fold(seed: u32, data: &[u8]) -> u32 {
+unsafe fn hardware(seed: u32, data: &[u8]) -> u32 {
     #[cfg(target_arch = "x86")]
     use std::arch::x86::*;
     #[cfg(target_arch = "x86_64")]
     use std::arch::x86_64::*;
 
+    debug_assert!(data.len() >= BLOCK);
+
+    // SAFETY: every load is unaligned and reads sixteen bytes that the length
+    // checks beside it have shown to be inside `data`; the store is into a
+    // sixteen-byte array.
     unsafe {
-        let constants = _mm_set_epi64x(widened(FOLD_HIGH) as i64, widened(FOLD_LOW) as i64);
+        let load = |bytes: &[u8]| _mm_loadu_si128(bytes.as_ptr() as *const __m128i);
+        let constants = |pair: [u64; 2]| _mm_set_epi64x(pair[1] as i64, pair[0] as i64);
+        let forward = |value: __m128i, by: __m128i| _mm_xor_si128(_mm_clmulepi64_si128(value, by, 0x00), _mm_clmulepi64_si128(value, by, 0x11));
 
-        let mut lanes = [_mm_setzero_si128(); LANES];
-        lanes[LANES - 1] = _mm_set_epi64x(widened(multiply(seed, BEHIND)) as i64, 0);
+        // The register so far is the same as a message that starts with it,
+        // so it is folded into the first four bytes and the rest starts
+        // from zero.
+        let seeded = _mm_cvtsi32_si128(seed as i32);
+        let mut rest = data;
 
-        for group in data.chunks_exact(GROUP) {
+        let mut value = if rest.len() >= GROUP {
+            // Eight lanes, each carried a whole group forward per step, so
+            // that eight multiplications are in flight at once.
+            let mut lanes = [_mm_setzero_si128(); LANES];
             for (lane, state) in lanes.iter_mut().enumerate() {
-                let block = group.as_ptr().add(lane * BLOCK) as *const __m128i;
-                let low = _mm_clmulepi64_si128(*state, constants, 0x00);
-                let high = _mm_clmulepi64_si128(*state, constants, 0x11);
-                *state = _mm_xor_si128(_mm_xor_si128(low, high), _mm_loadu_si128(block));
+                *state = load(&rest[lane * BLOCK..]);
             }
+            lanes[0] = _mm_xor_si128(lanes[0], seeded);
+            rest = &rest[GROUP..];
+
+            let by_group = constants(CARRY_GROUP);
+            while rest.len() >= GROUP {
+                for (lane, state) in lanes.iter_mut().enumerate() {
+                    *state = _mm_xor_si128(forward(*state, by_group), load(&rest[lane * BLOCK..]));
+                }
+                rest = &rest[GROUP..];
+            }
+
+            let mut merged = lanes[LANES - 1];
+            for (state, by) in lanes.iter().zip(CARRY_LANE) {
+                merged = _mm_xor_si128(merged, forward(*state, constants(by)));
+            }
+            merged
+        } else {
+            let first = _mm_xor_si128(load(rest), seeded);
+            rest = &rest[BLOCK..];
+            first
+        };
+
+        let by_block = constants(CARRY_BLOCK);
+        while rest.len() >= BLOCK {
+            value = _mm_xor_si128(forward(value, by_block), load(rest));
+            rest = &rest[BLOCK..];
         }
 
-        let mut total = 0u32;
-        for (lane, state) in lanes.iter().enumerate() {
-            let low = _mm_cvtsi128_si64(*state) as u64;
-            let high = _mm_extract_epi64(*state, 1) as u64;
-            total ^= multiply(multiply(narrowed(low), AHEAD) ^ narrowed(high), LANE_SHIFT[lane]);
-        }
-
-        multiply(total, RESIDUE)
+        // What is left is sixteen bytes standing for everything so far, and
+        // a tail shorter than that. The tables finish both.
+        let mut standing = [0u8; BLOCK];
+        _mm_storeu_si128(standing.as_mut_ptr() as *mut __m128i, value);
+        sliced(sliced(0, &standing), rest)
     }
 }
 
+/// # Safety
+///
+/// The CPU must have the CRC extension.
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "crc")]
-unsafe fn native(crc: u32, data: &[u8]) -> u32 {
+unsafe fn hardware(crc: u32, data: &[u8]) -> u32 {
     use std::arch::aarch64::{__crc32b, __crc32d, __crc32h, __crc32w};
 
     let mut crc = crc;

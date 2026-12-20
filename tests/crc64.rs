@@ -92,3 +92,32 @@ fn the_field_arithmetic_behaves_like_the_table() {
         assert_eq!(shifted, crc64::sliced(u64::MAX, &zeros), "multiplying by x^{} is not {bytes} zero bytes", 8 * bytes);
     }
 }
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+#[test]
+fn short_and_unaligned_inputs_agree_with_the_definition_from_any_starting_value() {
+    use ttarchive::utils::crc64_ni;
+
+    // The definition, a bit at a time, sharing nothing with the tables or
+    // the instructions it is checking.
+    fn bitwise(mut crc: u64, data: &[u8]) -> u64 {
+        for &byte in data {
+            crc ^= byte as u64;
+            for _ in 0..8 {
+                crc = (crc >> 1) ^ (0xc96c_5795_d787_0f42 & 0u64.wrapping_sub(crc & 1));
+            }
+        }
+        crc
+    }
+
+    let data = pattern(800, 0x5eed);
+    for len in 0..=700 {
+        for start in [0usize, 1, 5, 13] {
+            let slice = &data[start..start + len.min(800 - start)];
+            for seed in [u64::MAX, 0, 0x0123_4567_89ab_cdef] {
+                assert_eq!(crc64_ni::update(seed, slice), bitwise(seed, slice), "{len} bytes from offset {start}, starting at {seed:#x}");
+            }
+            assert_eq!(crc64::checksum(slice), !bitwise(u64::MAX, slice), "{len} bytes from offset {start}");
+        }
+    }
+}

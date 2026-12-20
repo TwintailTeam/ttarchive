@@ -49,12 +49,14 @@ impl Crc64 {
 
     pub fn update(&mut self, data: &[u8]) {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
-        if data.len() >= super::crc64_ni::MIN_BYTES && super::crc64_ni::available() {
+        {
             self.state = super::crc64_ni::update(self.state, data);
-            return;
         }
 
-        self.state = striped(self.state, data);
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
+        {
+            self.state = striped(self.state, data);
+        }
     }
 
     pub const fn finish(&self) -> u64 { !self.state }

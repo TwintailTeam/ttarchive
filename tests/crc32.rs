@@ -144,3 +144,30 @@ fn the_field_arithmetic_behaves_like_the_table() {
         assert_eq!(!multiply(!checksum(&data), power_of_x(8 * bytes as u64)), checksum(&padded), "{bytes} zero bytes");
     }
 }
+
+#[test]
+fn short_and_unaligned_inputs_agree_with_the_definition_from_any_starting_value() {
+    // The definition, a bit at a time, sharing nothing with the tables or
+    // the instructions it is checking.
+    fn bitwise(mut crc: u32, data: &[u8]) -> u32 {
+        for &byte in data {
+            crc ^= byte as u32;
+            for _ in 0..8 {
+                crc = (crc >> 1) ^ (0xedb8_8320 & 0u32.wrapping_sub(crc & 1));
+            }
+        }
+        crc
+    }
+
+    let data = pattern(800, 0x5eed);
+    for len in 0..=700 {
+        for start in [0usize, 1, 5, 13] {
+            let slice = &data[start..start + len.min(800 - start)];
+            for seed in [u32::MAX, 0, 0x1234_5678] {
+                let mut running = ttarchive::utils::crc32::Crc32::resume(!seed);
+                running.update(slice);
+                assert_eq!(!running.finish(), bitwise(seed, slice), "{len} bytes from offset {start}, starting at {seed:#x}");
+            }
+        }
+    }
+}

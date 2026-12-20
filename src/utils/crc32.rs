@@ -43,12 +43,14 @@ impl Crc32 {
 
     pub fn update(&mut self, data: &[u8]) {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
-        if data.len() >= super::crc32_ni::MIN_BYTES && super::crc32_ni::available() {
+        {
             self.state = super::crc32_ni::update(self.state, data);
-            return;
         }
 
-        self.state = sliced(self.state, data);
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
+        {
+            self.state = sliced(self.state, data);
+        }
     }
 
     pub const fn finish(&self) -> u32 { !self.state }
