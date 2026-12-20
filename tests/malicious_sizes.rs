@@ -109,7 +109,7 @@ fn a_real_archive_rewritten_to_claim_four_gigabytes_fails_cleanly() {
 
     let started = Instant::now();
     let error = Archive::new(&bomb).extract_to(dir.join("out")).expect_err("four gigabytes is refused");
-    assert!(error.is_unsupported(), "{error}");
+    assert!(matches!(error, ttarchive::Error::MemoryLimit { needed: 0xFFFF_FFFF, limit: 0x4000_0000, .. }), "{error}");
     assert!(started.elapsed() < Duration::from_secs(1), "refusing took {:?}", started.elapsed());
 }
 

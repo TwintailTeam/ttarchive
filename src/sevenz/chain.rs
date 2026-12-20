@@ -12,19 +12,34 @@ use crate::sevenz::folder::{Coder, Folder};
 use crate::sevenz::spec::Codec;
 use crate::utils::error::{Error, Result, Unsupported};
 use crate::utils::io::Limited;
+use crate::utils::limits::MemoryLimit;
 
 pub type Stream<'a> = Box<dyn Read + Send + 'a>;
 
-pub fn decoder<'a>(folder: &Folder, packed: Vec<Stream<'a>>, password: Option<&Password>) -> Result<Stream<'a>> {
+/// What decoding a folder may draw on.
+#[derive(Clone, Copy, Default)]
+pub struct Context<'a> {
+    /// The password, for a folder that is encrypted.
+    pub password: Option<&'a Password>,
+
+    /// The most memory a coder's dictionary or model may ask for.
+    pub limit: MemoryLimit,
+}
+
+pub fn decoder<'a>(folder: &Folder, packed: Vec<Stream<'a>>, password: Option<&Password>) -> Result<Stream<'a>> { decoder_within(folder, packed, &Context { password, ..Context::default() }) }
+
+/// Build the reader for a folder, refusing a coder that asks for more
+/// memory than `context` allows before anything is set aside for it.
+pub fn decoder_within<'a>(folder: &Folder, packed: Vec<Stream<'a>>, context: &Context<'_>) -> Result<Stream<'a>> {
     if packed.len() != folder.packed_indices.len() {
         return Err(Error::malformed(format!("7z folder takes {} packed streams but {} were opened", folder.packed_indices.len(), packed.len())));
     }
 
     let mut slots: Vec<Option<Stream<'a>>> = packed.into_iter().map(Some).collect();
-    build(folder, folder.main_out_stream()?, &mut slots, 0, password)
+    build(folder, folder.main_out_stream()?, &mut slots, 0, context)
 }
 
-fn build<'a>(folder: &Folder, out_index: usize, slots: &mut Vec<Option<Stream<'a>>>, depth: usize, password: Option<&Password>) -> Result<Stream<'a>> {
+fn build<'a>(folder: &Folder, out_index: usize, slots: &mut Vec<Option<Stream<'a>>>, depth: usize, context: &Context<'_>) -> Result<Stream<'a>> {
     if depth > folder.coders.len() {
         return Err(Error::malformed("7z folder binds its coders into a cycle"));
     }
@@ -39,7 +54,7 @@ fn build<'a>(folder: &Folder, out_index: usize, slots: &mut Vec<Option<Stream<'a
     let mut inputs = Vec::with_capacity(coder.in_streams);
     for stream in first_in..first_in + coder.in_streams {
         inputs.push(match folder.bind_pair_for_in_stream(stream) {
-            Some(pair) => build(folder, pair.out_index, slots, depth + 1, password)?,
+            Some(pair) => build(folder, pair.out_index, slots, depth + 1, context)?,
             None => {
                 let slot = folder.packed_stream_at(stream).ok_or_else(|| Error::malformed("7z folder leaves a coder input unconnected"))?;
                 slots.get_mut(slot).and_then(Option::take).ok_or_else(|| Error::malformed("7z folder takes the same packed stream twice"))?
@@ -48,10 +63,12 @@ fn build<'a>(folder: &Folder, out_index: usize, slots: &mut Vec<Option<Stream<'a
     }
 
     let size = *folder.unpack_sizes.get(out_index).ok_or_else(|| Error::malformed("7z folder is missing a coder's unpacked size"))?;
-    coder_reader(coder, inputs, size, password)
+    coder_reader(coder, inputs, size, context)
 }
 
-fn coder_reader<'a>(coder: &Coder, inputs: Vec<Stream<'a>>, size: u64, password: Option<&Password>) -> Result<Stream<'a>> {
+fn coder_reader<'a>(coder: &Coder, inputs: Vec<Stream<'a>>, size: u64, context: &Context<'_>) -> Result<Stream<'a>> {
+    let Context { password, limit } = *context;
+
     let single = |mut inputs: Vec<Stream<'a>>| -> Result<Stream<'a>> {
         match inputs.len() {
             1 => Ok(inputs.pop().expect("one input")),
@@ -64,13 +81,24 @@ fn coder_reader<'a>(coder: &Coder, inputs: Vec<Stream<'a>>, size: u64, password:
         Codec::Copy => Ok(Box::new(Limited::new(single(inputs)?, size))),
         Codec::Lzma => {
             let props: [u8; 5] = coder.properties[..].try_into().map_err(|_| Error::malformed(format!("7z LZMA coder carries {} property bytes; the format has 5", coder.properties.len())))?;
-            Ok(Box::new(LzmaDecoder::new(single(inputs)?, Properties::from_bytes(props)?, Some(size))?))
+            let properties = Properties::from_bytes(props)?;
+            limit.allow(properties.dict_size as u64, "an LZMA dictionary")?;
+            Ok(Box::new(LzmaDecoder::new(single(inputs)?, properties, Some(size))?))
         }
         Codec::Lzma2 => {
             let byte = *coder.properties.first().ok_or_else(|| Error::malformed("7z LZMA2 coder carries no dictionary size"))?;
-            Ok(Box::new(Limited::new(Lzma2Decoder::new(single(inputs)?, dictionary_size(byte)?), size)))
+            let dictionary = dictionary_size(byte)?;
+            limit.allow(dictionary as u64, "an LZMA2 dictionary")?;
+            Ok(Box::new(Limited::new(Lzma2Decoder::new(single(inputs)?, dictionary), size)))
         }
-        Codec::Ppmd => Ok(Box::new(ppmd::h::from_properties(single(inputs)?, &coder.properties, size)?)),
+        Codec::Ppmd => {
+            if let [_, memory @ ..] = &coder.properties[..]
+                && let Ok(memory) = <[u8; 4]>::try_from(memory)
+            {
+                limit.allow(u32::from_le_bytes(memory) as u64, "a PPMd model")?;
+            }
+            Ok(Box::new(ppmd::h::from_properties(single(inputs)?, &coder.properties, size)?))
+        }
         Codec::Bzip2 => Ok(Box::new(Limited::new(bzip2::Bzip2Reader::new(single(inputs)?), size))),
         Codec::Deflate => Ok(Box::new(Limited::new(deflate::InflateReader::new(single(inputs)?), size))),
         Codec::Deflate64 => Ok(Box::new(Limited::new(deflate::InflateReader::deflate64(single(inputs)?), size))),

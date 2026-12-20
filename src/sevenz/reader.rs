@@ -27,6 +27,7 @@ pub struct SevenZReader<S> {
     signature: SignatureHeader,
     header: ArchiveHeader,
     password: Option<Password>,
+    limit: MemoryLimit,
 }
 
 impl SevenZReader<ArchiveSource> {
@@ -50,7 +51,7 @@ impl<S: Source> SevenZReader<S> {
         let signature = SignatureHeader::read(&prefix)?;
 
         if signature.is_empty() {
-            return Ok(SevenZReader { source, signature, header: ArchiveHeader::default(), password });
+            return Ok(SevenZReader { source, signature, header: ArchiveHeader::default(), password, limit });
         }
 
         let mut budget = limit.budget();
@@ -59,7 +60,7 @@ impl<S: Source> SevenZReader<S> {
         let header = match header::read_within(&bytes, signature.header_at()?, &mut budget)? {
             RawHeader::Plain(header) => *header,
             RawHeader::Encoded(streams) => {
-                let decoded = decode_header(&source, &streams, password.as_ref(), &mut budget).map_err(|error| match streams.folders.first() {
+                let decoded = decode_header(&source, &streams, &chain::Context { password: password.as_ref(), limit }, &mut budget).map_err(|error| match streams.folders.first() {
                     Some(folder) => folder.explain(error),
                     None => error,
                 })?;
@@ -70,7 +71,7 @@ impl<S: Source> SevenZReader<S> {
             }
         };
 
-        Ok(SevenZReader { source, signature, header, password })
+        Ok(SevenZReader { source, signature, header, password, limit })
     }
 
     pub fn header(&self) -> &ArchiveHeader { &self.header }
@@ -81,7 +82,7 @@ impl<S: Source> SevenZReader<S> {
 
     pub fn packed_stream_at(&self, index: usize) -> Result<u64> { packed_offset(&self.header.streams, index) }
 
-    pub fn folder_reader(&self, index: usize) -> Result<Stream<'_>> { folder_stream(&self.source, &self.header.streams, index, self.password.as_ref()) }
+    pub fn folder_reader(&self, index: usize) -> Result<Stream<'_>> { folder_stream_within(&self.source, &self.header.streams, index, &chain::Context { password: self.password.as_ref(), limit: self.limit }) }
 
     pub fn locations(&self) -> Result<Vec<Location>> {
         let streams = &self.header.streams;
@@ -132,7 +133,9 @@ impl<S> std::fmt::Debug for SevenZReader<S> {
 
 fn packed_offset(streams: &StreamsInfo, index: usize) -> Result<u64> { streams.pack.offset_of(index)?.checked_add(spec::SIGNATURE_HEADER_LEN as u64).ok_or_else(|| Error::malformed("7z packed stream lies past the end of the file")) }
 
-pub fn folder_stream<'a, S: Source>(source: &'a S, streams: &StreamsInfo, index: usize, password: Option<&Password>) -> Result<Stream<'a>> {
+pub fn folder_stream<'a, S: Source>(source: &'a S, streams: &StreamsInfo, index: usize, password: Option<&Password>) -> Result<Stream<'a>> { folder_stream_within(source, streams, index, &chain::Context { password, ..chain::Context::default() }) }
+
+pub fn folder_stream_within<'a, S: Source>(source: &'a S, streams: &StreamsInfo, index: usize, context: &chain::Context<'_>) -> Result<Stream<'a>> {
     let folder = streams.folders.get(index).ok_or_else(|| Error::malformed(format!("7z archive has no folder {index}")))?;
     let first = *streams.folder_first_pack.get(index).ok_or_else(|| Error::malformed("7z folder has no packed streams assigned to it"))?;
 
@@ -143,10 +146,10 @@ pub fn folder_stream<'a, S: Source>(source: &'a S, streams: &StreamsInfo, index:
         packed.push(source.open(packed_offset(streams, stream)?, size)?);
     }
 
-    chain::decoder(folder, packed, password)
+    chain::decoder_within(folder, packed, context)
 }
 
-fn decode_header<S: Source>(source: &S, streams: &StreamsInfo, password: Option<&Password>, budget: &mut crate::utils::limits::Budget) -> Result<Vec<u8>> {
+fn decode_header<S: Source>(source: &S, streams: &StreamsInfo, context: &chain::Context<'_>, budget: &mut crate::utils::limits::Budget) -> Result<Vec<u8>> {
     if streams.folders.len() != 1 {
         return Err(Error::malformed(format!("7z encoded header spans {} folders; it has to be exactly one", streams.folders.len())));
     }
@@ -158,7 +161,7 @@ fn decode_header<S: Source>(source: &S, streams: &StreamsInfo, password: Option<
     budget.charge(size, "the decoded 7z header")?;
 
     let mut bytes = Vec::with_capacity(size.min(1 << 24) as usize);
-    folder_stream(source, streams, 0, password)?.read_to_end(&mut bytes)?;
+    folder_stream_within(source, streams, 0, context)?.read_to_end(&mut bytes)?;
     if bytes.len() as u64 != size {
         return Err(Error::malformed(format!("7z encoded header decoded to {} bytes, not the {size} it declares", bytes.len())));
     }
