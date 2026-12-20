@@ -318,6 +318,44 @@ fn zip64_entry_larger_than_four_gigabytes() {
 }
 
 #[test]
+#[ignore = "huge: needs TTARCHIVE_HUGE=1 and >8 GiB of scratch space"]
+fn an_incompressible_entry_just_under_four_gigabytes_is_stored_whatever_it_packs_to() {
+    if !huge_enabled() {
+        println!("skipping: set TTARCHIVE_HUGE=1 to run");
+        return;
+    }
+
+    // Noise does not compress, and what deflate adds around it carries the
+    // packed size over the 32-bit limit the unpacked size is still under.
+    let bytes = u32::MAX as u64 - 1000;
+
+    let src = scratch("z64-edge-src");
+    let payload = src.join("noise.bin");
+    let expected = write_noise(&payload, bytes, 99);
+
+    let work = scratch("z64-edge-work");
+    for (label, password) in [("plain", None), ("aes", Some("secret"))] {
+        let archive = work.join(format!("{label}.zip"));
+        let mut create = Archive::new(&archive).set_type(ArchiveType::Zip).set_level(Level::Fast);
+        if let Some(password) = password {
+            create = create.set_password(password);
+        }
+        create.create_from([&payload]).unwrap_or_else(|e| panic!("{label}: {e}"));
+
+        let entries = Archive::new(&archive).entries().unwrap();
+        assert_eq!(entries[0].size, bytes, "{label}");
+
+        let dest = scratch("z64-edge-dest");
+        let mut extract = Archive::new(&archive);
+        if let Some(password) = password {
+            extract = extract.set_password(password);
+        }
+        extract.extract_to(dest.path()).unwrap_or_else(|e| panic!("{label}: {e}"));
+        assert_eq!(crc_of(&dest.join("noise.bin")), expected, "{label}");
+    }
+}
+
+#[test]
 #[ignore = "huge: needs TTARCHIVE_HUGE=1"]
 fn external_tools_verify_zip64_archives() {
     if !huge_enabled() {

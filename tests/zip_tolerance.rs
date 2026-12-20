@@ -202,3 +202,20 @@ fn a_unicode_path_field_names_the_entry_only_while_it_matches_the_header_name() 
     *not_utf8.last_mut().unwrap() = 0xff;
     assert_eq!(only_name(&dir, "broken.zip", one_stored_entry(raw, 0, &not_utf8, b"x")), "caf_.txt");
 }
+
+#[test]
+fn an_entry_name_too_long_for_the_header_is_refused_rather_than_cut_short() {
+    use ttarchive::platform::EntryMeta;
+    use ttarchive::zip::ZipWriter;
+    use ttarchive::zip::volumes::SingleSink;
+
+    let mut writer = ZipWriter::new(SingleSink(std::io::Cursor::new(Vec::new()))).unwrap();
+    let long = "d/".repeat(40_000);
+    let error = writer.add_directory(&long, &EntryMeta::directory()).expect_err("a 80,000 byte name was accepted");
+    assert!(error.is_unsupported(), "{error}");
+
+    writer.add_directory(&"e/".repeat(30_000), &EntryMeta::directory()).unwrap();
+    let bytes = writer.finish().unwrap().0.into_inner();
+    let dir = TempDir::new("zip-long-name");
+    assert_eq!(only_name(&dir, "long.zip", bytes).len(), 60_000);
+}

@@ -8,7 +8,7 @@ use crate::platform::{EntryKind, EntryMeta};
 use crate::utils::bytes::{put_u16, put_u32, put_u64};
 use crate::utils::crc32::Crc32;
 use crate::utils::datetime;
-use crate::utils::error::{Error, Result};
+use crate::utils::error::{Error, Result, Unsupported};
 use crate::utils::io::CountingWriter;
 use crate::zip::attributes;
 use crate::zip::parsers::extra::{self, Zip64Need};
@@ -102,7 +102,7 @@ impl<S: Sink> ZipWriter<S> {
 
     pub fn add_file(&mut self, name: &str, meta: &EntryMeta, source: &mut impl std::io::Read, expected_size: u64) -> Result<()> {
         let method = self.level_method();
-        let (raw_name, utf8) = encode_name(name, false);
+        let (raw_name, utf8) = encode_name(name, false)?;
         let dos = datetime::to_dos(meta.mtime.unwrap_or(0));
         let encrypt = self.encryption.clone();
 
@@ -120,7 +120,7 @@ impl<S: Sink> ZipWriter<S> {
         let offset = self.sink.offset();
         let (disk, local_offset) = self.sink.get_mut().locate(offset);
 
-        let zip64 = needs_zip64(expected_size, expected_size, local_offset);
+        let zip64 = may_need_zip64(expected_size, local_offset);
 
         let values = LocalHeaderValues { method, method_code: if aes.is_some() { AES_METHOD_MARKER } else { method.code() }, flags: entry_flags, dos, crc32: 0, compressed_size: 0, uncompressed_size: 0, zip64, aes };
         self.write_local_header(&raw_name, &values, meta)?;
@@ -174,7 +174,7 @@ impl<S: Sink> ZipWriter<S> {
     }
 
     pub fn add_produced(&mut self, name: &str, meta: &EntryMeta, method: Method, expected_size: u64, produce: impl FnOnce(&mut dyn Write) -> Result<(u32, u64)>) -> Result<()> {
-        let (raw_name, utf8) = encode_name(name, false);
+        let (raw_name, utf8) = encode_name(name, false)?;
         let dos = datetime::to_dos(meta.mtime.unwrap_or(0));
         let encrypt = self.encryption.clone();
 
@@ -190,7 +190,7 @@ impl<S: Sink> ZipWriter<S> {
         self.reserve_header(&raw_name)?;
         let offset = self.sink.offset();
         let (disk, local_offset) = self.sink.get_mut().locate(offset);
-        let zip64 = needs_zip64(expected_size, expected_size, local_offset);
+        let zip64 = may_need_zip64(expected_size, local_offset);
 
         let values = LocalHeaderValues { method, method_code: if aes.is_some() { AES_METHOD_MARKER } else { method.code() }, flags: entry_flags, dos, crc32: 0, compressed_size: 0, uncompressed_size: 0, zip64, aes };
         self.write_local_header(&raw_name, &values, meta)?;
@@ -251,7 +251,7 @@ impl<S: Sink> ZipWriter<S> {
 
     fn write_entry(&mut self, name: &str, meta: &EntryMeta, method: Method, data: &[u8], crc32: u32, uncompressed_size: u64) -> Result<()> {
         let is_dir = meta.kind == EntryKind::Directory;
-        let (raw_name, utf8) = encode_name(name, is_dir);
+        let (raw_name, utf8) = encode_name(name, is_dir)?;
         let dos = datetime::to_dos(meta.mtime.unwrap_or(0));
 
         let encrypt = self.encryption.as_ref().filter(|_| !is_dir).cloned();
@@ -544,15 +544,30 @@ fn base_flags(utf8: bool, level: Level) -> u16 {
     f
 }
 
-fn encode_name(name: &str, is_dir: bool) -> (Vec<u8>, bool) {
+fn encode_name(name: &str, is_dir: bool) -> Result<(Vec<u8>, bool)> {
     let mut name = name.replace('\\', "/");
     if is_dir && !name.ends_with('/') {
         name.push('/');
     }
 
+    // The header counts the name in sixteen bits. A longer one would be cut
+    // to whatever its length leaves in them, and every header after it lost.
+    if name.len() > U16_MAX as usize {
+        return Err(Error::Unsupported(Unsupported::Other("a ZIP entry name longer than 65,535 bytes, the most the format can record")));
+    }
+
     let needs_utf8 = !name.is_ascii();
-    (name.into_bytes(), needs_utf8)
+    Ok((name.into_bytes(), needs_utf8))
 }
+
+/// Whether an entry whose packed size is not yet known has to be given Zip64
+/// fields now, while its local header can still be written with them.
+///
+/// Data that does not compress comes out a little larger than it went in:
+/// deflate adds five bytes to every 64 KiB it has to store, bzip2 about one
+/// part in a hundred, and encryption a salt and a tag. An entry just under
+/// 4 GiB can so pack to just over, and by then the header is long gone.
+fn may_need_zip64(expected: u64, offset: u64) -> bool { needs_zip64(expected.saturating_add(expected / 64 + (1 << 16)), expected, offset) }
 
 fn needs_zip64(compressed: u64, uncompressed: u64, offset: u64) -> bool { compressed >= U32_MAX as u64 || uncompressed >= U32_MAX as u64 || offset >= U32_MAX as u64 }
 
