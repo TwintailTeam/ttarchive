@@ -16,6 +16,7 @@ use crate::platform::accounts::Accounts;
 use crate::platform::policy::NamePolicy;
 use crate::platform::{EntryMeta, mode, sys};
 use crate::utils::error::Result;
+use crate::utils::limits::MemoryLimit;
 
 /// What to do about an entry that would write outside the destination.
 ///
@@ -168,10 +169,27 @@ pub struct ExtractOptions {
     /// stops within one buffer. What was already written stays on disk, and the
     /// call returns [`crate::Error::Cancelled`].
     pub cancel: Option<Arc<AtomicBool>>,
+
+    /// The most memory, in bytes, the archive may make a reader set aside for
+    /// one piece of work. 1 GiB by default; `None` removes the limit.
+    ///
+    /// An archive dictates the size of a decoder's dictionary or model, of the
+    /// decoded header of a 7z, and of the buffer a legacy ZIP method works in,
+    /// so a few crafted bytes can ask for gigabytes. A request over the limit
+    /// fails with [`crate::Error::MemoryLimit`] before anything is set aside.
+    ///
+    /// The limit is per decoder and per header, not a total: entries decoded
+    /// on several threads at once are each allowed it. It also governs
+    /// listing with [`crate::Archive::entries`].
+    pub memory_limit: Option<u64>,
 }
 
 impl Default for ExtractOptions {
-    fn default() -> Self { ExtractOptions { name_policy: NamePolicy::default(), overwrite: Overwrite::default(), preserve_permissions: true, preserve_timestamps: true, ownership: Ownership::default(), restore_symlinks: true, threads: None, unsafe_entries: UnsafeEntries::default(), strip_components: 0, strip_root: false, selection: Vec::new(), password: None, cancel: None } }
+    fn default() -> Self { ExtractOptions { name_policy: NamePolicy::default(), overwrite: Overwrite::default(), preserve_permissions: true, preserve_timestamps: true, ownership: Ownership::default(), restore_symlinks: true, threads: None, unsafe_entries: UnsafeEntries::default(), strip_components: 0, strip_root: false, selection: Vec::new(), password: None, cancel: None, memory_limit: Some(MemoryLimit::DEFAULT_BYTES) } }
+}
+
+impl ExtractOptions {
+    pub(crate) fn memory(&self) -> MemoryLimit { MemoryLimit::new(self.memory_limit) }
 }
 
 /// The settings that control archive creation.

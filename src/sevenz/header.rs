@@ -4,6 +4,11 @@ use crate::sevenz::spec::{self, property};
 use crate::utils::bytes::Cursor;
 use crate::utils::crc32;
 use crate::utils::error::{Error, Result, Unsupported};
+use crate::utils::limits::{Budget, MemoryLimit};
+
+const FILE_COST: usize = 256;
+
+const SUBSTREAM_COST: usize = 24;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SignatureHeader {
@@ -112,16 +117,22 @@ pub enum RawHeader {
     Encoded(Box<StreamsInfo>),
 }
 
-pub fn read(bytes: &[u8], at: u64) -> Result<RawHeader> {
+pub fn read(bytes: &[u8], at: u64) -> Result<RawHeader> { read_within(bytes, at, &mut MemoryLimit::default().budget()) }
+
+/// Parse a header, charging what it makes the parser hold to `budget`.
+///
+/// A header can describe a file or a folder in two or three bytes, and each
+/// costs far more than that once parsed, so the bytes alone do not bound it.
+pub fn read_within(bytes: &[u8], at: u64, budget: &mut Budget) -> Result<RawHeader> {
     let mut cursor = Cursor::new(bytes, at);
     match read_id(&mut cursor)? {
-        id if id == property::HEADER as u64 => Ok(RawHeader::Plain(Box::new(read_archive_header(&mut cursor)?))),
-        id if id == property::ENCODED_HEADER as u64 => Ok(RawHeader::Encoded(Box::new(read_streams_info(&mut cursor)?))),
+        id if id == property::HEADER as u64 => Ok(RawHeader::Plain(Box::new(read_archive_header(&mut cursor, budget)?))),
+        id if id == property::ENCODED_HEADER as u64 => Ok(RawHeader::Encoded(Box::new(streams_info(&mut cursor, budget)?))),
         other => Err(Error::malformed_at(format!("7z header starts with property {other:#x}, not a header or an encoded header"), at)),
     }
 }
 
-fn read_archive_header(cursor: &mut Cursor<'_>) -> Result<ArchiveHeader> {
+fn read_archive_header(cursor: &mut Cursor<'_>, budget: &mut Budget) -> Result<ArchiveHeader> {
     let mut header = ArchiveHeader::default();
     let mut id = read_id(cursor)?;
 
@@ -133,11 +144,11 @@ fn read_archive_header(cursor: &mut Cursor<'_>) -> Result<ArchiveHeader> {
         return Err(Error::Unsupported(Unsupported::Other("a 7z archive with additional streams, which no released 7-Zip writes")));
     }
     if id == property::MAIN_STREAMS_INFO as u64 {
-        header.streams = read_streams_info(cursor)?;
+        header.streams = streams_info(cursor, budget)?;
         id = read_id(cursor)?;
     }
     if id == property::FILES_INFO as u64 {
-        header.files = read_files_info(cursor)?;
+        header.files = read_files_info(cursor, budget)?;
         id = read_id(cursor)?;
     }
     if id != property::END as u64 {
@@ -156,7 +167,9 @@ fn skip_archive_properties(cursor: &mut Cursor<'_>) -> Result<()> {
     }
 }
 
-pub fn read_streams_info(cursor: &mut Cursor<'_>) -> Result<StreamsInfo> {
+pub fn read_streams_info(cursor: &mut Cursor<'_>) -> Result<StreamsInfo> { streams_info(cursor, &mut MemoryLimit::default().budget()) }
+
+fn streams_info(cursor: &mut Cursor<'_>, budget: &mut Budget) -> Result<StreamsInfo> {
     let mut pack = PackInfo::default();
     let mut folders = Vec::new();
     let mut substreams = None;
@@ -176,13 +189,13 @@ pub fn read_streams_info(cursor: &mut Cursor<'_>) -> Result<StreamsInfo> {
             break;
         } else if id == property::PACK_INFO as u64 {
             enter(1, "PackInfo")?;
-            pack = read_pack_info(cursor)?;
+            pack = read_pack_info(cursor, budget)?;
         } else if id == property::UNPACK_INFO as u64 {
             enter(2, "UnpackInfo")?;
-            folders = read_unpack_info(cursor)?;
+            folders = read_unpack_info(cursor, budget)?;
         } else if id == property::SUB_STREAMS_INFO as u64 {
             enter(3, "SubStreamsInfo")?;
-            substreams = Some(read_sub_streams_info(cursor, &folders)?);
+            substreams = Some(read_sub_streams_info(cursor, &folders, budget)?);
         } else {
             skip_property(cursor)?;
         }
@@ -210,7 +223,7 @@ fn first_pack_streams(folders: &[Folder], pack: &PackInfo) -> Result<Vec<usize>>
     Ok(first)
 }
 
-fn read_pack_info(cursor: &mut Cursor<'_>) -> Result<PackInfo> {
+fn read_pack_info(cursor: &mut Cursor<'_>, budget: &mut Budget) -> Result<PackInfo> {
     let pos = number(cursor, "the packed stream base offset")?;
     let streams = count(cursor, "packed streams")?;
     let mut sizes = Vec::new();
@@ -220,6 +233,7 @@ fn read_pack_info(cursor: &mut Cursor<'_>) -> Result<PackInfo> {
         if id == property::END as u64 {
             break;
         } else if id == property::SIZE as u64 {
+            budget.charge_each(streams.min(cursor.remaining()), size_of::<u64>() * 2, "the 7z packed stream list")?;
             for _ in 0..streams {
                 sizes.push(number(cursor, "a packed stream size")?);
             }
@@ -236,7 +250,7 @@ fn read_pack_info(cursor: &mut Cursor<'_>) -> Result<PackInfo> {
     Ok(PackInfo { pos, sizes })
 }
 
-fn read_unpack_info(cursor: &mut Cursor<'_>) -> Result<Vec<Folder>> {
+fn read_unpack_info(cursor: &mut Cursor<'_>, budget: &mut Budget) -> Result<Vec<Folder>> {
     if read_id(cursor)? != property::FOLDER as u64 {
         return Err(Error::malformed("7z UnpackInfo does not start with its folder list"));
     }
@@ -248,7 +262,9 @@ fn read_unpack_info(cursor: &mut Cursor<'_>) -> Result<Vec<Folder>> {
 
     let mut folders = Vec::new();
     for _ in 0..num_folders {
-        folders.push(Folder::read(cursor)?);
+        let folder = Folder::read(cursor)?;
+        budget.charge(folder.footprint() as u64, "the 7z folder list")?;
+        folders.push(folder);
     }
 
     if read_id(cursor)? != property::CODERS_UNPACK_SIZE as u64 {
@@ -272,13 +288,14 @@ fn read_unpack_info(cursor: &mut Cursor<'_>) -> Result<Vec<Folder>> {
     Ok(folders)
 }
 
-fn read_sub_streams_info(cursor: &mut Cursor<'_>, folders: &[Folder]) -> Result<SubStreams> {
+fn read_sub_streams_info(cursor: &mut Cursor<'_>, folders: &[Folder], budget: &mut Budget) -> Result<SubStreams> {
     let mut counts = vec![1usize; folders.len()];
     let mut id = read_id(cursor)?;
 
     if id == property::NUM_UNPACK_STREAM as u64 {
         for slot in counts.iter_mut() {
             *slot = count(cursor, "a folder's substreams")?;
+            budget.charge_each(*slot, SUBSTREAM_COST, "the 7z substream list")?;
         }
         id = read_id(cursor)?;
     }
@@ -345,11 +362,12 @@ fn implicit_substreams(folders: &[Folder]) -> Result<SubStreams> {
     Ok(substreams)
 }
 
-fn read_files_info(cursor: &mut Cursor<'_>) -> Result<Vec<FileEntry>> {
+fn read_files_info(cursor: &mut Cursor<'_>, budget: &mut Budget) -> Result<Vec<FileEntry>> {
     let num_files = count(cursor, "files")?;
     if num_files > cursor.remaining() / 2 {
         return Err(Error::malformed_at(format!("7z FilesInfo declares {num_files} files in {} bytes, too few to name them", cursor.remaining()), cursor.offset()));
     }
+    budget.charge_each(num_files, FILE_COST, "the 7z file list")?;
 
     let mut empty_streams = None;
     let mut names = None;
@@ -379,6 +397,7 @@ fn read_files_info(cursor: &mut Cursor<'_>) -> Result<Vec<FileEntry>> {
         } else if id == property::ANTI as u64 {
             anti_body = Some((body, at));
         } else if id == property::NAME as u64 {
+            budget.charge(len as u64, "the 7z file names")?;
             names = Some(read_names(&mut property, num_files)?);
         } else if id == property::CTIME as u64 {
             ctimes = Some(read_times(&mut property, num_files)?);

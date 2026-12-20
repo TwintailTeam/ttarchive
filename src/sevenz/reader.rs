@@ -9,6 +9,7 @@ use crate::sevenz::spec;
 use crate::utils::crc32;
 use crate::utils::error::{Error, Result};
 use crate::utils::io::Limited;
+use crate::utils::limits::MemoryLimit;
 
 const MAX_HEADER_LEN: u64 = 1 << 31;
 
@@ -33,13 +34,18 @@ impl SevenZReader<ArchiveSource> {
 
     pub fn open_with(path: impl AsRef<Path>, password: Option<Password>) -> Result<Self> { SevenZReader::with_password(ArchiveSource::open(path.as_ref())?, password) }
 
+    pub fn open_within(path: impl AsRef<Path>, password: Option<Password>, limit: MemoryLimit) -> Result<Self> { SevenZReader::within(ArchiveSource::open(path.as_ref())?, password, limit) }
+
     pub fn volumes(&self) -> Vec<std::path::PathBuf> { self.source.paths() }
 }
 
 impl<S: Source> SevenZReader<S> {
     pub fn new(source: S) -> Result<Self> { SevenZReader::with_password(source, None) }
 
-    pub fn with_password(source: S, password: Option<Password>) -> Result<Self> {
+    pub fn with_password(source: S, password: Option<Password>) -> Result<Self> { SevenZReader::within(source, password, MemoryLimit::default()) }
+
+    /// Open an archive whose header may make the reader hold at most `limit`.
+    pub fn within(source: S, password: Option<Password>, limit: MemoryLimit) -> Result<Self> {
         let prefix = source.read_at(0, spec::SIGNATURE_HEADER_LEN as u64)?;
         let signature = SignatureHeader::read(&prefix)?;
 
@@ -47,15 +53,17 @@ impl<S: Source> SevenZReader<S> {
             return Ok(SevenZReader { source, signature, header: ArchiveHeader::default(), password });
         }
 
+        let mut budget = limit.budget();
+        budget.charge(signature.next_header_size, "the 7z header")?;
         let bytes = read_header_bytes(&source, &signature)?;
-        let header = match header::read(&bytes, signature.header_at()?)? {
+        let header = match header::read_within(&bytes, signature.header_at()?, &mut budget)? {
             RawHeader::Plain(header) => *header,
             RawHeader::Encoded(streams) => {
-                let decoded = decode_header(&source, &streams, password.as_ref()).map_err(|error| match streams.folders.first() {
+                let decoded = decode_header(&source, &streams, password.as_ref(), &mut budget).map_err(|error| match streams.folders.first() {
                     Some(folder) => folder.explain(error),
                     None => error,
                 })?;
-                match header::read(&decoded, 0)? {
+                match header::read_within(&decoded, 0, &mut budget)? {
                     RawHeader::Plain(header) => *header,
                     RawHeader::Encoded(_) => return Err(Error::malformed("7z encoded header decodes to another encoded header")),
                 }
@@ -138,7 +146,7 @@ pub fn folder_stream<'a, S: Source>(source: &'a S, streams: &StreamsInfo, index:
     chain::decoder(folder, packed, password)
 }
 
-fn decode_header<S: Source>(source: &S, streams: &StreamsInfo, password: Option<&Password>) -> Result<Vec<u8>> {
+fn decode_header<S: Source>(source: &S, streams: &StreamsInfo, password: Option<&Password>, budget: &mut crate::utils::limits::Budget) -> Result<Vec<u8>> {
     if streams.folders.len() != 1 {
         return Err(Error::malformed(format!("7z encoded header spans {} folders; it has to be exactly one", streams.folders.len())));
     }
@@ -147,6 +155,7 @@ fn decode_header<S: Source>(source: &S, streams: &StreamsInfo, password: Option<
     if size > MAX_HEADER_LEN {
         return Err(Error::malformed(format!("7z encoded header decodes to {size} bytes")));
     }
+    budget.charge(size, "the decoded 7z header")?;
 
     let mut bytes = Vec::with_capacity(size.min(1 << 24) as usize);
     folder_stream(source, streams, 0, password)?.read_to_end(&mut bytes)?;

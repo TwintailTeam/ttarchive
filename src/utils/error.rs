@@ -73,6 +73,20 @@ pub enum Error {
 
     /// The password is right, but the data fails its authentication check.
     AuthenticationFailed,
+
+    /// The archive asks for more memory than the limit allows.
+    ///
+    /// Raise the limit with
+    /// [`Archive::set_memory_limit`](crate::Archive::set_memory_limit) if the
+    /// archive is trusted.
+    MemoryLimit {
+        /// The bytes the archive asks for.
+        needed: u64,
+        /// The limit in force.
+        limit: u64,
+        /// What the memory is for.
+        what: &'static str,
+    },
 }
 
 /// What this build cannot handle.
@@ -150,6 +164,7 @@ impl fmt::Display for Error {
             }
             Error::WrongPassword => write!(f, "incorrect password"),
             Error::AuthenticationFailed => write!(f, "encrypted data failed its authentication check; it was modified or truncated"),
+            Error::MemoryLimit { needed, limit, what } => write!(f, "the archive needs {needed} bytes of memory for {what}, over the limit of {limit}; raise the memory limit if the archive is trusted"),
         }
     }
 }

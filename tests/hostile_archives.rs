@@ -29,6 +29,12 @@ fn a_7z_header_declaring_more_files_than_it_could_name_is_refused_before_the_tab
 }
 
 #[test]
+fn a_7z_header_naming_millions_of_files_in_a_few_kilobytes_stops_at_the_memory_limit() {
+    let error = listing_fails("eight_million_names.7z");
+    assert!(matches!(error, Error::MemoryLimit { needed, limit: 0x4000_0000, .. } if needed > 0x4000_0000), "{error}");
+}
+
+#[test]
 fn a_7z_archive_with_no_files_and_no_names_lists_as_empty() {
     let entries = Archive::new(hostile("zero_files.7z")).entries().expect("an empty archive is still an archive");
     assert!(entries.is_empty());

@@ -22,8 +22,10 @@ use crate::utils::error::{Error, PathRejection, Result, Unsupported};
 use crate::utils::io::COPY_BUF;
 use crate::utils::progress::Reporter;
 
-pub fn entries(archive: &Path, password: Option<&Password>) -> Result<Vec<Entry>> {
-    let reader = SevenZReader::open_with(archive, password.cloned())?;
+pub fn entries(archive: &Path, password: Option<&Password>) -> Result<Vec<Entry>> { entries_within(archive, password, crate::utils::limits::MemoryLimit::default()) }
+
+pub fn entries_within(archive: &Path, password: Option<&Password>, limit: crate::utils::limits::MemoryLimit) -> Result<Vec<Entry>> {
+    let reader = SevenZReader::open_within(archive, password.cloned(), limit)?;
     let header = reader.header();
 
     let mut sized = vec![(0u64, None); header.files.len()];
@@ -60,7 +62,7 @@ struct Planned {
 pub fn extract(archive: &Path, dest: &Path, options: &ExtractOptions, reporter: &Reporter) -> Result<ExtractSummary> {
     let restore = Restore::new(options);
     let stopper = Stopper::new(options);
-    let reader = SevenZReader::open_with(archive, options.password.clone())?;
+    let reader = SevenZReader::open_within(archive, options.password.clone(), options.memory())?;
 
     let (plan, anti, rejected, specials) = build_plan(&reader, dest, options)?;
     reporter.set_totals(plan.iter().filter_map(|p| p.location.as_ref()).map(|l| l.size).sum(), plan.len() as u64);

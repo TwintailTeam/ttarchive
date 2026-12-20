@@ -32,6 +32,9 @@ pub struct Folder {
 }
 
 impl Folder {
+    /// Roughly the bytes this folder occupies once parsed.
+    pub fn footprint(&self) -> usize { size_of::<Folder>() + self.coders.iter().map(|coder| size_of::<Coder>() + coder.properties.len()).sum::<usize>() + self.bind_pairs.len() * size_of::<BindPair>() + (self.packed_indices.len() + self.total_out_streams()) * size_of::<u64>() + 3 * size_of::<u64>() }
+
     pub fn read(cursor: &mut Cursor<'_>) -> Result<Self> {
         let num_coders = count(cursor, "coders in a folder")?;
         if num_coders == 0 || num_coders > MAX_CODERS {

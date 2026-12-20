@@ -455,6 +455,16 @@ impl Archive {
         self
     }
 
+    /// The most memory, in bytes, the archive may make a reader set aside for
+    /// one piece of work. 1 GiB unless set; `None` removes the limit.
+    ///
+    /// See [`ExtractOptions::memory_limit`] for what is counted. Listing with
+    /// [`Archive::entries`] obeys it too.
+    pub fn set_memory_limit(mut self, bytes: Option<u64>) -> Self {
+        self.extract_options.memory_limit = bytes;
+        self
+    }
+
     /// Stop an extraction when `flag` turns true.
     ///
     /// The flag is read before each entry and while copying one, so the call
@@ -511,7 +521,7 @@ impl Archive {
 
         match kind.dispatch() {
             Dispatch::Tarball(wrapper) => pipeline::tarball::entries(&self.path, wrapper),
-            Dispatch::SevenZ => pipeline::sevenz::entries(&self.path, self.extract_options.password.as_ref()),
+            Dispatch::SevenZ => pipeline::sevenz::entries_within(&self.path, self.extract_options.password.as_ref(), self.extract_options.memory()),
             Dispatch::Zip => {
                 let volumes = zip::VolumeSet::discover(&self.path)?;
                 let reader = zip::ZipReader::with_layout(volumes.open()?, volumes.layout().clone())?;
@@ -537,7 +547,7 @@ impl Archive {
 
         match kind.dispatch() {
             Dispatch::Zip => Ok(zip::VolumeSet::discover(&self.path)?.paths().to_vec()),
-            Dispatch::SevenZ => Ok(sevenz::SevenZReader::open_with(&self.path, self.extract_options.password.clone())?.volumes()),
+            Dispatch::SevenZ => Ok(sevenz::SevenZReader::open_within(&self.path, self.extract_options.password.clone(), self.extract_options.memory())?.volumes()),
             Dispatch::Tarball(_) => Ok(vec![self.path.clone()]),
         }
     }
