@@ -26,6 +26,8 @@ pub(crate) mod extra_id {
     pub(crate) const NTFS: u16 = 0x000a;
     pub(crate) const EXTENDED_TIMESTAMP: u16 = 0x5455;
     pub(crate) const INFOZIP_UNIX1: u16 = 0x5855;
+    pub(crate) const UNICODE_COMMENT: u16 = 0x6375;
+    pub(crate) const UNICODE_PATH: u16 = 0x7075;
     pub(crate) const INFOZIP_UNIX2: u16 = 0x7875;
     pub(crate) const AES: u16 = 0x9901;
 }

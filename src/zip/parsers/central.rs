@@ -5,7 +5,7 @@ use crate::utils::error::{Error, Result};
 use crate::utils::{cp437, datetime};
 use crate::zip::attributes;
 use crate::zip::parsers::extra::{self, Zip64Need};
-use crate::zip::spec::{CENTRAL_HEADER_SIG, U32_MAX, flags};
+use crate::zip::spec::{CENTRAL_HEADER_SIG, U32_MAX};
 
 pub(crate) fn parse_all(buf: &[u8], base: u64, expected: u64) -> Result<Vec<Entry>> {
     let mut entries = Vec::with_capacity(expected.min(64 * 1024) as usize);
@@ -64,9 +64,19 @@ pub(crate) fn parse_one(cursor: &mut Cursor<'_>) -> Result<Entry> {
 
     let disk_start = extra_fields.disk_start.unwrap_or(disk_start as u32);
 
-    let utf8 = flag_bits & flags::UTF8 != 0;
-    let name = cp437::decode_name(&raw_name, utf8);
-    let comment = cp437::decode_name(comment_bytes, utf8);
+    // The UTF-8 flag is the standard's way to mark a name, but plenty of
+    // writers store UTF-8 without setting it, or store a code page name and
+    // put the real one in a Unicode Path field. Text that is valid UTF-8 and
+    // not plain ASCII is almost never anything else, so it is read as such
+    // with or without the flag; only what is not falls back to CP437.
+    let name = match extra_fields.unicode_path.as_ref().and_then(|field| field.for_field(&raw_name)) {
+        Some(name) => name.to_owned(),
+        None => cp437::decode_name(&raw_name, true),
+    };
+    let comment = match extra_fields.unicode_comment.as_ref().and_then(|field| field.for_field(comment_bytes)) {
+        Some(comment) => comment.to_owned(),
+        None => cp437::decode_name(comment_bytes, true),
+    };
 
     let uncompressed_size = resolve(uncompressed_size, extra_fields.uncompressed_size);
     let compressed_size = resolve(compressed_size, extra_fields.compressed_size);

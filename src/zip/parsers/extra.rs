@@ -18,6 +18,34 @@ pub(crate) struct ExtraFields {
     pub gid: Option<u32>,
 
     pub aes: Option<AesExtra>,
+
+    pub unicode_path: Option<Unicode>,
+    pub unicode_comment: Option<Unicode>,
+}
+
+/// An Info-ZIP Unicode Path or Comment field: UTF-8 text that stands in for
+/// a header field, with the CRC of the field it replaces.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Unicode {
+    replaces: u32,
+    text: String,
+}
+
+impl Unicode {
+    fn parse(block: &[u8]) -> Option<Self> {
+        let (&version, rest) = block.split_first()?;
+        if version != 1 || rest.len() < 4 {
+            return None;
+        }
+        let replaces = u32::from_le_bytes([rest[0], rest[1], rest[2], rest[3]]);
+        let text = std::str::from_utf8(&rest[4..]).ok()?.to_owned();
+        Some(Unicode { replaces, text })
+    }
+
+    /// The text, if it was written for exactly these header bytes. A tool
+    /// that renames an entry without knowing the field leaves a stale one
+    /// behind, which the CRC gives away.
+    pub(crate) fn for_field(&self, raw: &[u8]) -> Option<&str> { (crate::utils::crc32::checksum(raw) == self.replaces && !self.text.is_empty()).then_some(self.text.as_str()) }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -55,6 +83,8 @@ pub(crate) fn parse(data: &[u8], need: Zip64Need, base: u64) -> ExtraFields {
             extra_id::INFOZIP_UNIX2 => parse_infozip_unix2(block, &mut out),
             extra_id::INFOZIP_UNIX1 => parse_infozip_unix1(block, &mut out),
             extra_id::AES => out.aes = AesExtra::parse(block).ok(),
+            extra_id::UNICODE_PATH => out.unicode_path = Unicode::parse(block),
+            extra_id::UNICODE_COMMENT => out.unicode_comment = Unicode::parse(block),
             _ => {}
         }
     }
