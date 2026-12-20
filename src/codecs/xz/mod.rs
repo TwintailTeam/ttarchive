@@ -113,133 +113,15 @@ fn varint_slice(input: &mut &[u8]) -> Result<u64> {
     Ok(value)
 }
 
+/// Decode every stream in `data`.
+///
+/// `size_hint` sizes the first allocation only; pass zero when the decoded
+/// size is unknown. This is [`Reader`] run to its end, so the two accept and
+/// refuse the same streams.
 pub fn decompress(data: &[u8], size_hint: usize) -> Result<Vec<u8>> {
-    let mut out = Vec::with_capacity(size_hint);
-    let mut input = data;
-
-    loop {
-        let Some(rest) = decode_stream(input, &mut out)? else { return Ok(out) };
-
-        input = skip_stream_padding(rest)?;
-        if input.is_empty() {
-            return Ok(out);
-        }
-    }
-}
-
-fn skip_stream_padding(input: &[u8]) -> Result<&[u8]> {
-    let zeros = input.iter().take_while(|&&b| b == 0).count();
-    if !zeros.is_multiple_of(4) {
-        return Err(Error::malformed("xz stream padding is not a multiple of four bytes"));
-    }
-    Ok(&input[zeros..])
-}
-
-fn decode_stream<'a>(data: &'a [u8], out: &mut Vec<u8>) -> Result<Option<&'a [u8]>> {
-    let mut input = data;
-
-    let mut header = [0u8; 12];
-    input.read_exact(&mut header).map_err(|_| Error::malformed("xz stream is too short to hold its header"))?;
-    if header[..6] != MAGIC {
-        return Err(Error::malformed("not an xz stream: wrong magic bytes"));
-    }
-    if header[6] != 0 || header[7] & 0xf0 != 0 {
-        return Err(Error::malformed("xz stream flags use reserved bits"));
-    }
-    let flags_crc = u32::from_le_bytes([header[8], header[9], header[10], header[11]]);
-    if crate::utils::crc32::checksum(&header[6..8]) != flags_crc {
-        return Err(Error::malformed("xz stream header checksum does not match its flags"));
-    }
-    let check = Check::from_id(header[7] & 0x0f)?;
-
-    loop {
-        let mut first = [0u8; 1];
-        input.read_exact(&mut first).map_err(|_| Error::malformed("xz stream ends before its index"))?;
-
-        if first[0] == 0 {
-            break;
-        }
-
-        let header_len = (first[0] as usize + 1) * 4;
-        let mut block_header = vec![0u8; header_len];
-        block_header[0] = first[0];
-        input.read_exact(&mut block_header[1..]).map_err(|_| Error::malformed("xz block header runs past the end of the stream"))?;
-
-        let stored = u32::from_le_bytes(block_header[header_len - 4..].try_into().expect("four trailing bytes"));
-        if crate::utils::crc32::checksum(&block_header[..header_len - 4]) != stored {
-            return Err(Error::malformed("xz block header checksum does not match"));
-        }
-
-        let block = BlockHeader::parse(&block_header[1..header_len - 4])?;
-
-        let available = input.len();
-        let packed = block.compressed_size.unwrap_or(available as u64) as usize;
-        if packed > available {
-            return Err(Error::malformed("xz block claims more data than the stream holds"));
-        }
-
-        let (body, rest) = input.split_at(packed);
-        let produced = block.decode(body, block.uncompressed_size)?;
-
-        if let Some(want) = block.uncompressed_size
-            && produced.len() as u64 != want
-        {
-            return Err(Error::malformed(format!("xz block produced {} bytes, not the {want} its header declared", produced.len())));
-        }
-
-        let mut checker = Checker::new(check);
-        checker.update(&produced);
-        out.extend_from_slice(&produced);
-
-        input = rest;
-
-        let Some(_) = block.compressed_size else { return Ok(None) };
-
-        let padding = (4 - (packed % 4)) % 4;
-        if input.len() < padding + check.len() {
-            return Err(Error::malformed("xz block ends before its integrity check"));
-        }
-        if input[..padding].iter().any(|&b| b != 0) {
-            return Err(Error::malformed("xz block padding is not zero"));
-        }
-        checker.verify(&input[padding..padding + check.len()])?;
-        input = &input[padding + check.len()..];
-    }
-
-    Ok(Some(verify_tail(input, &header[6..8])?))
-}
-
-fn verify_tail<'a>(input: &'a [u8], stream_flags: &[u8]) -> Result<&'a [u8]> {
-    let mut cursor = input;
-    let records = varint(&mut cursor)?;
-    for _ in 0..records {
-        varint(&mut cursor)?;
-        varint(&mut cursor)?;
-    }
-
-    let consumed = input.len() - cursor.len() + 1;
-    let padding = (4 - (consumed % 4)) % 4;
-    if cursor.len() < padding + 4 {
-        return Err(Error::malformed("xz index ends before its checksum"));
-    }
-    let cursor = &cursor[padding + 4..];
-
-    if cursor.len() < 12 {
-        return Err(Error::malformed("xz stream ends before its footer"));
-    }
-    let footer = &cursor[..12];
-    if footer[10..12] != FOOTER_MAGIC {
-        return Err(Error::malformed("xz stream footer has the wrong magic bytes"));
-    }
-    let stored = u32::from_le_bytes(footer[..4].try_into().expect("four bytes"));
-    if crate::utils::crc32::checksum(&footer[4..10]) != stored {
-        return Err(Error::malformed("xz stream footer checksum does not match"));
-    }
-    if footer[8..10] != *stream_flags {
-        return Err(Error::malformed("xz stream footer flags disagree with the header; the stream was spliced"));
-    }
-
-    Ok(&cursor[12..])
+    let mut out = Vec::with_capacity(crate::utils::limits::prealloc(size_hint as u64));
+    Reader::new(data, 0).read_to_end(&mut out)?;
+    Ok(out)
 }
 
 struct BlockHeader {
@@ -283,24 +165,6 @@ impl BlockHeader {
 
         Ok(BlockHeader { compressed_size, uncompressed_size, filters })
     }
-
-    fn decode(&self, data: &[u8], size_hint: Option<u64>) -> Result<Vec<u8>> {
-        let (compressor_id, compressor_props) = self.filters.last().ok_or_else(|| Error::malformed("xz block declares no filters"))?;
-
-        if *compressor_id != bcj::LZMA2 {
-            return Err(Error::Unsupported(Unsupported::Other("an xz block whose final filter is not LZMA2")));
-        }
-        let dict_byte = *compressor_props.first().ok_or_else(|| Error::malformed("xz LZMA2 filter carries no properties"))?;
-
-        let mut out = Vec::with_capacity(size_hint.unwrap_or(0).min(1 << 26) as usize);
-        Lzma2Decoder::new(data, dictionary_size(dict_byte)?).read_to_end(&mut out)?;
-
-        for (id, props) in self.filters[..self.filters.len() - 1].iter().rev() {
-            bcj::decode(*id, props, &mut out)?;
-        }
-
-        Ok(out)
-    }
 }
 
 struct Counting<R> {
@@ -314,6 +178,21 @@ impl<R: Read> Read for Counting<R> {
         self.count += n as u64;
         Ok(n)
     }
+}
+
+/// Fills as much of `buf` as the input still holds, and says how much that
+/// was.
+fn read_some<R: Read>(input: &mut R, buf: &mut [u8]) -> Result<usize> {
+    let mut filled = 0usize;
+    while filled < buf.len() {
+        match input.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(Error::from(e)),
+        }
+    }
+    Ok(filled)
 }
 
 fn read_exact_or_none<R: Read>(input: &mut R, buf: &mut [u8]) -> Result<bool> {
@@ -450,26 +329,35 @@ pub struct Reader<R> {
     checker: Checker,
     produced: u64,
     declared: Option<u64>,
+    packed: Option<u64>,
+    streams: u64,
 }
 
 impl<R: Read> Reader<R> {
-    pub fn new(inner: R, _size_hint: u64) -> Self { Reader { stage: Stage::Header(Some(inner)), check: Check::None, flags: [0; 2], checker: Checker::None, produced: 0, declared: None } }
+    pub fn new(inner: R, _size_hint: u64) -> Self { Reader { stage: Stage::Header(Some(inner)), check: Check::None, flags: [0; 2], checker: Checker::None, produced: 0, declared: None, packed: None, streams: 0 } }
 
     fn read_stream_header(&mut self, mut inner: R) -> Result<()> {
         let mut header = [0u8; 12];
-        loop {
-            if !read_exact_or_none(&mut inner, &mut header[..4])? {
+        let mut held = 0usize;
+
+        while self.streams > 0 {
+            held = read_some(&mut inner, &mut header[..4])?;
+            if held == 0 {
                 self.stage = Stage::Done;
                 return Ok(());
             }
-            if header[..4] != [0, 0, 0, 0] {
+            if header[..held].iter().any(|&b| b != 0) {
                 break;
+            }
+            if held < 4 {
+                return Err(Error::malformed("xz stream padding is not a multiple of four bytes"));
             }
         }
 
-        if !read_exact_or_none(&mut inner, &mut header[4..])? {
+        if read_some(&mut inner, &mut header[held..])? < header.len() - held {
             return Err(Error::malformed("xz stream is too short to hold its header"));
         }
+        self.streams += 1;
 
         if header[..6] != MAGIC {
             return Err(Error::malformed("not an xz stream: wrong magic bytes"));
@@ -516,6 +404,7 @@ impl<R: Read> Reader<R> {
         self.checker = Checker::new(self.check);
         self.produced = 0;
         self.declared = block.uncompressed_size;
+        self.packed = block.compressed_size;
         self.stage = Stage::Block(Box::new(opened));
         Ok(())
     }
@@ -528,6 +417,11 @@ impl<R: Read> Reader<R> {
         }
 
         let Counting { mut inner, count } = block.into_inner();
+        if let Some(want) = self.packed
+            && count != want
+        {
+            return Err(Error::malformed(format!("xz block holds {count} compressed bytes, not the {want} its header declared")));
+        }
 
         let padding = (4 - (count % 4) as usize) % 4;
         let mut tail = vec![0u8; padding + self.check.len()];
@@ -632,7 +526,7 @@ pub struct SliceReader<R> {
 }
 
 impl<R: Read> SliceReader<R> {
-    pub fn new(inner: R, size_hint: u64) -> Self { SliceReader { inner: Some(inner), out: Vec::new(), read: 0, size_hint: size_hint.min(1 << 30) as usize } }
+    pub fn new(inner: R, size_hint: u64) -> Self { SliceReader { inner: Some(inner), out: Vec::new(), read: 0, size_hint: crate::utils::limits::prealloc(size_hint) } }
 }
 
 impl<R: Read> Read for SliceReader<R> {

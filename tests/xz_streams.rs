@@ -116,6 +116,49 @@ fn a_filter_chain_with_lzma2_in_the_middle_is_refused() {
 }
 
 #[test]
+fn the_one_shot_decoder_reads_every_block_when_none_declares_its_size() {
+    let packed = fixture("three_unsized_blocks.xz");
+    assert_eq!(packed[13] & 0xC0, 0, "the fixture's block headers carry no sizes");
+
+    let plain = common::compressible(3_000);
+    assert!(xz::decompress(&packed, 0).unwrap() == plain, "the one shot stopped short of the last block");
+    assert!(streamed(&packed, 17).unwrap() == plain);
+}
+
+#[test]
+fn the_one_shot_decoder_checks_a_block_that_does_not_declare_its_size() {
+    let mut packed = fixture("three_unsized_blocks.xz");
+
+    let first_check = 12 + 12 + 62 + 2;
+    packed[first_check] ^= 0x01;
+
+    let error = xz::decompress(&packed, 0).expect_err("a wrong CRC-32 should not pass");
+    assert!(error.to_string().contains("integrity check"), "{error}");
+}
+
+#[test]
+fn the_one_shot_decoder_and_the_reader_agree_on_what_is_a_stream() {
+    let good = fixture("three_unsized_blocks.xz");
+
+    let mut twice = good.clone();
+    twice.extend_from_slice(&[0u8; 8]);
+    twice.extend_from_slice(&good);
+    assert_eq!(xz::decompress(&twice, 0).unwrap().len(), 6_000, "two streams with padding between them");
+
+    let mut ragged = good.clone();
+    ragged.extend_from_slice(&[0u8; 3]);
+    let mut led = vec![0u8; 4];
+    led.extend_from_slice(&good);
+    let mut tailed = good.clone();
+    tailed.extend_from_slice(b"junk after the stream");
+
+    for (what, bytes) in [("nothing at all", Vec::new()), ("padding that is not a multiple of four", ragged), ("padding before the first stream", led), ("bytes that are not a stream", tailed), ("half a header", good[..7].to_vec())] {
+        assert!(xz::decompress(&bytes, 0).is_err(), "the one shot accepted {what}");
+        assert!(streamed(&bytes, 64).is_err(), "the reader accepted {what}");
+    }
+}
+
+#[test]
 fn a_tarball_compressed_with_a_branch_filter_lists_and_extracts() {
     if !have("xz") {
         return common::skip("xz");
