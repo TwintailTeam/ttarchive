@@ -160,10 +160,10 @@ fn an_archive_too_far_into_a_file_or_only_a_signature_is_not_found() {
     let archive = dir.join("a.7z");
     Archive::new(&archive).create_from([dir.join("src")]).unwrap();
 
-    let mut far = stub((1 << 20) + 4096);
+    let mut far = stub((1 << 23) + 4096);
     far.extend_from_slice(&std::fs::read(&archive).unwrap());
     let far = dir.write("far.bin", far);
-    assert!(matches!(Archive::new(&far).entries(), Err(ttarchive::Error::UnknownFormat { .. })), "an archive past the first mebibyte was gone looking for");
+    assert!(matches!(Archive::new(&far).entries(), Err(ttarchive::Error::UnknownFormat { .. })), "an archive past the first eight mebibytes was gone looking for");
     assert!(Archive::new(&far).set_type(ttarchive::ArchiveType::SevenZ).entries().is_err());
 
     let decoys = dir.write("decoys.bin", stub(200_000));
@@ -176,6 +176,41 @@ fn an_archive_too_far_into_a_file_or_only_a_signature_is_not_found() {
     cut.extend_from_slice(&whole[..whole.len() - 10]);
     let cut = dir.write("cut.bin", cut);
     assert!(Archive::new(&cut).set_type(ttarchive::ArchiveType::SevenZ).entries().is_err());
+}
+
+#[test]
+fn an_archive_is_looked_for_as_far_into_a_file_as_7zip_looks() {
+    let dir = TempDir::new("7z-sfx-far");
+    dir.write("src/a.txt", b"alpha");
+    dir.write("src/b.txt", common::compressible(40_000));
+    let archive = dir.join("a.7z");
+    Archive::new(&archive).create_from([dir.join("src")]).unwrap();
+    let packed = std::fs::read(&archive).unwrap();
+
+    // 7-Zip finds an archive that starts up to eight mebibytes in, and no
+    // further. The lengths around one mebibyte are where the search moves
+    // from one piece of the file to the next.
+    for (len, found) in [((1usize << 20) - 2, true), (1 << 20, true), ((1 << 20) + 1, true), (3 << 20, true), (1 << 23, true), ((1 << 23) + 1, false)] {
+        let mut file = stub(len);
+        file.extend_from_slice(&packed);
+        let path = dir.write(format!("behind-{len}.bin"), file);
+
+        match Archive::new(&path).entries() {
+            Ok(entries) => {
+                assert!(found, "an archive {len} bytes into a file was found");
+                assert_eq!(entries.iter().filter(|entry| entry.is_file()).count(), 2, "{len} bytes in");
+                let out = dir.join(format!("out-{len}"));
+                Archive::new(&path).extract_to(&out).unwrap_or_else(|e| panic!("{len} bytes in: {e}"));
+                assert_eq!(common::snapshot(&out.join("src")), common::snapshot(&dir.join("src")), "{len} bytes in");
+            }
+            Err(error) => assert!(!found, "an archive {len} bytes into a file was not found: {error}"),
+        }
+
+        if common::have("7zz") {
+            let reads = std::process::Command::new("7zz").arg("t").arg(&path).output().unwrap().status.success();
+            assert_eq!(reads, found, "7zz and this crate disagree about an archive {len} bytes into a file");
+        }
+    }
 }
 
 /// Store the archive's header as one more packed stream and put an encoded

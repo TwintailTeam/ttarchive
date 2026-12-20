@@ -19,9 +19,14 @@ const MAX_HEADER_WRAPPINGS: usize = 4;
 /// How far into a file an archive may begin and still be found.
 ///
 /// A self-extracting archive is a program with the archive after it. 7-Zip's
-/// own modules are a few hundred kilobytes, and this is the distance it looks
-/// too.
-pub const MAX_STUB: u64 = 1 << 20;
+/// own modules are a few hundred kilobytes, but installers built on other
+/// programs run to megabytes, and 7-Zip looks through the first eight
+/// mebibytes of a file for where the archive starts. So does this.
+pub const MAX_STUB: u64 = 1 << 23;
+
+/// How much of a file is held at a time while it is searched for the start
+/// of an archive.
+const SEARCH_PIECE: u64 = 1 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Location {
@@ -171,20 +176,34 @@ fn locate<S: Source>(source: &S) -> Result<(u64, SignatureHeader)> {
         return Ok((0, at_the_start?));
     }
 
-    let window = source.read_at(0, (MAX_STUB + spec::SIGNATURE_HEADER_LEN as u64).min(source.size()))?;
-    let mut from = 1usize;
-    while let Some(found) = window.get(from..).and_then(|rest| rest.windows(spec::SIGNATURE.len()).position(|bytes| bytes == spec::SIGNATURE)) {
-        let at = from + found;
-        if let Some(candidate) = window.get(at..at + spec::SIGNATURE_HEADER_LEN)
-            && let Ok(signature) = SignatureHeader::read(candidate)
-            && signature.header_at().ok().and_then(|header| header.checked_add(signature.next_header_size)).and_then(|end| end.checked_add(at as u64)).is_some_and(|end| end <= source.size())
-        {
-            return Ok((at as u64, signature));
+    let not_found = || at_the_start.err().unwrap_or_else(|| Error::malformed("file does not start with the 7z signature"));
+
+    // The furthest a start header can begin: within the distance searched,
+    // and with room for all of it before the file ends. The file is read a
+    // piece at a time, each running on far enough to hold a signature that
+    // starts in its last bytes.
+    let Some(last) = source.size().checked_sub(spec::SIGNATURE_HEADER_LEN as u64).map(|room| room.min(MAX_STUB)) else { return Err(not_found()) };
+    let overlap = spec::SIGNATURE.len() as u64 - 1;
+    let mut start = 1u64;
+
+    while start <= last {
+        let candidates = SEARCH_PIECE.min(last - start + 1);
+        let piece = source.read_at(start, candidates + overlap)?;
+        let mut from = 0usize;
+
+        while let Some(found) = piece.get(from..).and_then(|rest| rest.windows(spec::SIGNATURE.len()).position(|bytes| bytes == spec::SIGNATURE)) {
+            let at = start + (from + found) as u64;
+            if let Ok(signature) = SignatureHeader::read(&source.read_at(at, spec::SIGNATURE_HEADER_LEN as u64)?)
+                && signature.header_at().ok().and_then(|header| header.checked_add(signature.next_header_size)).and_then(|end| end.checked_add(at)).is_some_and(|end| end <= source.size())
+            {
+                return Ok((at, signature));
+            }
+            from += found + 1;
         }
-        from = at + 1;
+        start += candidates;
     }
 
-    Err(at_the_start.err().unwrap_or_else(|| Error::malformed("file does not start with the 7z signature")))
+    Err(not_found())
 }
 
 /// Whether `path` holds a 7z archive behind something else, as a
