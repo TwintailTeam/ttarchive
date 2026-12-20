@@ -494,14 +494,12 @@ impl<W: Write> DeflateEncoder<W> {
         Ok(self.inner)
     }
 
-    fn emit_ready(&mut self) -> io::Result<()> {
-        while self.pending.len() >= BLOCK_SIZE {
-            let rest = self.pending.split_off(BLOCK_SIZE);
-            let block = std::mem::replace(&mut self.pending, rest);
-            self.blocks.write_block(&block, false, self.level);
-            self.flush_bits()?;
-        }
-        Ok(())
+    fn emit_pending(&mut self) -> io::Result<()> {
+        let block = std::mem::take(&mut self.pending);
+        self.blocks.write_block(&block, false, self.level);
+        self.pending = block;
+        self.pending.clear();
+        self.flush_bits()
     }
 
     fn flush_bits(&mut self) -> io::Result<()> {
@@ -515,9 +513,21 @@ impl<W: Write> DeflateEncoder<W> {
 }
 
 impl<W: Write> Write for DeflateEncoder<W> {
+    /// Take `buf` a block at a time, so that each byte is copied once however
+    /// much arrives in one call.
+    ///
+    /// A full block waits until more input follows it: if none does, `finish`
+    /// can mark it as the last one instead of adding an empty block to say so.
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.pending.extend_from_slice(buf);
-        self.emit_ready()?;
+        let mut rest = buf;
+        while !rest.is_empty() {
+            if self.pending.len() == BLOCK_SIZE {
+                self.emit_pending()?;
+            }
+            let (now, later) = rest.split_at(rest.len().min(BLOCK_SIZE - self.pending.len()));
+            self.pending.extend_from_slice(now);
+            rest = later;
+        }
         Ok(buf.len())
     }
 

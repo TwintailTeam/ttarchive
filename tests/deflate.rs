@@ -485,3 +485,29 @@ fn streaming_encoder_round_trips_every_level_and_chunking() {
         }
     }
 }
+
+#[test]
+fn one_large_write_costs_no_more_than_the_same_bytes_in_small_ones() {
+    use std::time::{Duration, Instant};
+
+    let data: Vec<u8> = (0..64usize << 20).map(|i| (i ^ (i >> 9)) as u8).collect();
+
+    let timed = |piece: usize| {
+        (0..3)
+            .map(|_| {
+                let started = Instant::now();
+                let mut encoder = DeflateEncoder::new(std::io::sink(), Level::None);
+                for part in data.chunks(piece) {
+                    encoder.write_all(part).unwrap();
+                }
+                encoder.finish_inner().unwrap();
+                started.elapsed()
+            })
+            .min()
+            .unwrap()
+    };
+
+    let small = timed(64 << 10);
+    let large = timed(data.len());
+    assert!(large < small * 8 + Duration::from_millis(100), "one 64 MiB write took {large:?} against {small:?} in 64 KiB writes; the encoder is copying what it has not yet compressed once per block");
+}
