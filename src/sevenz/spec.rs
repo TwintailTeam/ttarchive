@@ -114,6 +114,8 @@ pub enum Codec {
     Copy,
     Delta,
     Branch(Branch),
+    /// Swap2 or Swap4: the bytes of every 2 or 4 byte word reversed.
+    Swap(u8),
     Bcj2,
     Lzma,
     Lzma2,
@@ -134,6 +136,8 @@ impl Codec {
         let codec = match id.as_slice() {
             [0x00] => Codec::Copy,
             [0x03] => Codec::Delta,
+            [0x02, 0x03, 0x02] => Codec::Swap(2),
+            [0x02, 0x03, 0x04] => Codec::Swap(4),
             [0x04] | [0x03, 0x03, 0x01, 0x03] => Codec::Branch(Branch::X86),
             [0x05] | [0x03, 0x03, 0x02, 0x05] => Codec::Branch(Branch::Ppc),
             [0x06] | [0x03, 0x03, 0x04, 0x01] => Codec::Branch(Branch::Ia64),
@@ -162,6 +166,8 @@ impl Codec {
         match self {
             Codec::Copy => "Copy",
             Codec::Delta => "Delta",
+            Codec::Swap(2) => "Swap2",
+            Codec::Swap(_) => "Swap4",
             Codec::Branch(Branch::X86) => "BCJ x86",
             Codec::Branch(Branch::Ppc) => "BCJ PPC",
             Codec::Branch(Branch::Ia64) => "BCJ IA64",

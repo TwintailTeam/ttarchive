@@ -103,6 +103,7 @@ fn coder_reader<'a>(coder: &Coder, inputs: Vec<Stream<'a>>, size: u64, context: 
         Codec::Deflate => Ok(Box::new(Limited::new(deflate::InflateReader::new(single(inputs)?), size))),
         Codec::Deflate64 => Ok(Box::new(Limited::new(deflate::InflateReader::deflate64(single(inputs)?), size))),
         Codec::Delta => Ok(Box::new(Filtered::new(single(inputs)?, bcj::DELTA, coder.properties.clone(), size)?)),
+        Codec::Swap(width) => Ok(Box::new(Filtered::new(single(inputs)?, if width == 2 { bcj::SWAP2 } else { bcj::SWAP4 }, Vec::new(), size)?)),
         Codec::Branch(branch) => Ok(Box::new(Filtered::new(single(inputs)?, branch.xz_filter_id(), coder.properties.clone(), size)?)),
         Codec::Bcj2 => {
             if inputs.len() != 4 {

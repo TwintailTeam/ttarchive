@@ -78,12 +78,18 @@ impl Packing {
 pub enum Filter {
     Delta(u16),
     Branch(spec::Branch),
+    /// Reverse the bytes of every 16-bit word, for 16-bit samples and text.
+    Swap2,
+    /// Reverse the bytes of every 32-bit word.
+    Swap4,
 }
 
 impl Filter {
     fn id(self) -> &'static [u8] {
         match self {
             Filter::Delta(_) => &[0x03],
+            Filter::Swap2 => &[0x02, 0x03, 0x02],
+            Filter::Swap4 => &[0x02, 0x03, 0x04],
             Filter::Branch(spec::Branch::X86) => &[0x03, 0x03, 0x01, 0x03],
             Filter::Branch(spec::Branch::Ppc) => &[0x03, 0x03, 0x02, 0x05],
             Filter::Branch(spec::Branch::Ia64) => &[0x03, 0x03, 0x04, 0x01],
@@ -98,14 +104,14 @@ impl Filter {
     fn properties(self) -> Vec<u8> {
         match self {
             Filter::Delta(distance) => vec![(distance.saturating_sub(1)) as u8],
-            Filter::Branch(_) => Vec::new(),
+            Filter::Branch(_) | Filter::Swap2 | Filter::Swap4 => Vec::new(),
         }
     }
 
     fn is_valid(self) -> bool {
         match self {
             Filter::Delta(distance) => (1..=256).contains(&distance),
-            Filter::Branch(_) => true,
+            Filter::Branch(_) | Filter::Swap2 | Filter::Swap4 => true,
         }
     }
 
@@ -113,6 +119,8 @@ impl Filter {
         match self {
             Filter::Delta(_) => bcj::encode(bcj::DELTA, &self.properties(), data),
             Filter::Branch(branch) => bcj::encode(branch.xz_filter_id(), &[], data),
+            Filter::Swap2 => bcj::encode(bcj::SWAP2, &[], data),
+            Filter::Swap4 => bcj::encode(bcj::SWAP4, &[], data),
         }
     }
 }

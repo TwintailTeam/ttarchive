@@ -13,6 +13,11 @@ pub const ARM64: u64 = 0x0A;
 pub const RISCV: u64 = 0x0B;
 pub const LZMA2: u64 = 0x21;
 
+/// 7z's byte-order filters, which xz does not have. Their numbers here have
+/// the top bit set, which no filter id an xz block can spell out has.
+pub const SWAP2: u64 = (1 << 63) | 2;
+pub const SWAP4: u64 = (1 << 63) | 4;
+
 pub fn decode(id: u64, props: &[u8], data: &mut [u8]) -> Result<()> { convert(id, props, data, Way::Decode) }
 
 pub fn encode(id: u64, props: &[u8], data: &mut [u8]) -> Result<()> { convert(id, props, data, Way::Encode) }
@@ -23,6 +28,8 @@ pub const fn reserve(id: u64) -> usize {
         IA64 => 16,
         RISCV => 8,
         DELTA => 0,
+        SWAP2 => 1,
+        SWAP4 => 3,
         _ => 4,
     }
 }
@@ -48,6 +55,7 @@ impl Converter {
                 distance_of(properties)?;
                 0
             }
+            SWAP2 | SWAP4 => 0,
             other => start_offset(properties, alignment(other)?)?,
         };
 
@@ -75,6 +83,8 @@ impl Converter {
                 Way::Decode => riscv_decode(data, self.position),
                 Way::Encode => riscv_encode(data, self.position),
             },
+            SWAP2 => swap(data, 2),
+            SWAP4 => swap(data, 4),
             LZMA2 => return Err(Error::malformed("a filter chain places LZMA2 before its end")),
             _ => return Err(Error::Unsupported(Unsupported::Other("a filter this build does not know"))),
         };
@@ -207,9 +217,24 @@ fn convert(id: u64, props: &[u8], data: &mut [u8], way: Way) -> Result<()> {
             };
             Ok(())
         }
+        SWAP2 | SWAP4 => {
+            swap(data, if id == SWAP2 { 2 } else { 4 });
+            Ok(())
+        }
         LZMA2 => Err(Error::malformed("xz block places LZMA2 before the end of its filter chain")),
         _ => Err(Error::Unsupported(Unsupported::Other("an xz block using an unassigned filter"))),
     }
+}
+
+/// Reverse the bytes of every whole `width`-byte word, and say how many
+/// bytes that covered. Undoing it is doing it again. What is left over at
+/// the very end of the data, short of a word, is stored as it is.
+fn swap(data: &mut [u8], width: usize) -> usize {
+    let whole = data.len() / width * width;
+    for word in data[..whole].chunks_exact_mut(width) {
+        word.reverse();
+    }
+    whole
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

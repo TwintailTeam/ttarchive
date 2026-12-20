@@ -245,7 +245,7 @@ fn a_filtered_folder_round_trips_through_our_own_reader() {
     let dir = TempDir::new("sz-w-filter");
     let code = common::machine_code();
 
-    let filters = [Filter::Branch(Branch::X86), Filter::Branch(Branch::Ppc), Filter::Branch(Branch::Ia64), Filter::Branch(Branch::Arm), Filter::Branch(Branch::ArmThumb), Filter::Branch(Branch::Sparc), Filter::Branch(Branch::Arm64), Filter::Branch(Branch::RiscV), Filter::Delta(1), Filter::Delta(4), Filter::Delta(256)];
+    let filters = [Filter::Branch(Branch::X86), Filter::Branch(Branch::Ppc), Filter::Branch(Branch::Ia64), Filter::Branch(Branch::Arm), Filter::Branch(Branch::ArmThumb), Filter::Branch(Branch::Sparc), Filter::Branch(Branch::Arm64), Filter::Branch(Branch::RiscV), Filter::Delta(1), Filter::Delta(4), Filter::Delta(256), Filter::Swap2, Filter::Swap4];
 
     for (index, filter) in filters.into_iter().enumerate() {
         let path = dir.join(format!("filtered-{index}.7z"));
@@ -296,7 +296,7 @@ fn the_cli_accepts_a_filtered_folder() {
     let dir = TempDir::new("sz-w-filter-cli");
     let code = common::machine_code();
 
-    for (index, (filter, expected)) in [(Filter::Branch(Branch::X86), "BCJ"), (Filter::Branch(Branch::Arm64), "ARM64"), (Filter::Branch(Branch::RiscV), "RISCV"), (Filter::Branch(Branch::Sparc), "SPARC"), (Filter::Delta(4), "Delta")].into_iter().enumerate() {
+    for (index, (filter, expected)) in [(Filter::Branch(Branch::X86), "BCJ"), (Filter::Branch(Branch::Arm64), "ARM64"), (Filter::Branch(Branch::RiscV), "RISCV"), (Filter::Branch(Branch::Sparc), "SPARC"), (Filter::Delta(4), "Delta"), (Filter::Swap2, "Swap2"), (Filter::Swap4, "Swap4")].into_iter().enumerate() {
         let name = format!("filtered-{index}.7z");
         write_one(&dir.join(&name), "code.bin", &code, Options { filter: Some(filter), ..Options::default() });
 
@@ -311,6 +311,30 @@ fn the_cli_accepts_a_filtered_folder() {
         let (ok, text) = run_7z(dir.path(), &["x", "-y", &format!("-o{out}"), &name]);
         assert!(ok, "7z x failed for {expected}:\n{text}");
         assert_eq!(std::fs::read(dir.join(&out).join("code.bin")).unwrap(), code, "{expected}");
+    }
+}
+
+#[test]
+fn a_folder_the_cli_wrote_with_a_byte_swapping_filter_is_read() {
+    if !have("7z") {
+        return skip("7z");
+    }
+
+    let dir = TempDir::new("sz-w-swap-cli");
+    // Odd lengths leave a tail shorter than a word, which is stored as it is.
+    for (len, filter) in [(40_001usize, "Swap2"), (40_003, "Swap4"), (3, "Swap4"), (1, "Swap2")] {
+        let name = format!("{filter}-{len}");
+        let data: Vec<u8> = (0..len).map(|index| (index * 7 + index / 256) as u8).collect();
+        dir.write(format!("{name}.bin"), &data);
+
+        let (ok, text) = run_7z(dir.path(), &["a", &format!("-m0={filter}"), "-m1=LZMA2", &format!("{name}.7z"), &format!("{name}.bin")]);
+        assert!(ok, "{text}");
+
+        let reader = SevenZReader::open(dir.join(format!("{name}.7z"))).unwrap();
+        let location = reader.locations().unwrap().remove(0);
+        let mut back = Vec::new();
+        reader.entry_reader(&location).unwrap().read_to_end(&mut back).unwrap();
+        assert!(back == data, "{name} came back different");
     }
 }
 
