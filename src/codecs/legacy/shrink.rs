@@ -1,5 +1,7 @@
+use std::io::{self, Read};
+
 use crate::codecs::legacy::bits::BitReader;
-use crate::utils::error::{Error, Result};
+use crate::utils::error::Error;
 
 const MIN_CODE_BITS: u32 = 9;
 const MAX_CODE_BITS: u32 = 13;
@@ -10,22 +12,26 @@ const FIRST_FREE: usize = 257;
 const FREE: u16 = u16::MAX;
 const ROOT: u16 = u16::MAX - 1;
 
+/// Room for the longest string the table can hold and one byte more.
+const PIECE: usize = TABLE_SIZE + 2;
+
 struct Table {
-    parent: Vec<u16>,
-    value: Vec<u8>,
+    parent: Box<[u16; TABLE_SIZE]>,
+    value: Box<[u8; TABLE_SIZE]>,
+    is_prefix: Box<[bool; TABLE_SIZE]>,
     next: usize,
 }
 
 impl Table {
     fn new() -> Self {
-        let mut parent = vec![FREE; TABLE_SIZE];
-        let mut value = vec![0u8; TABLE_SIZE];
+        let mut parent = Box::new([FREE; TABLE_SIZE]);
+        let mut value = Box::new([0u8; TABLE_SIZE]);
         for (code, slot) in parent.iter_mut().enumerate().take(256) {
             *slot = ROOT;
             value[code] = code as u8;
         }
         parent[ESCAPE as usize] = ROOT;
-        Table { parent, value, next: FIRST_FREE }
+        Table { parent, value, is_prefix: Box::new([false; TABLE_SIZE]), next: FIRST_FREE }
     }
 
     fn allocate(&mut self, parent: u16, value: u8) {
@@ -40,96 +46,131 @@ impl Table {
     }
 
     fn partial_clear(&mut self) {
-        let mut is_prefix = vec![false; TABLE_SIZE];
+        self.is_prefix.fill(false);
         for &parent in &self.parent[FIRST_FREE..TABLE_SIZE] {
             if parent != FREE && parent != ROOT {
-                is_prefix[parent as usize] = true;
+                self.is_prefix[parent as usize] = true;
             }
         }
 
-        for (code, &prefix) in is_prefix.iter().enumerate().take(TABLE_SIZE).skip(FIRST_FREE) {
-            if !prefix {
+        for code in FIRST_FREE..TABLE_SIZE {
+            if !self.is_prefix[code] {
                 self.parent[code] = FREE;
             }
         }
         self.next = FIRST_FREE;
     }
 
-    fn expand(&self, code: u16, out: &mut Vec<u8>) -> Result<u8> {
-        let start = out.len();
-        let mut current = code;
+    /// Write the string `code` stands for so that it ends just before `end`
+    /// in `out`, and return where it starts.
+    ///
+    /// A string is found last byte first, each code naming the byte it adds
+    /// to its parent's string, so it is written backwards from its end. The
+    /// longest a table can hold is shorter than `out`; one that will not fit
+    /// goes round in a circle.
+    fn expand(&self, code: u16, out: &mut [u8; PIECE], end: usize) -> io::Result<usize> {
+        let mut at = end;
+        let mut current = code as usize;
 
-        for _ in 0..=TABLE_SIZE {
-            match self.parent[current as usize] {
-                FREE => return Err(Error::malformed("shrink code refers to an empty table slot")),
-                ROOT => {
-                    out.push(self.value[current as usize]);
-                    out[start..].reverse();
-                    return Ok(out[start]);
-                }
-                parent => {
-                    out.push(self.value[current as usize]);
-                    current = parent;
-                }
+        while at > 0 {
+            let parent = self.parent[current];
+            if parent == FREE {
+                return Err(Error::malformed("shrink code refers to an empty table slot").into());
             }
+            at -= 1;
+            out[at] = self.value[current];
+            if parent == ROOT {
+                return Ok(at);
+            }
+            current = parent as usize;
         }
 
-        Err(Error::malformed("shrink dictionary contains a cycle"))
+        Err(Error::malformed("shrink dictionary contains a cycle").into())
     }
 }
 
-pub(crate) fn decompress(data: &[u8], cap: usize, size_hint: usize) -> Result<Vec<u8>> {
-    let mut bits = BitReader::new(data);
-    let mut table = Table::new();
-    let mut out = Vec::with_capacity(size_hint.min(cap));
-    let mut code_bits = MIN_CODE_BITS;
+/// Shrink, decoded a code at a time: the table of 8,192 strings and the one
+/// string being handed out are all it holds.
+pub(crate) struct Decoder<R> {
+    pub(crate) bits: BitReader<R>,
+    table: Table,
+    code_bits: u32,
+    previous: Option<u16>,
+    /// The string of the code decoded last, which ends where this does, and
+    /// where the part of it that has not gone out yet begins.
+    piece: Box<[u8; PIECE]>,
+    from: usize,
+    ended: bool,
+}
 
-    if cap == 0 {
-        return Ok(out);
-    }
-    let Some(first) = bits.bits(code_bits) else { return Ok(out) };
-    let mut previous = first as u16;
-    if previous >= 256 {
-        return Err(Error::malformed("shrink stream does not begin with a literal"));
-    }
-    out.push(previous as u8);
+impl<R: Read> Decoder<R> {
+    pub(crate) fn new(input: R) -> Self { Decoder { bits: BitReader::new(input), table: Table::new(), code_bits: MIN_CODE_BITS, previous: None, piece: Box::new([0u8; PIECE]), from: PIECE, ended: false } }
 
-    let mut piece = Vec::new();
+    /// Decode into `buf` until it is full or the stream has no more codes.
+    pub(crate) fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let mut filled = 0usize;
 
-    while out.len() < cap {
-        let Some(raw) = bits.bits(code_bits) else { break };
-        let code = raw as u16;
-
-        if code == ESCAPE {
-            match bits.bits(code_bits) {
-                Some(1) => {
-                    code_bits += 1;
-                    if code_bits > MAX_CODE_BITS {
-                        return Err(Error::malformed("shrink stream widens codes past 13 bits"));
+        loop {
+            if self.from < PIECE {
+                let count = (PIECE - self.from).min(buf.len() - filled);
+                if count <= 8 {
+                    // Most strings are a few bytes, less than a call to copy them costs.
+                    for (slot, &byte) in buf[filled..filled + count].iter_mut().zip(&self.piece[self.from..self.from + count]) {
+                        *slot = byte;
                     }
+                } else {
+                    buf[filled..filled + count].copy_from_slice(&self.piece[self.from..self.from + count]);
                 }
-                Some(2) => table.partial_clear(),
-                Some(other) => {
-                    return Err(Error::malformed(format!("unknown shrink control code {other}")));
-                }
-                None => break,
+                self.from += count;
+                filled += count;
             }
-            continue;
+            if filled == buf.len() || self.ended {
+                return Ok(filled);
+            }
+
+            let Some(raw) = self.bits.bits(self.code_bits)? else {
+                self.ended = true;
+                continue;
+            };
+            let code = raw as u16;
+
+            let Some(previous) = self.previous else {
+                if code >= 256 {
+                    return Err(Error::malformed("shrink stream does not begin with a literal").into());
+                }
+                self.previous = Some(code);
+                self.piece[PIECE - 1] = code as u8;
+                self.from = PIECE - 1;
+                continue;
+            };
+
+            if code == ESCAPE {
+                match self.bits.bits(self.code_bits)? {
+                    Some(1) => {
+                        if self.code_bits == MAX_CODE_BITS {
+                            return Err(Error::malformed("shrink stream widens codes past 13 bits").into());
+                        }
+                        self.code_bits += 1;
+                    }
+                    Some(2) => self.table.partial_clear(),
+                    Some(other) => return Err(Error::malformed(format!("unknown shrink control code {other}")).into()),
+                    None => self.ended = true,
+                }
+                continue;
+            }
+
+            // A code the table does not have yet is the one about to be
+            // added: the last string again, and its own first byte after it.
+            self.from = if self.table.parent[code as usize] == FREE {
+                let from = self.table.expand(previous, &mut self.piece, PIECE - 1)?;
+                self.piece[PIECE - 1] = self.piece[from];
+                from
+            } else {
+                self.table.expand(code, &mut self.piece, PIECE)?
+            };
+
+            self.table.allocate(previous, self.piece[self.from]);
+            self.previous = Some(code);
         }
-
-        piece.clear();
-        let first_byte = if table.parent[code as usize] == FREE {
-            let f = table.expand(previous, &mut piece)?;
-            piece.push(f);
-            f
-        } else {
-            table.expand(code, &mut piece)?
-        };
-
-        out.extend_from_slice(&piece[..piece.len().min(cap - out.len())]);
-        table.allocate(previous, first_byte);
-        previous = code;
     }
-
-    Ok(out)
 }

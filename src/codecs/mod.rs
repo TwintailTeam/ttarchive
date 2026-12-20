@@ -151,17 +151,6 @@ pub fn decoder<'a, R: Read + 'a>(method: Method, input: R, uncompressed_size: u6
 /// A decoder for one ZIP entry that sets aside no more than `limit` on the
 /// entry's say-so.
 pub fn decoder_within<'a, R: Read + 'a>(method: Method, input: R, uncompressed_size: u64, flags: u16, limit: limits::MemoryLimit) -> Result<Box<dyn Read + 'a>> {
-    if matches!(method, Method::Shrink | Method::Reduce(_) | Method::Implode) {
-        // The methods of PKZIP 1 are decoded whole, in memory: the packed
-        // bytes, what they unpack to, and for Reduce a stage between the two.
-        limit.allow(uncompressed_size, "an entry in one of the ZIP methods older than deflate, which are unpacked in memory")?;
-        let mut raw = Vec::new();
-        let mut input = input;
-        input.read_to_end(&mut raw)?;
-        limit.allow(uncompressed_size.saturating_mul(3).saturating_add(raw.len() as u64), "an entry in one of the ZIP methods older than deflate, which are unpacked in memory")?;
-        return Ok(Box::new(std::io::Cursor::new(legacy::decompress_exact(method, &raw, flags, uncompressed_size)?)));
-    }
-
     Ok(match method {
         Method::Store => Box::new(input),
         Method::Deflate => Box::new(deflate::InflateReader::new(input)),
@@ -187,7 +176,10 @@ pub fn decoder_within<'a, R: Read + 'a>(method: Method, input: R, uncompressed_s
             })
         }
         Method::Ppmd => Box::new(ppmd::i::Reader::new(input, uncompressed_size).within(limit)),
-        Method::Shrink | Method::Reduce(_) | Method::Implode => unreachable!("legacy methods return early"),
+        // The methods of PKZIP 1 hold a fixed few hundred kilobytes whatever
+        // the entry says of itself, so there is nothing here for the limit to
+        // weigh.
+        Method::Shrink | Method::Reduce(_) | Method::Implode => Box::new(legacy::Reader::exact(method, input, flags, uncompressed_size)?),
     })
 }
 

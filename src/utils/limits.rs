@@ -7,10 +7,10 @@ pub const MAX_CODEC_MEMORY: u32 = 1 << 30;
 /// How much memory an archive may make a reader set aside.
 ///
 /// An archive dictates the size of several things a reader must hold: a
-/// decoder's dictionary or model, the decoded header of a 7z, the buffer a
-/// legacy ZIP method works in. A few bytes of crafted archive can ask for
-/// gigabytes, so each such request is checked against this limit first and
-/// refused with [`Error::MemoryLimit`] when it is over.
+/// decoder's dictionary or model, the decoded header of a 7z, the map of a
+/// sparse file. A few bytes of crafted archive can ask for gigabytes, so each
+/// such request is checked against this limit first and refused with
+/// [`Error::MemoryLimit`] when it is over.
 ///
 /// The limit covers one piece of work at a time: one decoder, or one header.
 /// Entries decoded on several threads at once are each allowed it.

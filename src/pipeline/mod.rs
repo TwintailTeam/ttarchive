@@ -174,8 +174,8 @@ pub struct ExtractOptions {
     /// one piece of work. 1 GiB by default; `None` removes the limit.
     ///
     /// An archive dictates the size of a decoder's dictionary or model, of the
-    /// decoded header of a 7z, and of the buffer a legacy ZIP method works in,
-    /// so a few crafted bytes can ask for gigabytes. A request over the limit
+    /// decoded header of a 7z, and of the map of a sparse file, so a few
+    /// crafted bytes can ask for gigabytes. A request over the limit
     /// fails with [`crate::Error::MemoryLimit`] before anything is set aside.
     ///
     /// The limit is per decoder and per header, not a total: entries decoded
