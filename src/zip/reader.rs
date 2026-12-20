@@ -198,11 +198,15 @@ impl Read for EntryReader<'_> {
     }
 }
 
-pub fn read_range<R: Read + Seek>(source: R, range: &EntryRange, name: &str, out: &mut impl std::io::Write, reporter: &Reporter, buffer: &mut [u8], password: Option<&Password>) -> Result<()> {
+pub fn read_range<R: Read + Seek>(source: R, range: &EntryRange, name: &str, out: &mut impl std::io::Write, reporter: &Reporter, buffer: &mut [u8], password: Option<&Password>) -> Result<()> { read_range_within(source, range, name, out, reporter, buffer, password, crate::utils::limits::MemoryLimit::default()) }
+
+/// [`read_range`], with the memory its decoder may set aside held to `limit`.
+#[allow(clippy::too_many_arguments)]
+pub fn read_range_within<R: Read + Seek>(source: R, range: &EntryRange, name: &str, out: &mut impl std::io::Write, reporter: &Reporter, buffer: &mut [u8], password: Option<&Password>, limit: crate::utils::limits::MemoryLimit) -> Result<()> {
     let method = Method::from_code(range.method_code)?;
     let section = SectionReader::new(source, range.offset, range.compressed_size)?;
     let plain = open_decrypted(section, range, password)?;
-    let mut decoded = CrcReader::new(codecs::decoder(method, plain, range.uncompressed_size, range.flags)?);
+    let mut decoded = CrcReader::new(codecs::decoder_within(method, plain, range.uncompressed_size, range.flags, limit)?);
 
     let mut written = 0u64;
     loop {

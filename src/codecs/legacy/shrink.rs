@@ -78,12 +78,15 @@ impl Table {
     }
 }
 
-pub(crate) fn decompress(data: &[u8], size_hint: usize) -> Result<Vec<u8>> {
+pub(crate) fn decompress(data: &[u8], cap: usize, size_hint: usize) -> Result<Vec<u8>> {
     let mut bits = BitReader::new(data);
     let mut table = Table::new();
-    let mut out = Vec::with_capacity(size_hint);
+    let mut out = Vec::with_capacity(size_hint.min(cap));
     let mut code_bits = MIN_CODE_BITS;
 
+    if cap == 0 {
+        return Ok(out);
+    }
     let Some(first) = bits.bits(code_bits) else { return Ok(out) };
     let mut previous = first as u16;
     if previous >= 256 {
@@ -93,7 +96,8 @@ pub(crate) fn decompress(data: &[u8], size_hint: usize) -> Result<Vec<u8>> {
 
     let mut piece = Vec::new();
 
-    while let Some(raw) = bits.bits(code_bits) {
+    while out.len() < cap {
+        let Some(raw) = bits.bits(code_bits) else { break };
         let code = raw as u16;
 
         if code == ESCAPE {
@@ -122,7 +126,7 @@ pub(crate) fn decompress(data: &[u8], size_hint: usize) -> Result<Vec<u8>> {
             table.expand(code, &mut piece)?
         };
 
-        out.extend_from_slice(&piece);
+        out.extend_from_slice(&piece[..piece.len().min(cap - out.len())]);
         table.allocate(previous, first_byte);
         previous = code;
     }

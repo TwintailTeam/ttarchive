@@ -15,7 +15,7 @@ fn index_bits(set_size: usize) -> u32 {
     }
 }
 
-fn expand_followers(data: &[u8]) -> Result<Vec<u8>> {
+fn expand_followers(data: &[u8], cap: usize) -> Result<Vec<u8>> {
     let mut bits = BitReader::new(data);
 
     let mut sets: Vec<Vec<u8>> = vec![Vec::new(); 256];
@@ -31,10 +31,13 @@ fn expand_followers(data: &[u8]) -> Result<Vec<u8>> {
         sets[value] = set;
     }
 
+    // A byte of output takes at most two bytes of this stream (an escaped
+    // 0x90), so the output's size bounds how much of it is worth expanding.
+    let enough = cap.saturating_mul(2);
     let mut out = Vec::new();
     let mut last = 0u8;
 
-    loop {
+    while out.len() < enough {
         let set = &sets[last as usize];
         let byte = if set.is_empty() {
             match bits.bits(8) {
@@ -63,11 +66,11 @@ fn expand_followers(data: &[u8]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-fn expand_pairs(data: &[u8], factor: usize, expected: usize) -> Result<Vec<u8>> {
-    let mut out = Vec::with_capacity(expected);
+fn expand_pairs(data: &[u8], factor: usize, cap: usize, size_hint: usize) -> Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(size_hint.min(cap));
     let mut i = 0usize;
 
-    while i < data.len() {
+    while i < data.len() && out.len() < cap {
         let byte = data[i];
         i += 1;
 
@@ -96,7 +99,7 @@ fn expand_pairs(data: &[u8], factor: usize, expected: usize) -> Result<Vec<u8>> 
         let high = (control as u32 >> DISTANCE_SHIFT[factor]) & DISTANCE_MASK[factor];
         let distance = ((high << 8) | low as u32) as usize + 1;
 
-        for _ in 0..length {
+        for _ in 0..length.min(cap - out.len()) {
             let byte = if distance > out.len() { 0 } else { out[out.len() - distance] };
             out.push(byte);
         }
@@ -105,12 +108,12 @@ fn expand_pairs(data: &[u8], factor: usize, expected: usize) -> Result<Vec<u8>> 
     Ok(out)
 }
 
-pub(crate) fn decompress(data: &[u8], method: u16, size_hint: usize) -> Result<Vec<u8>> {
+pub(crate) fn decompress(data: &[u8], method: u16, cap: usize, size_hint: usize) -> Result<Vec<u8>> {
     let factor = match method {
         2..=5 => (method - 1) as usize,
         other => return Err(Error::malformed(format!("method {other} is not one of the reduce methods"))),
     };
 
-    let intermediate = expand_followers(data)?;
-    expand_pairs(&intermediate, factor, size_hint)
+    let intermediate = expand_followers(data, cap)?;
+    expand_pairs(&intermediate, factor, cap, size_hint)
 }

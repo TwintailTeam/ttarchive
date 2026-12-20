@@ -74,7 +74,7 @@ pub fn extract(archive: &Path, dest: &Path, options: &ExtractOptions, reporter: 
 
         let out = crate::utils::io::create(&target)?;
         let mut out = stopper.watch(BufWriter::with_capacity(COPY_BUF, out));
-        if let Err(error) = crate::zip::reader::read_range(&mut *source, &item.range, &item.name, &mut out, reporter, buffer, options.password.as_ref()) {
+        if let Err(error) = crate::zip::reader::read_range_within(&mut *source, &item.range, &item.name, &mut out, reporter, buffer, options.password.as_ref(), options.memory()) {
             drop(out);
             if error.condemns_output() {
                 let _ = std::fs::remove_file(&target);
@@ -107,7 +107,7 @@ pub fn extract(archive: &Path, dest: &Path, options: &ExtractOptions, reporter: 
 
             crate::utils::limits::link_target(item.range.uncompressed_size, &item.name)?;
             let mut link_bytes = Vec::new();
-            crate::zip::reader::read_range(&mut source, &item.range, &item.name, &mut link_bytes, reporter, &mut buffer, options.password.as_ref())?;
+            crate::zip::reader::read_range_within(&mut source, &item.range, &item.name, &mut link_bytes, reporter, &mut buffer, options.password.as_ref(), options.memory())?;
 
             let link_target = String::from_utf8_lossy(&link_bytes).into_owned();
 

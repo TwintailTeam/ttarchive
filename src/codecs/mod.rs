@@ -146,13 +146,20 @@ impl Level {
     }
 }
 
-pub fn decoder<'a, R: Read + 'a>(method: Method, input: R, uncompressed_size: u64, flags: u16) -> Result<Box<dyn Read + 'a>> {
+pub fn decoder<'a, R: Read + 'a>(method: Method, input: R, uncompressed_size: u64, flags: u16) -> Result<Box<dyn Read + 'a>> { decoder_within(method, input, uncompressed_size, flags, limits::MemoryLimit::default()) }
+
+/// A decoder for one ZIP entry that sets aside no more than `limit` on the
+/// entry's say-so.
+pub fn decoder_within<'a, R: Read + 'a>(method: Method, input: R, uncompressed_size: u64, flags: u16, limit: limits::MemoryLimit) -> Result<Box<dyn Read + 'a>> {
     if matches!(method, Method::Shrink | Method::Reduce(_) | Method::Implode) {
+        // The methods of PKZIP 1 are decoded whole, in memory: the packed
+        // bytes, what they unpack to, and for Reduce a stage between the two.
+        limit.allow(uncompressed_size, "an entry in one of the ZIP methods older than deflate, which are unpacked in memory")?;
         let mut raw = Vec::new();
         let mut input = input;
         input.read_to_end(&mut raw)?;
-        let hint = limits::prealloc(uncompressed_size);
-        return Ok(Box::new(std::io::Cursor::new(legacy::decompress(method, &raw, flags, hint)?)));
+        limit.allow(uncompressed_size.saturating_mul(3).saturating_add(raw.len() as u64), "an entry in one of the ZIP methods older than deflate, which are unpacked in memory")?;
+        return Ok(Box::new(std::io::Cursor::new(legacy::decompress_exact(method, &raw, flags, uncompressed_size)?)));
     }
 
     Ok(match method {

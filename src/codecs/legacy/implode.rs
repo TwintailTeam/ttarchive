@@ -76,7 +76,7 @@ impl Tree {
     }
 }
 
-pub(crate) fn decompress(data: &[u8], flags: u16, size_hint: usize) -> Result<Vec<u8>> {
+pub(crate) fn decompress(data: &[u8], flags: u16, cap: usize, size_hint: usize) -> Result<Vec<u8>> {
     let large = flags & FLAG_LARGE_DICTIONARY != 0;
     let literal_tree = flags & FLAG_LITERAL_TREE != 0;
 
@@ -98,9 +98,10 @@ pub(crate) fn decompress(data: &[u8], flags: u16, size_hint: usize) -> Result<Ve
     offset += used;
 
     let mut bits = BitReader::new(&data[offset..]);
-    let mut out = Vec::with_capacity(size_hint);
+    let mut out = Vec::with_capacity(size_hint.min(cap));
 
-    while let Some(is_literal) = bits.bit() {
+    while out.len() < cap {
+        let Some(is_literal) = bits.bit() else { break };
         if is_literal == 1 {
             let byte = match &literals {
                 Some(tree) => match tree.decode(&mut bits) {
@@ -127,13 +128,11 @@ pub(crate) fn decompress(data: &[u8], flags: u16, size_hint: usize) -> Result<Ve
         }
         length += min_length;
 
-        if distance > out.len() {
-            return Err(Error::malformed(format!("implode match reaches {distance} bytes back, past the {} produced", out.len())));
-        }
-
-        let start = out.len() - distance;
-        for source in start..start + length {
-            let byte = out[source];
+        // PKZIP's sliding window started out full of zeros, so a match that
+        // reaches back past the first byte copies zeros from there. unzip and
+        // 7-Zip do the same.
+        for _ in 0..length.min(cap - out.len()) {
+            let byte = if distance > out.len() { 0 } else { out[out.len() - distance] };
             out.push(byte);
         }
     }
