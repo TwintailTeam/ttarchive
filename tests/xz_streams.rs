@@ -323,6 +323,39 @@ fn an_xz_block_is_held_to_the_sizes_its_header_declares() {
 }
 
 #[test]
+fn an_xz_reader_can_be_told_how_large_a_dictionary_to_accept() {
+    let packed = fixture("three_unsized_blocks.xz");
+    assert_eq!(&packed[14..17], [0x21, 0x01, 0x00], "the fixture's blocks use the smallest dictionary, 4 KiB");
+
+    let mut out = Vec::new();
+    xz::Reader::new(packed.as_slice(), 0).limit_dictionary(4_096).read_to_end(&mut out).expect("a 4 KiB dictionary is within a 4 KiB limit");
+    assert!(out == common::compressible(3_000));
+
+    let error = xz::Reader::new(packed.as_slice(), 0).limit_dictionary(4_095).read_to_end(&mut Vec::new()).expect_err("a 4 KiB dictionary is past the limit");
+    assert!(error.to_string().contains("this reader allows"), "{error}");
+}
+
+#[test]
+fn an_xz_block_may_declare_the_largest_dictionary_the_format_has() {
+    let mut packed = fixture("three_unsized_blocks.xz");
+
+    for byte in [31u8, 37, 40] {
+        for block in 0..3 {
+            let header = 12 + block * 80;
+            packed[header + 4] = byte;
+            let crc = crc32(&packed[header..header + 8]);
+            packed[header + 8..header + 12].copy_from_slice(&crc);
+        }
+        assert!(xz::decompress(&packed, 0).unwrap_or_else(|e| panic!("dictionary byte {byte}: {e}")) == common::compressible(3_000));
+    }
+
+    packed[12 + 4] = 41;
+    let crc = crc32(&packed[12..20]);
+    packed[20..24].copy_from_slice(&crc);
+    assert!(xz::decompress(&packed, 0).is_err(), "41 names no dictionary size");
+}
+
+#[test]
 fn whatever_the_xz_tool_rejects_in_a_stream_tail_we_reject_too() {
     if !have("xz") {
         return common::skip("xz");

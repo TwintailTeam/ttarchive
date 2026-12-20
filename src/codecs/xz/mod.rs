@@ -306,7 +306,7 @@ struct Block<R> {
 }
 
 impl<R: Read> Block<R> {
-    fn open(inner: R, header: &BlockHeader) -> Result<Self> {
+    fn open(inner: R, header: &BlockHeader, allowed_dictionary: u64) -> Result<Self> {
         let (id, props) = header.filters.last().ok_or_else(|| Error::malformed("xz block declares no filters"))?;
         if *id != bcj::LZMA2 {
             return Err(Error::Unsupported(Unsupported::Other("an xz block whose final filter is not LZMA2")));
@@ -315,6 +315,9 @@ impl<R: Read> Block<R> {
             return Err(Error::malformed(format!("xz LZMA2 filter carries {} property bytes; the format has exactly 1", props.len())));
         };
         let dict = dictionary_size(dict)?;
+        if dict as u64 > allowed_dictionary {
+            return Err(Error::malformed(format!("xz block declares a {dict} byte dictionary, past the {allowed_dictionary} this reader allows")));
+        }
 
         let mut undo = Vec::with_capacity(header.filters.len() - 1);
         for (id, props) in header.filters[..header.filters.len() - 1].iter().rev() {
@@ -395,10 +398,22 @@ pub struct Reader<R> {
     header_len: u64,
     seen: Tally,
     streams: u64,
+    allowed_dictionary: u64,
 }
 
 impl<R: Read> Reader<R> {
-    pub fn new(inner: R, _size_hint: u64) -> Self { Reader { stage: Stage::Header(Some(inner)), check: Check::None, flags: [0; 2], checker: Checker::None, produced: 0, declared: None, packed: None, header_len: 0, seen: Tally::new(), streams: 0 } }
+    pub fn new(inner: R, _size_hint: u64) -> Self { Reader { stage: Stage::Header(Some(inner)), check: Check::None, flags: [0; 2], checker: Checker::None, produced: 0, declared: None, packed: None, header_len: 0, seen: Tally::new(), streams: 0, allowed_dictionary: u64::MAX } }
+
+    /// Refuse any block that declares a dictionary larger than `bytes`.
+    ///
+    /// A block header declares the dictionary its matches reach back over,
+    /// up to 4 GiB. Nothing is set aside for it up front, but a block that
+    /// unpacks to that much makes the decoder hold that much, and this is the
+    /// way to bound it.
+    pub fn limit_dictionary(mut self, bytes: u64) -> Self {
+        self.allowed_dictionary = bytes;
+        self
+    }
 
     fn read_stream_header(&mut self, mut inner: R) -> Result<()> {
         let mut header = [0u8; 12];
@@ -464,7 +479,7 @@ impl<R: Read> Reader<R> {
         }
 
         let block = BlockHeader::parse(&header[1..header_len - 4])?;
-        let opened = Block::open(inner, &block)?;
+        let opened = Block::open(inner, &block, self.allowed_dictionary)?;
 
         self.checker = Checker::new(self.check);
         self.produced = 0;
