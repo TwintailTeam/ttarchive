@@ -151,3 +151,40 @@ fn an_lzma2_chunk_after_a_dictionary_reset_must_bring_its_properties() {
 
     assert!(refusal(&after_stored, prop).contains("properties that were never sent"));
 }
+
+#[test]
+fn the_largest_lzma2_dictionary_costs_nothing_until_it_is_used() {
+    let data = common::compressible(50_000);
+    let (stream, _) = packed(&data);
+
+    for prop in [31u8, 37, 39, 40] {
+        let size = lzma2::dictionary_size(prop).unwrap();
+        assert!(size > 1 << 26, "byte {prop} names a large dictionary");
+
+        let mut reader = lzma2::Lzma2Decoder::new(stream.as_slice(), size);
+        assert_eq!(reader.dictionary_size(), size);
+
+        let mut out = Vec::new();
+        reader.read_to_end(&mut out).unwrap_or_else(|e| panic!("dictionary byte {prop}: {e}"));
+        assert!(out == data, "dictionary byte {prop}: contents differ");
+    }
+}
+
+#[test]
+fn an_lzma_stream_may_declare_any_dictionary_its_header_can_hold() {
+    use ttarchive::codecs::lzma;
+
+    let data = common::compressible(50_000);
+    let mut stream = lzma::alone::compress(&data, 16).unwrap();
+
+    for declared in [(1u32 << 30) + 1, 3 << 30, u32::MAX] {
+        stream[1..5].copy_from_slice(&declared.to_le_bytes());
+
+        let mut reader = lzma::alone::reader(stream.as_slice()).unwrap_or_else(|e| panic!("a {declared} byte dictionary: {e}"));
+        assert_eq!(reader.dictionary_size(), declared);
+
+        let mut out = Vec::new();
+        reader.read_to_end(&mut out).unwrap_or_else(|e| panic!("a {declared} byte dictionary: {e}"));
+        assert!(out == data, "a {declared} byte dictionary: contents differ");
+    }
+}

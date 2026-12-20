@@ -14,7 +14,6 @@ pub const MATCH_MIN_LEN: u32 = 2;
 const END_MARKER: u32 = u32::MAX;
 
 const OUT_CHUNK: usize = 64 * 1024;
-const MAX_DICT: u32 = 1 << 30;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Properties {
@@ -34,10 +33,6 @@ impl Properties {
         value /= 9;
         let lp = value % 5;
         let pb = value / 5;
-
-        if dict_size > MAX_DICT {
-            return Err(Error::malformed(format!("lzma dictionary of {dict_size} bytes exceeds the {MAX_DICT} byte limit")));
-        }
 
         Ok(Properties { lc, lp, pb, dict_size: dict_size.max(1 << 12) })
     }
@@ -291,6 +286,13 @@ impl<R: Read> LzmaDecoder<R> {
     pub fn into_parts(self) -> (R, Vec<u8>) { self.rc.into_parts() }
 
     pub fn new(inner: R, props: Properties, expected: Option<u64>) -> Result<Self> { Ok(LzmaDecoder { rc: RangeDecoder::new(inner)?, core: LzmaCore::new(props), window: Window::new(props.dict_size as usize), expected, finished: false, failed: false }) }
+
+    /// The dictionary the stream declares, in bytes.
+    ///
+    /// Nothing is set aside for it up front: the window grows with what is
+    /// decoded, so this is the most the decoder will come to hold, not what it
+    /// holds now.
+    pub fn dictionary_size(&self) -> u32 { self.core.props.dict_size }
 }
 
 impl<R: Read> Read for LzmaDecoder<R> {

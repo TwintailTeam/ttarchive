@@ -41,6 +41,13 @@ impl<R: Read> Lzma2Decoder<R> {
 
     pub fn into_inner(self) -> R { self.inner }
 
+    /// The dictionary the stream was opened with, in bytes.
+    ///
+    /// Nothing is set aside for it up front: the window grows with what is
+    /// decoded, so this is the most the decoder will come to hold, not what it
+    /// holds now.
+    pub fn dictionary_size(&self) -> u32 { self.dict_size }
+
     fn byte(&mut self) -> Result<Option<u8>> {
         let mut b = [0u8; 1];
         match self.inner.read(&mut b) {
