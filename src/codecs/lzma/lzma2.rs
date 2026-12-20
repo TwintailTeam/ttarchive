@@ -309,9 +309,17 @@ pub fn decompress(data: &[u8], prop: u8, expected: usize) -> Result<Vec<u8>> {
 
 pub fn compress(data: &[u8], props: Properties, depth: usize) -> Result<Vec<u8>> {
     let mut writer = Writer::new(Vec::with_capacity(data.len() / 3 + 64), props, depth, data.len());
-    writer.push(data)?;
+
+    // The writer keeps its own copy of what it has yet to pack and of the
+    // dictionary behind it. Handed everything at once, it would copy all of
+    // it; handed a piece at a time, it lets go of what it is done with.
+    for piece in data.chunks(ONE_SHOT_PIECE) {
+        writer.push(piece)?;
+    }
     writer.finish()
 }
+
+const ONE_SHOT_PIECE: usize = 1 << 20;
 
 pub fn dictionary_code(wanted: u32) -> u8 {
     for byte in 0..=40u8 {

@@ -298,7 +298,9 @@ impl<W: Write> Writer<W> {
 
 pub fn compress_at(data: &[u8], depth: usize, level: crate::codecs::Level) -> Result<Vec<u8>> {
     let mut writer = Writer::new(Vec::with_capacity(data.len() / 2 + 64), depth, level)?;
-    writer.push(data)?;
+    for piece in data.chunks(1 << 20) {
+        writer.push(piece)?;
+    }
     writer.finish()
 }
 
