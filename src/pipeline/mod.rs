@@ -397,6 +397,9 @@ pub(crate) struct Stopper {
 impl Stopper {
     pub(crate) fn new(options: &ExtractOptions) -> Self { Stopper { flag: options.cancel.clone() } }
 
+    /// A stopper nobody can trip, for callers that offer no way to cancel.
+    pub(crate) fn never() -> Self { Stopper { flag: None } }
+
     #[inline]
     pub(crate) fn asked_to_stop(&self) -> bool { self.flag.as_ref().is_some_and(|flag| flag.load(Ordering::Relaxed)) }
 

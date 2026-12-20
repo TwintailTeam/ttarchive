@@ -93,6 +93,29 @@ fn a_flag_raised_inside_one_large_entry_stops_within_that_entry() {
 }
 
 #[test]
+fn listing_a_tarball_reads_the_flag() {
+    let dir = TempDir::new("cancel-list");
+    dir.write("src/large.bin", common::pseudo_random(3 << 20, 9));
+
+    for kind in ArchiveType::ALL.into_iter().filter(|k| k.can_write() && k.extension().contains("tar")) {
+        let label = kind.extension();
+        let archive = dir.join(format!("list{label}"));
+        Archive::new(&archive).set_type(kind).set_level(ttarchive::Level::Fast).create_from([dir.join("src")]).unwrap_or_else(|e| panic!("{label}: {e}"));
+
+        let lowered = Archive::new(&archive).with_cancel(Arc::new(AtomicBool::new(false))).entries().unwrap_or_else(|e| panic!("{label}: {e}"));
+        assert_eq!(lowered.iter().filter(|entry| entry.is_file()).count(), 1, "{label}");
+
+        let raised = Archive::new(&archive).with_cancel(Arc::new(AtomicBool::new(true))).entries();
+        assert!(matches!(raised, Err(Error::Cancelled)), "{label}: listed to the end with the flag up: {:?}", raised.map(|entries| entries.len()));
+    }
+
+    // A compressed file that holds no tar is listed by decoding it too.
+    let bare = dir.write("notes.txt.gz", ttarchive::codecs::gzip::compress(&common::compressible(200_000), ttarchive::Level::Fast, &ttarchive::codecs::gzip::Member::default()).unwrap());
+    assert_eq!(Archive::new(&bare).entries().unwrap().len(), 1);
+    assert!(matches!(Archive::new(&bare).with_cancel(Arc::new(AtomicBool::new(true))).entries(), Err(Error::Cancelled)));
+}
+
+#[test]
 fn extraction_without_a_flag_is_untouched() {
     let dir = TempDir::new("cancel-none");
     let source = corpus(&dir);

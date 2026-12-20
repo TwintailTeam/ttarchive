@@ -470,6 +470,10 @@ impl Archive {
     /// The flag is read before each entry and while copying one, so the call
     /// returns [`Error::Cancelled`] without finishing the archive. Files already
     /// written stay where they are; nothing is rolled back.
+    ///
+    /// [`Archive::entries`] reads the flag too when it lists a tarball, since
+    /// a compressed one has to be decoded from end to end to be listed.
+    /// Creating an archive does not read it.
     pub fn with_cancel(mut self, flag: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
         self.extract_options.cancel = Some(flag);
         self
@@ -520,7 +524,7 @@ impl Archive {
         let kind = self.resolve_for_read()?;
 
         match kind.dispatch() {
-            Dispatch::Tarball(wrapper) => pipeline::tarball::entries_within(&self.path, wrapper, self.extract_options.memory()),
+            Dispatch::Tarball(wrapper) => pipeline::tarball::entries_watched(&self.path, wrapper, self.extract_options.memory(), &pipeline::Stopper::new(&self.extract_options)),
             Dispatch::SevenZ => pipeline::sevenz::entries_within(&self.path, self.extract_options.password.as_ref(), self.extract_options.memory()),
             Dispatch::Zip => {
                 let volumes = zip::VolumeSet::discover(&self.path)?;

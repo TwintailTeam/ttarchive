@@ -207,8 +207,8 @@ fn holds_a_tar(archive: &Path, wrapper: Wrapper, limit: MemoryLimit) -> Result<b
 
 pub(crate) fn is_bare(archive: &Path, wrapper: Wrapper, limit: MemoryLimit) -> Result<bool> { Ok(!holds_a_tar(archive, wrapper, limit)?) }
 
-fn bare_entries(archive: &Path, wrapper: Wrapper, limit: MemoryLimit) -> Result<Vec<crate::pipeline::entry::Entry>> {
-    let mut reader = wrapper.stream(BufReader::with_capacity(COPY_BUF, crate::utils::io::open(archive)?), limit)?;
+fn bare_entries(archive: &Path, wrapper: Wrapper, limit: MemoryLimit, stopper: &Stopper) -> Result<Vec<crate::pipeline::entry::Entry>> {
+    let mut reader = stopper.watch(wrapper.stream(BufReader::with_capacity(COPY_BUF, crate::utils::io::open(archive)?), limit)?);
     let mut chunk = vec![0u8; COPY_BUF];
     let mut size = 0u64;
     loop {
@@ -1263,9 +1263,17 @@ impl Owners {
 
 pub fn entries(archive: &Path, wrapper: Wrapper) -> Result<Vec<crate::pipeline::entry::Entry>> { entries_within(archive, wrapper, MemoryLimit::default()) }
 
-pub fn entries_within(archive: &Path, wrapper: Wrapper, limit: MemoryLimit) -> Result<Vec<crate::pipeline::entry::Entry>> {
+pub fn entries_within(archive: &Path, wrapper: Wrapper, limit: MemoryLimit) -> Result<Vec<crate::pipeline::entry::Entry>> { entries_watched(archive, wrapper, limit, &Stopper::never()) }
+
+/// List a tarball, giving up with [`Error::Cancelled`] once `stopper` is
+/// tripped.
+///
+/// Listing a compressed tarball decodes all of it, which for a large one
+/// takes as long as extracting it does, so it has to be as easy to stop.
+pub(crate) fn entries_watched(archive: &Path, wrapper: Wrapper, limit: MemoryLimit, stopper: &Stopper) -> Result<Vec<crate::pipeline::entry::Entry>> {
+    stopper.check()?;
     if !holds_a_tar(archive, wrapper, limit)? {
-        return bare_entries(archive, wrapper, limit);
+        return bare_entries(archive, wrapper, limit, stopper);
     }
 
     let listed = |entry: &crate::tar::TarEntry| crate::pipeline::entry::Entry { name: entry.name.clone(), size: entry.size, meta: entry.meta.clone(), detail: crate::pipeline::entry::EntryDetail::Tar(crate::pipeline::entry::TarDetail { typeflag: entry.kind.to_byte(), linkname: entry.linkname.clone(), uname: entry.uname.clone(), gname: entry.gname.clone(), devmajor: entry.devmajor, devminor: entry.devminor, sparse: entry.sparse.is_some() }) };
@@ -1278,13 +1286,14 @@ pub fn entries_within(archive: &Path, wrapper: Wrapper, limit: MemoryLimit) -> R
         let len = file.metadata()?.len();
         let mut reader = TarReader::new(BufReader::with_capacity(COPY_BUF, file)).within(limit);
         while let Some(entry) = reader.next_entry()? {
+            stopper.check()?;
             out.push(listed(&entry));
             step_over(&mut reader, &entry, len)?;
         }
         return Ok(out);
     }
 
-    let mut reader = TarReader::new(wrapper.stream(BufReader::with_capacity(COPY_BUF, crate::utils::io::open(archive)?), limit)?).within(limit);
+    let mut reader = TarReader::new(stopper.watch(wrapper.stream(BufReader::with_capacity(COPY_BUF, crate::utils::io::open(archive)?), limit)?)).within(limit);
     while let Some(entry) = reader.next_entry()? {
         out.push(listed(&entry));
         reader.skip_data(&entry)?;
