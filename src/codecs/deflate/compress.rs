@@ -138,20 +138,83 @@ impl Freqs {
     }
 }
 
-fn payload_bits(tokens: &[Token], lit_len: &[u8], dist_len: &[u8]) -> u64 {
+/// What the tokens counted in `freqs` cost under the given code lengths,
+/// extra bits included.
+fn payload_bits(freqs: &Freqs, lit_len: &[u8], dist_len: &[u8]) -> u64 {
     let mut bits = 0u64;
-    for &t in tokens {
-        match t {
-            Token::Literal(b) => bits += lit_len[b as usize] as u64,
-            Token::Match { len, dist } => {
-                let lc = LENGTH_CODE[len as usize] as usize;
-                bits += lit_len[257 + lc] as u64 + LENGTH_EXTRA[lc] as u64;
-                let dc = dist_code(dist as usize);
-                bits += dist_len[dc] as u64 + DIST_EXTRA[dc] as u64;
+    for (symbol, (&count, &length)) in freqs.literal.iter().zip(lit_len).enumerate() {
+        let extra = if symbol > END_OF_BLOCK { LENGTH_EXTRA.get(symbol - END_OF_BLOCK - 1).copied().unwrap_or(0) } else { 0 };
+        bits += count as u64 * (length + extra) as u64;
+    }
+    for (symbol, (&count, &length)) in freqs.distance.iter().zip(dist_len).enumerate() {
+        bits += count as u64 * (length + DIST_EXTRA[symbol]) as u64;
+    }
+    bits
+}
+
+/// Watches the mix of tokens for the point where it changes.
+///
+/// Tokens are sorted into a few rough kinds. Those seen since the last check
+/// are held apart from the ones before, and when the two mixes disagree by
+/// enough, the block is better ended: a code fitted to both halves fits
+/// neither well. The measure and its thresholds follow libdeflate's block
+/// splitter.
+#[derive(Default)]
+struct Drift {
+    settled: [u32; Drift::KINDS],
+    settled_total: u32,
+    recent: [u32; Drift::KINDS],
+    fresh: u32,
+}
+
+impl Drift {
+    const KINDS: usize = 10;
+    const CHECK_EVERY: u32 = 512;
+    const SHORTEST_BLOCK: usize = 5000;
+
+    /// Note a token, and say how many bytes it stands for.
+    #[inline]
+    fn observe(&mut self, token: Token) -> usize {
+        let (kind, bytes) = match token {
+            Token::Literal(byte) => ((((byte >> 5) & 0x6) | (byte & 1)) as usize, 1),
+            Token::Match { len, .. } => (if len < 9 { 8 } else { 9 }, len as usize),
+        };
+        self.recent[kind] += 1;
+        self.fresh += 1;
+        bytes
+    }
+
+    /// Whether the tokens seen since the last check differ enough from those
+    /// before to end a block of `block_len` bytes here. If not, they join
+    /// the ones before.
+    fn has_turned(&mut self, block_len: usize) -> bool {
+        if self.settled_total > 0 {
+            let mut total_delta = 0u64;
+            for kind in 0..Drift::KINDS {
+                let expected = self.settled[kind] as u64 * self.fresh as u64;
+                let actual = self.recent[kind] as u64 * self.settled_total as u64;
+                total_delta += expected.abs_diff(actual);
+            }
+
+            let seen = self.settled_total as u64 + self.fresh as u64;
+            let mut cutoff = self.fresh as u64 * 200 / 512 * self.settled_total as u64;
+            if block_len < 10_000 && seen < 8192 {
+                cutoff += cutoff * (8192 - seen) / 8192;
+            }
+
+            if total_delta + (block_len as u64 / 4096) * self.settled_total as u64 >= cutoff {
+                return true;
             }
         }
+
+        for kind in 0..Drift::KINDS {
+            self.settled[kind] += self.recent[kind];
+            self.recent[kind] = 0;
+        }
+        self.settled_total += self.fresh;
+        self.fresh = 0;
+        false
     }
-    bits + lit_len[END_OF_BLOCK] as u64
 }
 
 struct CodeLengthStream {
@@ -356,24 +419,45 @@ impl BlockWriter {
 
         self.finder.tokenize(data, from, end, end, &mut tokens);
 
-        let freqs = Freqs::count(&tokens);
+        // One Huffman code has to serve the whole of a block, so a block
+        // ends wherever the tokens start to look different from the ones it
+        // has collected so far.
+        let mut drift = Drift::default();
+        let (mut first_token, mut first_byte, mut byte) = (0usize, 0usize, 0usize);
+        for (i, &token) in tokens.iter().enumerate() {
+            byte += drift.observe(token);
 
-        let fixed_bits = 3 + payload_bits(&tokens, &FIXED_LIT_LENGTHS, &FIXED_DIST_LENGTHS);
-
-        let dynamic = DynamicHeader::build(&freqs);
-        let dynamic_bits = 3 + dynamic.header_bits() + payload_bits(&tokens, &dynamic.lit_lengths, &dynamic.dist_lengths);
-
-        let stored_bits = stored_bits(block.len());
-
-        if stored_bits <= fixed_bits && stored_bits <= dynamic_bits {
-            self.write_stored(block, is_final);
-        } else if fixed_bits <= dynamic_bits {
-            self.write_fixed(&tokens, is_final);
-        } else {
-            self.write_dynamic(&tokens, &dynamic, is_final);
+            if drift.fresh >= Drift::CHECK_EVERY && byte - first_byte >= Drift::SHORTEST_BLOCK && block.len() - byte >= Drift::SHORTEST_BLOCK && drift.has_turned(byte - first_byte) {
+                self.write_coded(&tokens[first_token..=i], &block[first_byte..byte], false);
+                first_token = i + 1;
+                first_byte = byte;
+                drift = Drift::default();
+            }
         }
+        self.write_coded(&tokens[first_token..], &block[first_byte..], is_final);
 
         self.tokens = tokens;
+    }
+
+    /// Write `tokens`, which stand for `bytes`, in whichever block type is
+    /// smallest.
+    fn write_coded(&mut self, tokens: &[Token], bytes: &[u8], is_final: bool) {
+        let freqs = Freqs::count(tokens);
+
+        let fixed_bits = 3 + payload_bits(&freqs, &FIXED_LIT_LENGTHS, &FIXED_DIST_LENGTHS);
+
+        let dynamic = DynamicHeader::build(&freqs);
+        let dynamic_bits = 3 + dynamic.header_bits() + payload_bits(&freqs, &dynamic.lit_lengths, &dynamic.dist_lengths);
+
+        let stored_bits = stored_bits(bytes.len());
+
+        if stored_bits <= fixed_bits && stored_bits <= dynamic_bits {
+            self.write_stored(bytes, is_final);
+        } else if fixed_bits <= dynamic_bits {
+            self.write_fixed(tokens, is_final);
+        } else {
+            self.write_dynamic(tokens, &dynamic, is_final);
+        }
     }
 
     /// Write a block the probe found no repetition in.
@@ -383,10 +467,26 @@ impl BlockWriter {
     /// Huffman code alone. So the bytes are costed as literals, and stored
     /// only when that code would not pay for its own header.
     fn write_unmatched(&mut self, data: &[u8], is_final: bool) {
+        let mut drift = Drift::default();
+        let mut first = 0usize;
+        for (i, &byte) in data.iter().enumerate() {
+            drift.observe(Token::Literal(byte));
+
+            let seen = i + 1;
+            if drift.fresh >= Drift::CHECK_EVERY && seen - first >= Drift::SHORTEST_BLOCK && data.len() - seen >= Drift::SHORTEST_BLOCK && drift.has_turned(seen - first) {
+                self.write_literals(&data[first..seen], false);
+                first = seen;
+                drift = Drift::default();
+            }
+        }
+        self.write_literals(&data[first..], is_final);
+    }
+
+    fn write_literals(&mut self, data: &[u8], is_final: bool) {
         let freqs = Freqs::of_bytes(data);
         let header = DynamicHeader::build(&freqs);
 
-        let coded_bits = 3 + header.header_bits() + freqs.literal.iter().zip(&header.lit_lengths).map(|(&count, &length)| count as u64 * length as u64).sum::<u64>();
+        let coded_bits = 3 + header.header_bits() + payload_bits(&freqs, &header.lit_lengths, &header.dist_lengths);
         if stored_bits(data.len()) <= coded_bits {
             self.write_stored(data, is_final);
             return;

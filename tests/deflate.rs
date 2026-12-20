@@ -289,6 +289,21 @@ fn matches_of_the_minimum_length_are_found() {
 }
 
 #[test]
+fn a_block_ends_where_its_contents_change() {
+    // Six bits of noise a byte, then four. Each half codes to its own
+    // entropy under its own Huffman code, 150 KB together; one code for
+    // both spends a bit more on every byte.
+    let mut data = base64_noise(120_000);
+    data.extend(noise(120_000, 99).into_iter().map(|byte| byte & 0x0f));
+
+    for level in [Level::Fast, Level::Default, Level::Best] {
+        let packed = compress(&data, level);
+        assert_eq!(decompress(&packed, data.len()).unwrap(), data, "{level:?}");
+        assert!(packed.len() < 165_000, "{level:?}: two halves that share no symbols should each get a code of their own, got {} for {}", packed.len(), data.len());
+    }
+}
+
+#[test]
 fn round_trips_multi_block_input() {
     let mut data = Vec::with_capacity(1_500_000);
     let mut x: u32 = 0x1234_5678;
