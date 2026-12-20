@@ -48,6 +48,7 @@ pub struct Writer<W: Write> {
     window: encode::Sliding,
     props: Properties,
     at: usize,
+    threads: usize,
 }
 
 impl<W: Write> Writer<W> {
@@ -61,7 +62,18 @@ impl<W: Write> Writer<W> {
 
         let window = dict as usize;
 
-        Ok(Writer { coder: encode::RangeEncoder::new(out), encoder: encode::Encoder::new(props), finder: encode::Finder::new(usize::MAX, window, depth), window: encode::Sliding::new(window + encode::MATCH_MAX_LEN as usize), props, at: 0 })
+        Ok(Writer { coder: encode::RangeEncoder::new(out), encoder: encode::Encoder::new(props), finder: encode::Finder::new(usize::MAX, window, depth), window: encode::Sliding::new(window + encode::MATCH_MAX_LEN as usize), props, at: 0, threads: 1 })
+    }
+
+    /// Use up to `threads` threads, this one included.
+    ///
+    /// A raw LZMA stream cannot be cut into pieces, so the threads share
+    /// the search for matches instead and the stream is coded here, with
+    /// what they find; see [`encode::Encoder::encode_span_on`]. The stream
+    /// is the same bytes for any number of them.
+    pub fn on_threads(mut self, threads: usize) -> Self {
+        self.threads = threads.max(1);
+        self
     }
 
     pub fn push(&mut self, bytes: &[u8]) -> Result<()> {
@@ -89,8 +101,8 @@ impl<W: Write> Writer<W> {
             }
 
             let end = self.at + usable.min(CHUNK);
-            let Writer { coder, encoder, finder, window, at, .. } = self;
-            encoder.encode_span(&window.feed(), *at, end, finder, coder)?;
+            let Writer { coder, encoder, finder, window, at, threads, .. } = self;
+            encoder.encode_span_on(&window.feed(), *at, end, finder, coder, *threads)?;
             *at = end;
         }
 
@@ -99,7 +111,11 @@ impl<W: Write> Writer<W> {
     }
 }
 
-pub fn compress_at(data: &[u8], depth: usize, level: crate::codecs::Level) -> Result<Vec<u8>> {
+pub fn compress_at(data: &[u8], depth: usize, level: crate::codecs::Level) -> Result<Vec<u8>> { compress_on(data, depth, level, 1) }
+
+/// [`compress_at`] on up to `threads` threads, which share the search for
+/// matches. The stream is the same bytes for any number of them.
+pub fn compress_on(data: &[u8], depth: usize, level: crate::codecs::Level, threads: usize) -> Result<Vec<u8>> {
     let dict = encode::dictionary_at(data.len(), level);
     let properties = Properties::from_byte(encode::properties_byte(DEFAULT_PROPS), dict)?;
 
@@ -108,7 +124,9 @@ pub fn compress_at(data: &[u8], depth: usize, level: crate::codecs::Level) -> Re
     out.extend_from_slice(&properties.dict_size.to_le_bytes());
     out.extend_from_slice(&(data.len() as u64).to_le_bytes());
 
-    let body = encode::compress_raw(data, properties, depth)?;
-    out.extend_from_slice(&body);
-    Ok(out)
+    let mut encoder = encode::Encoder::new(properties);
+    let mut finder = encode::Finder::new(data.len(), properties.dict_size as usize, depth);
+    let mut coder = encode::RangeEncoder::new(out);
+    encoder.encode_span_on(&encode::Feed::whole(data), 0, data.len(), &mut finder, &mut coder, threads)?;
+    coder.finish()
 }

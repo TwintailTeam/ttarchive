@@ -2,7 +2,7 @@ use std::io::Write;
 
 use crate::codecs::Level;
 use crate::codecs::lzma::decode::Properties;
-use crate::codecs::lzma::finder::{Matches, memcmplen};
+use crate::codecs::lzma::finder::{Matcher, Matches, memcmplen};
 use crate::codecs::lzma::range::{MOVE_BITS, PROB_BITS, PROB_INIT, Prob, TOP, probs};
 pub use crate::codecs::lzma::finder::Finder;
 pub use crate::codecs::sliding::{Feed, Sliding};
@@ -698,7 +698,7 @@ impl Encoder {
     /// Take in the position the finder stands at and keep what it finds,
     /// cut to what is left of the span: nothing coded here may reach past
     /// `to`, though the finder itself compares as far as the data goes.
-    fn read_matches(&mut self, finder: &mut Finder, data: &[u8], base: usize, to: usize) -> usize {
+    fn read_matches<M: Matcher>(&mut self, finder: &mut M, data: &[u8], base: usize, to: usize) -> usize {
         let cap = to - (finder.position() - base);
         let mut longest = finder.find(data, base, &mut self.matches) as usize;
         self.read_ahead += 1;
@@ -724,7 +724,7 @@ impl Encoder {
         longest
     }
 
-    fn skip(&mut self, finder: &mut Finder, data: &[u8], base: usize, count: usize) {
+    fn skip<M: Matcher>(&mut self, finder: &mut M, data: &[u8], base: usize, count: usize) {
         finder.skip(data, base, count);
         self.read_ahead += count;
     }
@@ -732,7 +732,7 @@ impl Encoder {
     /// The parser of xz's and 7-Zip's fast mode: take the longest match
     /// unless a repeat is nearly as long, or the next byte starts a better
     /// one.
-    fn optimum_fast(&mut self, finder: &mut Finder, data: &[u8], base: usize, idx: usize, to: usize) -> (u32, usize) {
+    fn optimum_fast<M: Matcher>(&mut self, finder: &mut M, data: &[u8], base: usize, idx: usize, to: usize) -> (u32, usize) {
         let nice_len = self.nice_len;
 
         let mut len_main = if self.read_ahead == 0 { self.read_matches(finder, data, base, to) } else { self.longest };
@@ -818,7 +818,7 @@ impl Encoder {
     /// The parser of xz's and 7-Zip's normal mode: price every way of coding
     /// the next stretch, each against the probabilities as they stand, and
     /// follow the cheapest chain back from its end.
-    fn optimum_normal(&mut self, finder: &mut Finder, data: &[u8], base: usize, idx: usize, to: usize, position: u32) -> (u32, usize) {
+    fn optimum_normal<M: Matcher>(&mut self, finder: &mut M, data: &[u8], base: usize, idx: usize, to: usize, position: u32) -> (u32, usize) {
         if self.opts_end != self.opts_cur {
             let planned = &self.opts[self.opts_cur];
             let len = planned.pos_prev as usize - self.opts_cur;
@@ -855,7 +855,7 @@ impl Encoder {
         self.trace_back(cur)
     }
 
-    fn open_plan(&mut self, finder: &mut Finder, data: &[u8], base: usize, idx: usize, to: usize, position: u32) -> Opening {
+    fn open_plan<M: Matcher>(&mut self, finder: &mut M, data: &[u8], base: usize, idx: usize, to: usize, position: u32) -> Opening {
         let nice_len = self.nice_len;
 
         let len_main = if self.read_ahead == 0 { self.read_matches(finder, data, base, to) } else { self.longest };
@@ -983,6 +983,7 @@ impl Encoder {
     /// Price every way on from position `cur` of the plan, which stands at
     /// `idx` in the data, with `avail` bytes it may still reach.
     #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
     fn extend_plan(&mut self, reps: &mut [u32; 4], data: &[u8], idx: usize, mut len_end: usize, position: u32, cur: usize, avail_full: usize) -> usize {
         let mut count = self.matches.count;
         let mut new_len = self.longest;
@@ -1317,6 +1318,33 @@ impl Encoder {
         rc.hand_over()
     }
 
+    /// [`Encoder::encode_span`] with the matches found on other threads,
+    /// ahead of the parsing: `threads` in all, this one included. The
+    /// output is the same bytes for any number of them.
+    ///
+    /// The search is most of an encoder's work, about two thirds of it at
+    /// the default level, and what is found at a position does not depend
+    /// on what the parser does with it, so it can be done ahead and shared
+    /// out; see [`Finder::ahead`]. The parsing and the coding stay on this
+    /// thread and set the pace from about four threads up, at a little
+    /// under half the time one thread takes.
+    ///
+    /// The fast levels are left to one thread. Their search is a short
+    /// walk down a hash chain, which costs less than handing its results
+    /// from one thread to another.
+    pub fn encode_span_on<W: Write>(&mut self, feed: &Feed, from: usize, to: usize, finder: &mut Finder, rc: &mut RangeEncoder<W>, threads: usize) -> Result<()> {
+        let helpers = threads.saturating_sub(1).min(HELPERS_MAX);
+        if helpers == 0 || finder.is_fast() || to <= from || to - from < SPAN_WORTH_HELP || !finder.has_room_ahead(to - from) {
+            return self.encode_span(feed, from, to, finder, rc);
+        }
+
+        let base = feed.base();
+        let data = feed.slice(base, feed.end());
+        self.begin(finder, from);
+        finder.ahead(data, base, to, helpers, |ahead| self.run(data, base, from, to, ahead, rc, usize::MAX))?;
+        rc.hand_over()
+    }
+
     /// Code from `from` towards `to`, stopping early, between symbols, once
     /// the coder holds `enough` bytes. Returns where it stopped.
     pub(crate) fn encode_until<W: Write>(&mut self, feed: &Feed, from: usize, to: usize, finder: &mut Finder, rc: &mut RangeEncoder<W>, enough: usize) -> usize { self.encode_while(feed, from, to, finder, rc, enough) }
@@ -1328,9 +1356,14 @@ impl Encoder {
 
         let base = feed.base();
         let data = feed.slice(base, feed.end());
-        let to_idx = to - base;
-        let mut idx = from - base;
+        self.begin(finder, from);
+        self.run(data, base, from, to, finder, rc, enough)
+    }
 
+    /// Make ready to code from `from` with `finder`: set the parser up for
+    /// it, and have it start afresh there unless that is where it and the
+    /// parser left off.
+    fn begin(&mut self, finder: &mut Finder, from: usize) {
         self.tune(finder);
         if self.read_ahead != 0 || self.opts_cur != self.opts_end || finder.position() != from {
             self.read_ahead = 0;
@@ -1338,6 +1371,12 @@ impl Encoder {
             self.opts_end = 0;
             finder.start_at(from);
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run<W: Write, M: Matcher>(&mut self, data: &[u8], base: usize, from: usize, to: usize, finder: &mut M, rc: &mut RangeEncoder<W>, enough: usize) -> usize {
+        let to_idx = to - base;
+        let mut idx = from - base;
 
         // The first byte of all has nothing before it to be matched against
         // or to set its context, so it is a literal whatever follows.
@@ -1402,6 +1441,13 @@ pub fn encoder_memory(len: usize, level: Level) -> usize {
     let window = dictionary + dictionary / 4 + (1 << 17) + len.min(PENDING);
     Finder::memory(len, dictionary, level.search_depth()) + window + OPTS * size_of::<Optimal>() + (1 << 16)
 }
+
+/// The most threads that are put to searching ahead of the parser. Past
+/// this the parser cannot keep up with what they find.
+const HELPERS_MAX: usize = 4;
+
+/// A span shorter than this is not worth starting threads for.
+const SPAN_WORTH_HELP: usize = 1 << 16;
 
 /// The most input a writer holds that it has not packed yet: a chunk's
 /// worth it is waiting to fill, and the piece it was last handed.
