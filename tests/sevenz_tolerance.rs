@@ -39,6 +39,87 @@ fn a_coder_nothing_knows_is_named_by_its_id() {
     assert_eq!(Codec::recognise(CoderId::new(&[0x21]).unwrap()), Codec::Lzma2);
 }
 
+/// A stand-in for a self-extractor's program: bytes that are not an archive,
+/// with the 7z signature turning up in them where no archive starts.
+fn stub(len: usize) -> Vec<u8> {
+    let mut program = common::pseudo_random(len, 77);
+    program[..2].copy_from_slice(b"MZ");
+    for at in [64, len / 2, len - 40] {
+        program[at..at + 6].copy_from_slice(&[0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C]);
+    }
+    program
+}
+
+#[test]
+fn a_self_extracting_archive_is_found_behind_its_program() {
+    let dir = TempDir::new("7z-sfx");
+    dir.write("src/readme.txt", b"hello from behind a program");
+    dir.write("src/data/prose.txt", common::compressible(150_000));
+    dir.write("src/data/noise.bin", common::pseudo_random(60_000, 3));
+    dir.write("src/empty.txt", b"");
+
+    for (label, password) in [("plain", None), ("encrypted", Some("secret"))] {
+        let archive = dir.join(format!("{label}.7z"));
+        let mut create = Archive::new(&archive);
+        if let Some(password) = password {
+            create = create.set_password(password);
+        }
+        create.create_from([dir.join("src")]).unwrap();
+
+        let mut program = stub(300_000);
+        program.extend_from_slice(&std::fs::read(&archive).unwrap());
+        let sfx = dir.write(format!("{label}-setup.exe"), &program);
+
+        let open = |path: &Path| match password {
+            Some(password) => Archive::new(path).set_password(password),
+            None => Archive::new(path),
+        };
+
+        let wanted: Vec<(String, u64)> = open(&archive).entries().unwrap().into_iter().map(|e| (e.name, e.size)).collect();
+        let found: Vec<(String, u64)> = open(&sfx).entries().unwrap_or_else(|e| panic!("{label}: {e}")).into_iter().map(|e| (e.name, e.size)).collect();
+        assert_eq!(found, wanted, "{label}: recognised by its contents alone");
+
+        for (way, typed) in [("guessed", false), ("named", true)] {
+            let out = dir.join(format!("out-{label}-{way}"));
+            let extract = if typed { open(&sfx).set_type(ttarchive::ArchiveType::SevenZ) } else { open(&sfx) };
+            let summary = extract.extract_to(&out).unwrap_or_else(|e| panic!("{label}, {way}: {e}"));
+            assert_eq!(summary.files, 4, "{label}, {way}");
+            assert_eq!(common::snapshot(&out.join("src")), common::snapshot(&dir.join("src")), "{label}, {way}");
+        }
+
+        if common::have("7zz") {
+            let mut test = std::process::Command::new("7zz");
+            test.arg("t").arg(format!("-p{}", password.unwrap_or("none"))).arg(&sfx);
+            assert!(test.output().unwrap().status.success(), "{label}: 7zz does not read the self-extractor this test built");
+        }
+    }
+}
+
+#[test]
+fn an_archive_too_far_into_a_file_or_only_a_signature_is_not_found() {
+    let dir = TempDir::new("7z-sfx-not");
+    dir.write("src/a.txt", b"alpha");
+    let archive = dir.join("a.7z");
+    Archive::new(&archive).create_from([dir.join("src")]).unwrap();
+
+    let mut far = stub((1 << 20) + 4096);
+    far.extend_from_slice(&std::fs::read(&archive).unwrap());
+    let far = dir.write("far.bin", far);
+    assert!(matches!(Archive::new(&far).entries(), Err(ttarchive::Error::UnknownFormat { .. })), "an archive past the first mebibyte was gone looking for");
+    assert!(Archive::new(&far).set_type(ttarchive::ArchiveType::SevenZ).entries().is_err());
+
+    let decoys = dir.write("decoys.bin", stub(200_000));
+    assert!(matches!(Archive::new(&decoys).entries(), Err(ttarchive::Error::UnknownFormat { .. })), "six bytes were taken for an archive");
+
+    // A signature whose start header checks out but points past the end of
+    // the file is no archive either.
+    let mut cut = stub(50_000);
+    let whole = std::fs::read(&archive).unwrap();
+    cut.extend_from_slice(&whole[..whole.len() - 10]);
+    let cut = dir.write("cut.bin", cut);
+    assert!(Archive::new(&cut).set_type(ttarchive::ArchiveType::SevenZ).entries().is_err());
+}
+
 /// Store the archive's header as one more packed stream and put an encoded
 /// header after it that says so, which is what packing a header means.
 fn wrap_the_header_once_more(archive: &mut Vec<u8>) {

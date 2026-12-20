@@ -15,6 +15,13 @@ const MAX_HEADER_LEN: u64 = 1 << 31;
 
 const MAX_HEADER_WRAPPINGS: usize = 4;
 
+/// How far into a file an archive may begin and still be found.
+///
+/// A self-extracting archive is a program with the archive after it. 7-Zip's
+/// own modules are a few hundred kilobytes, and this is the distance it looks
+/// too.
+pub const MAX_STUB: u64 = 1 << 20;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Location {
     pub file: usize,
@@ -30,6 +37,7 @@ pub struct SevenZReader<S> {
     header: ArchiveHeader,
     password: Option<Password>,
     limit: MemoryLimit,
+    base: u64,
 }
 
 impl SevenZReader<ArchiveSource> {
@@ -49,17 +57,16 @@ impl<S: Source> SevenZReader<S> {
 
     /// Open an archive whose header may make the reader hold at most `limit`.
     pub fn within(source: S, password: Option<Password>, limit: MemoryLimit) -> Result<Self> {
-        let prefix = source.read_at(0, spec::SIGNATURE_HEADER_LEN as u64)?;
-        let signature = SignatureHeader::read(&prefix)?;
+        let (base, signature) = locate(&source)?;
 
         if signature.is_empty() {
-            return Ok(SevenZReader { source, signature, header: ArchiveHeader::default(), password, limit });
+            return Ok(SevenZReader { source, signature, header: ArchiveHeader::default(), password, limit, base });
         }
 
         let mut budget = limit.budget();
         budget.charge(signature.next_header_size, "the 7z header")?;
-        let mut bytes = read_header_bytes(&source, &signature)?;
-        let mut at = signature.header_at()?;
+        let mut bytes = read_header_bytes(&source, &signature, base)?;
+        let mut at = signature.header_at()?.saturating_add(base);
         let mut wrappings = 0usize;
 
         // An encoded header is a small header saying where the real one is
@@ -73,7 +80,7 @@ impl<S: Source> SevenZReader<S> {
                 RawHeader::Plain(header) => break *header,
                 RawHeader::Encoded(_) if wrappings == MAX_HEADER_WRAPPINGS => return Err(Error::malformed(format!("7z header is wrapped in more than {MAX_HEADER_WRAPPINGS} encoded headers"))),
                 RawHeader::Encoded(streams) => {
-                    bytes = decode_header(&source, &streams, &chain::Context { password: password.as_ref(), limit }, &mut budget).map_err(|error| match streams.folders.first() {
+                    bytes = decode_header(&source, &streams, &chain::Context { password: password.as_ref(), limit }, base, &mut budget).map_err(|error| match streams.folders.first() {
                         Some(folder) => folder.explain(error),
                         None => error,
                     })?;
@@ -83,7 +90,7 @@ impl<S: Source> SevenZReader<S> {
             }
         };
 
-        Ok(SevenZReader { source, signature, header, password, limit })
+        Ok(SevenZReader { source, signature, header, password, limit, base })
     }
 
     pub fn header(&self) -> &ArchiveHeader { &self.header }
@@ -92,9 +99,13 @@ impl<S: Source> SevenZReader<S> {
 
     pub fn source(&self) -> &S { &self.source }
 
-    pub fn packed_stream_at(&self, index: usize) -> Result<u64> { packed_offset(&self.header.streams, index) }
+    /// Where the archive begins in its file: zero, unless a self-extractor's
+    /// program comes first.
+    pub fn base(&self) -> u64 { self.base }
 
-    pub fn folder_reader(&self, index: usize) -> Result<Stream<'_>> { folder_stream_within(&self.source, &self.header.streams, index, &chain::Context { password: self.password.as_ref(), limit: self.limit }) }
+    pub fn packed_stream_at(&self, index: usize) -> Result<u64> { packed_offset(&self.header.streams, index, self.base) }
+
+    pub fn folder_reader(&self, index: usize) -> Result<Stream<'_>> { open_folder(&self.source, &self.header.streams, index, &chain::Context { password: self.password.as_ref(), limit: self.limit }, self.base) }
 
     pub fn locations(&self) -> Result<Vec<Location>> {
         let streams = &self.header.streams;
@@ -143,11 +154,46 @@ impl<S> std::fmt::Debug for SevenZReader<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.debug_struct("SevenZReader").field("folders", &self.header.streams.folders.len()).field("files", &self.header.files.len()).field("version", &self.signature.version).finish() }
 }
 
-fn packed_offset(streams: &StreamsInfo, index: usize) -> Result<u64> { streams.pack.offset_of(index)?.checked_add(spec::SIGNATURE_HEADER_LEN as u64).ok_or_else(|| Error::malformed("7z packed stream lies past the end of the file")) }
+/// Find where the archive starts: at the head of the file, or behind the
+/// program of a self-extractor.
+///
+/// The signature alone proves little in the middle of a program, which may
+/// well contain those six bytes. What follows it has to be a start header
+/// whose checksum holds and whose header lies inside the file.
+fn locate<S: Source>(source: &S) -> Result<(u64, SignatureHeader)> {
+    let head = source.read_at(0, (spec::SIGNATURE_HEADER_LEN as u64).min(source.size()))?;
+    let at_the_start = SignatureHeader::read(&head);
+    if at_the_start.is_ok() || head.starts_with(&spec::SIGNATURE) {
+        return Ok((0, at_the_start?));
+    }
+
+    let window = source.read_at(0, (MAX_STUB + spec::SIGNATURE_HEADER_LEN as u64).min(source.size()))?;
+    let mut from = 1usize;
+    while let Some(found) = window.get(from..).and_then(|rest| rest.windows(spec::SIGNATURE.len()).position(|bytes| bytes == spec::SIGNATURE)) {
+        let at = from + found;
+        if let Some(candidate) = window.get(at..at + spec::SIGNATURE_HEADER_LEN)
+            && let Ok(signature) = SignatureHeader::read(candidate)
+            && signature.header_at().ok().and_then(|header| header.checked_add(signature.next_header_size)).and_then(|end| end.checked_add(at as u64)).is_some_and(|end| end <= source.size())
+        {
+            return Ok((at as u64, signature));
+        }
+        from = at + 1;
+    }
+
+    Err(at_the_start.err().unwrap_or_else(|| Error::malformed("file does not start with the 7z signature")))
+}
+
+/// Whether `path` holds a 7z archive behind something else, as a
+/// self-extracting archive does behind its program.
+pub fn starts_late(path: &Path) -> bool { crate::sevenz::source::FileSource::new(path).ok().and_then(|source| locate(&source).ok()).is_some_and(|(base, _)| base > 0) }
+
+fn packed_offset(streams: &StreamsInfo, index: usize, base: u64) -> Result<u64> { streams.pack.offset_of(index)?.checked_add(spec::SIGNATURE_HEADER_LEN as u64).and_then(|at| at.checked_add(base)).ok_or_else(|| Error::malformed("7z packed stream lies past the end of the file")) }
 
 pub fn folder_stream<'a, S: Source>(source: &'a S, streams: &StreamsInfo, index: usize, password: Option<&Password>) -> Result<Stream<'a>> { folder_stream_within(source, streams, index, &chain::Context { password, ..chain::Context::default() }) }
 
-pub fn folder_stream_within<'a, S: Source>(source: &'a S, streams: &StreamsInfo, index: usize, context: &chain::Context<'_>) -> Result<Stream<'a>> {
+pub fn folder_stream_within<'a, S: Source>(source: &'a S, streams: &StreamsInfo, index: usize, context: &chain::Context<'_>) -> Result<Stream<'a>> { open_folder(source, streams, index, context, 0) }
+
+fn open_folder<'a, S: Source>(source: &'a S, streams: &StreamsInfo, index: usize, context: &chain::Context<'_>, base: u64) -> Result<Stream<'a>> {
     let folder = streams.folders.get(index).ok_or_else(|| Error::malformed(format!("7z archive has no folder {index}")))?;
     let first = *streams.folder_first_pack.get(index).ok_or_else(|| Error::malformed("7z folder has no packed streams assigned to it"))?;
 
@@ -155,13 +201,13 @@ pub fn folder_stream_within<'a, S: Source>(source: &'a S, streams: &StreamsInfo,
     for offset in 0..folder.packed_indices.len() {
         let stream = first + offset;
         let size = *streams.pack.sizes.get(stream).ok_or_else(|| Error::malformed("7z folder references a packed stream the archive does not have"))?;
-        packed.push(source.open(packed_offset(streams, stream)?, size)?);
+        packed.push(source.open(packed_offset(streams, stream, base)?, size)?);
     }
 
     chain::decoder_within(folder, packed, context)
 }
 
-fn decode_header<S: Source>(source: &S, streams: &StreamsInfo, context: &chain::Context<'_>, budget: &mut crate::utils::limits::Budget) -> Result<Vec<u8>> {
+fn decode_header<S: Source>(source: &S, streams: &StreamsInfo, context: &chain::Context<'_>, base: u64, budget: &mut crate::utils::limits::Budget) -> Result<Vec<u8>> {
     if streams.folders.len() != 1 {
         return Err(Error::malformed(format!("7z encoded header spans {} folders; it has to be exactly one", streams.folders.len())));
     }
@@ -173,7 +219,7 @@ fn decode_header<S: Source>(source: &S, streams: &StreamsInfo, context: &chain::
     budget.charge(size, "the decoded 7z header")?;
 
     let mut bytes = Vec::with_capacity(size.min(1 << 24) as usize);
-    folder_stream_within(source, streams, 0, context)?.read_to_end(&mut bytes)?;
+    open_folder(source, streams, 0, context, base)?.read_to_end(&mut bytes)?;
     if bytes.len() as u64 != size {
         return Err(Error::malformed(format!("7z encoded header decoded to {} bytes, not the {size} it declares", bytes.len())));
     }
@@ -188,12 +234,13 @@ fn decode_header<S: Source>(source: &S, streams: &StreamsInfo, context: &chain::
     Ok(bytes)
 }
 
-fn read_header_bytes<S: Source>(source: &S, signature: &SignatureHeader) -> Result<Vec<u8>> {
+fn read_header_bytes<S: Source>(source: &S, signature: &SignatureHeader, base: u64) -> Result<Vec<u8>> {
     if signature.next_header_size > MAX_HEADER_LEN {
         return Err(Error::malformed(format!("7z header claims to be {} bytes", signature.next_header_size)));
     }
 
-    let bytes = source.read_at(signature.header_at()?, signature.next_header_size)?;
+    let at = signature.header_at()?.checked_add(base).ok_or_else(|| Error::malformed("7z header offset overflows the file"))?;
+    let bytes = source.read_at(at, signature.next_header_size)?;
     let computed = crc32::checksum(&bytes);
     if computed != signature.next_header_crc {
         return Err(Error::ChecksumMismatch { entry: "7z header".into(), expected: signature.next_header_crc, found: computed });

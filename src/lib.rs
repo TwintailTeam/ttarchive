@@ -690,6 +690,12 @@ impl Archive {
             return Ok(ArchiveType::TarLzma);
         }
 
+        // A self-extracting 7z is a program with the archive behind it, so
+        // neither its first bytes nor its name say what it is.
+        if self.path.is_file() && sevenz::starts_late(&self.path) {
+            return Ok(ArchiveType::SevenZ);
+        }
+
         if self.path.exists() {
             return Err(Error::UnknownFormat { path: Some(self.path.clone()) });
         }
