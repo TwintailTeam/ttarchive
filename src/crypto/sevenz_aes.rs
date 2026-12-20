@@ -55,7 +55,7 @@ impl Properties {
 }
 
 pub fn derive_key(password: &Password, salt: &[u8], cycles: u8) -> [u8; 32] {
-    let password = utf16le(password);
+    let password = crate::crypto::Secret::new(utf16le(password));
     let mut key = [0u8; 32];
 
     if cycles == CYCLES_LITERAL {
@@ -95,16 +95,7 @@ struct Derived {
     key: std::sync::OnceLock<Key>,
 }
 
-struct Key([u8; 32]);
-
-impl Drop for Key {
-    fn drop(&mut self) {
-        for byte in self.0.iter_mut() {
-            unsafe { std::ptr::write_volatile(byte, 0) };
-        }
-        std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
-    }
-}
+type Key = crate::crypto::Secret<[u8; 32]>;
 
 impl Keys {
     /// How many keys are kept. An archive whose folders each bring a salt
@@ -136,7 +127,7 @@ impl Keys {
             }
         };
 
-        entry.key.get_or_init(|| Key(derive_key(&self.password, &entry.salt, entry.cycles))).0
+        **entry.key.get_or_init(|| Key::new(derive_key(&self.password, &entry.salt, entry.cycles)))
     }
 }
 
@@ -147,9 +138,13 @@ impl std::fmt::Debug for Keys {
 fn utf16le(password: &Password) -> Vec<u8> { String::from_utf8_lossy(password.as_bytes()).encode_utf16().flat_map(u16::to_le_bytes).collect() }
 
 impl Properties {
-    pub fn generate(cycles: u8) -> Self {
+    /// Properties with a fresh salt and IV from the system's generator.
+    ///
+    /// Fails if that generator cannot be read: a salt that is not random
+    /// would defeat the point of having one.
+    pub fn generate(cycles: u8) -> Result<Self> {
         let mut salt = vec![0u8; 8];
-        crate::crypto::random::fill(&mut salt);
+        crate::crypto::random::try_fill(&mut salt)?;
         Properties::with_salt(cycles, salt)
     }
 
@@ -158,10 +153,10 @@ impl Properties {
     /// One salt for a whole archive means one key for it, which is what
     /// lets a reader derive that key once. The IV is what must differ from
     /// folder to folder, and does.
-    pub fn with_salt(cycles: u8, salt: Vec<u8>) -> Self {
+    pub fn with_salt(cycles: u8, salt: Vec<u8>) -> Result<Self> {
         let mut iv = [0u8; BLOCK_SIZE];
-        crate::crypto::random::fill(&mut iv[..8]);
-        Properties { cycles: cycles & 0x3F, salt, iv }
+        crate::crypto::random::try_fill(&mut iv[..8])?;
+        Ok(Properties { cycles: cycles & 0x3F, salt, iv })
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -180,67 +175,7 @@ impl Properties {
     }
 }
 
-/// AES-CBC encryption that carries its chain from one call to the next, for
-/// data that arrives in pieces.
-pub struct CbcEncrypt {
-    backend: EncryptBackend,
-    chain: [u8; BLOCK_SIZE],
-}
-
-enum EncryptBackend {
-    Software(crate::crypto::aes::Aes),
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
-    Hardware(crate::crypto::aes_ni::AesNi),
-}
-
-impl CbcEncrypt {
-    pub fn new(key: &[u8], iv: [u8; BLOCK_SIZE]) -> Option<Self> {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
-        if let Some(hardware) = crate::crypto::aes_ni::AesNi::new(key) {
-            return Some(CbcEncrypt { backend: EncryptBackend::Hardware(hardware), chain: iv });
-        }
-
-        Some(CbcEncrypt { backend: EncryptBackend::Software(crate::crypto::aes::Aes::new(key)?), chain: iv })
-    }
-
-    pub fn is_hardware_accelerated(&self) -> bool {
-        match self.backend {
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
-            EncryptBackend::Hardware(_) => true,
-            EncryptBackend::Software(_) => false,
-        }
-    }
-
-    /// Encrypt `data`, which must be whole blocks, in place.
-    ///
-    /// Each block is mixed with the one before it, so unlike decryption the
-    /// blocks cannot be worked on side by side. The processor's AES
-    /// instructions are reached through the routine that makes counter-mode
-    /// keystream, asked for one block at a time: enciphering a counter and
-    /// enciphering a block are the same operation.
-    pub fn apply(&mut self, data: &mut [u8]) {
-        debug_assert_eq!(data.len() % BLOCK_SIZE, 0);
-
-        for block in data.chunks_exact_mut(BLOCK_SIZE) {
-            let mut mixed = self.chain;
-            for (byte, plain) in mixed.iter_mut().zip(block.iter()) {
-                *byte ^= plain;
-            }
-
-            match &self.backend {
-                EncryptBackend::Software(cipher) => cipher.encrypt_block(&mut mixed),
-                #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
-                EncryptBackend::Hardware(cipher) => {
-                    let block = u128::from_le_bytes(mixed);
-                    cipher.keystream(block, 1, &mut mixed);
-                }
-            }
-
-            block.copy_from_slice(&mixed);
-            self.chain = mixed;
-        }
-    }
-}
+pub use crate::crypto::aes::CbcEncrypt;
 
 pub fn cbc_encrypt(plain: &[u8], key: &[u8], iv: [u8; BLOCK_SIZE]) -> Result<Vec<u8>> {
     let mut cipher = CbcEncrypt::new(key, iv).ok_or_else(|| Error::malformed(format!("7zAES was handed a {} byte key", key.len())))?;

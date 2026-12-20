@@ -72,7 +72,7 @@ fn main() {
     let mut buffer128 = data.clone();
     timed("aes-128 ctr", BYTES, || ctr128.apply(&mut buffer128));
 
-    let properties = sevenz_aes::Properties::generate(1);
+    let properties = sevenz_aes::Properties::generate(1).unwrap();
     let derived = properties.key(&Password::from("benchmark"));
     let encrypted = sevenz_aes::cbc_encrypt(&data, &derived, properties.iv).expect("encrypt");
 
@@ -133,7 +133,7 @@ fn main() {
     println!();
     println!("KEY DERIVATION");
     for cycles in [16u8, 19, 22] {
-        let properties = sevenz_aes::Properties::generate(cycles);
+        let properties = sevenz_aes::Properties::generate(cycles).unwrap();
         let password = Password::from("benchmark");
         let start = Instant::now();
         let _ = properties.key(&password);

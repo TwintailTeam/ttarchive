@@ -16,20 +16,6 @@ pub(crate) fn try_fill(out: &mut [u8]) -> io::Result<()> {
     system(out).map_err(|cause| io::Error::new(cause.kind(), format!("the operating system's random number generator could not be read ({cause}); refusing to encrypt with a salt that is not random")))
 }
 
-/// Fill `out` with random bytes from the operating system, for the one
-/// caller that has no error to return.
-///
-/// # Panics
-///
-/// If the system's generator cannot be read. That is better than what this
-/// function once did in that case, which was to hand back bytes derived
-/// from the clock, but callers should move to [`try_fill`].
-pub(crate) fn fill(out: &mut [u8]) {
-    if let Err(error) = try_fill(out) {
-        panic!("{error}");
-    }
-}
-
 /// The device every Unix has had since before the system calls existed.
 #[cfg(unix)]
 fn from_device(out: &mut [u8]) -> io::Result<()> {

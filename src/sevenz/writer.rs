@@ -335,11 +335,14 @@ impl<W: Write + Seek> SevenZWriter<W> {
 
         // One salt, and so one key, for the whole archive, as 7-Zip writes.
         // Each folder still gets an IV of its own.
-        let keys = options.password.clone().map(|password| {
-            let mut salt = vec![0u8; 8];
-            crate::crypto::random::fill(&mut salt);
-            (Arc::new(sevenz_aes::Keys::new(password)), salt)
-        });
+        let keys = match options.password.clone() {
+            None => None,
+            Some(password) => {
+                let mut salt = vec![0u8; 8];
+                crate::crypto::random::try_fill(&mut salt)?;
+                Some((Arc::new(sevenz_aes::Keys::new(password)), salt))
+            }
+        };
 
         out.write_all(&[0u8; spec::SIGNATURE_HEADER_LEN])?;
         Ok(SevenZWriter { out, options, position: 0, folders: Vec::new(), files: Vec::new(), open: None, keys })
@@ -415,7 +418,7 @@ impl<W: Write + Seek> SevenZWriter<W> {
             let sealing = match &self.keys {
                 None => None,
                 Some((keys, salt)) => {
-                    let properties = sevenz_aes::Properties::with_salt(DEFAULT_CYCLES, salt.clone());
+                    let properties = sevenz_aes::Properties::with_salt(DEFAULT_CYCLES, salt.clone())?;
                     let key = keys.key(&properties);
                     let cipher = sevenz_aes::CbcEncrypt::new(&key, properties.iv).ok_or_else(|| Error::malformed("internal: the 7zAES key is not an AES key"))?;
                     Some(Sealing { cipher, carry: Vec::new(), properties: properties.to_bytes() })
@@ -521,7 +524,7 @@ impl<W: Write + Seek> SevenZWriter<W> {
     fn seal(&self, compressed: Vec<u8>) -> Result<Sealed> {
         let Some((keys, salt)) = &self.keys else { return Ok((compressed, None)) };
 
-        let properties = sevenz_aes::Properties::with_salt(DEFAULT_CYCLES, salt.clone());
+        let properties = sevenz_aes::Properties::with_salt(DEFAULT_CYCLES, salt.clone())?;
         let key = keys.key(&properties);
         let plain_len = compressed.len() as u64;
         let sealed = sevenz_aes::cbc_encrypt(&compressed, &key, properties.iv)?;

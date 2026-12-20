@@ -215,7 +215,7 @@ fn zipcrypto_state_carries_across_calls() {
 #[test]
 fn sevenz_aes_properties_round_trip_through_their_encoding() {
     for salt in [0usize, 1, 8, 15, 16] {
-        let mut properties = Properties::generate(19);
+        let mut properties = Properties::generate(19).unwrap();
         properties.salt = vec![0xAB; salt];
 
         let encoded = properties.to_bytes();
@@ -228,7 +228,7 @@ fn sevenz_aes_cbc_encrypt_is_undone_by_the_reader() {
     use std::io::Read;
 
     let password = ttarchive::crypto::Password::from("correct horse battery");
-    let properties = Properties::generate(8);
+    let properties = Properties::generate(8).unwrap();
     let key = properties.key(&password);
 
     for len in [0usize, 1, 15, 16, 17, 4096] {
@@ -250,7 +250,7 @@ fn salts_and_ivs_do_not_repeat_and_are_not_visibly_patterned() {
     let mut seen = std::collections::HashSet::new();
     let mut all = Vec::new();
     for _ in 0..4000 {
-        let properties = sevenz_aes::Properties::generate(19);
+        let properties = sevenz_aes::Properties::generate(19).unwrap();
         assert_eq!(properties.salt.len(), 8);
         assert!(seen.insert((properties.salt.clone(), properties.iv)), "a salt and IV came up twice in 4000 draws");
         all.extend_from_slice(&properties.salt);
@@ -439,7 +439,7 @@ fn the_cbc_reader_agrees_with_itself_at_every_read_size() {
     use std::io::Read;
 
     let password = ttarchive::crypto::Password::from("chunky");
-    let properties = Properties::generate(4);
+    let properties = Properties::generate(4).unwrap();
     let key = properties.key(&password);
 
     let original: Vec<u8> = (0..100_000).map(|i| (i % 256) as u8).collect();
