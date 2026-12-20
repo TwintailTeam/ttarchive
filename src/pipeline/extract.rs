@@ -2,7 +2,7 @@ use std::fs;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 
-use crate::pipeline::layout::{self, Claim, Claims, Rejected, create_directory, should_write};
+use crate::pipeline::layout::{self, Claim, Claims, Rejected, should_write};
 use crate::pipeline::{ExtractOptions, ExtractSummary, Restore, Stopper, UnsafeEntries, pool, thread_count};
 use crate::platform::{EntryKind, EntryMeta, policy, sys};
 use crate::utils::error::{Error, PathRejection, Result};
@@ -36,20 +36,24 @@ pub fn extract(archive: &Path, dest: &Path, options: &ExtractOptions, reporter: 
 
     let mut summary = ExtractSummary { refused: rejected.refused, ..ExtractSummary::default() };
 
-    for item in &plan {
-        match item.kind {
-            EntryKind::Directory => {
-                create_directory(&root, &item.path, options.overwrite)?;
-                summary.directories += 1;
-                reporter.finish_entry();
-            }
-            _ => {
-                if let Some(parent) = item.path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                    create_directory(&root, parent, options.overwrite)?;
-                }
-            }
+    // An entry that would land beneath a link standing in the destination
+    // is unsafe where it goes, whatever its name: passed over, it drops out
+    // of the plan here, before anything is written or restored for it.
+    let mut kept = Vec::with_capacity(plan.len());
+    for item in plan {
+        let room = if item.kind == EntryKind::Directory { layout::make_room(&root, &item.path, options)? } else { layout::make_room_for(&root, &item.path, options)? };
+        if !room {
+            summary.refused += 1;
+            reporter.finish_entry();
+            continue;
         }
+        if item.kind == EntryKind::Directory {
+            summary.directories += 1;
+            reporter.finish_entry();
+        }
+        kept.push(item);
     }
+    let plan = kept;
 
     let files: Vec<&Planned> = plan.iter().filter(|p| p.kind == EntryKind::File).collect();
     let threads = thread_count(options.threads, files.len());

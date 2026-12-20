@@ -204,6 +204,31 @@ pub(crate) fn create_directory(root: &Path, relative: &Path, overwrite: Overwrit
     Ok(())
 }
 
+/// [`create_directory`] for an entry of an archive, under the caller's
+/// policy for unsafe entries. Returns whether there is now a directory for
+/// the entry to go in.
+///
+/// A link standing in the destination where the entry needs a directory is
+/// the one thing that can be in the way without being an error of the file
+/// system: the entry's own name is harmless, and it is the place it would
+/// land in that is not. Under [`UnsafeEntries::Skip`] that is an entry to
+/// pass over like any other unsafe one, not a reason to stop.
+pub(crate) fn make_room(root: &Path, relative: &Path, options: &ExtractOptions) -> Result<bool> {
+    match create_directory(root, relative, options.overwrite) {
+        Ok(()) => Ok(true),
+        Err(Error::UnsafeEntryPath { .. }) if options.unsafe_entries == UnsafeEntries::Skip => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// [`make_room`] for the directory an entry at `relative` is to be put in.
+pub(crate) fn make_room_for(root: &Path, relative: &Path, options: &ExtractOptions) -> Result<bool> {
+    match relative.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        Some(parent) => make_room(root, parent, options),
+        None => Ok(true),
+    }
+}
+
 pub(crate) fn should_write(path: &Path, overwrite: Overwrite) -> Result<bool> {
     match fs::symlink_metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),

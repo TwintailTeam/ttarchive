@@ -21,8 +21,11 @@ use crate::utils::limits::MemoryLimit;
 
 /// What to do about an entry that would write outside the destination.
 ///
-/// That means a name containing `..`, an absolute path or a drive letter, or a
-/// symbolic link pointing somewhere outside.
+/// That means a name containing `..`, an absolute path or a drive letter, a
+/// symbolic link pointing somewhere outside, a hard link to a file that lies
+/// behind a symbolic link, or an entry of any name that would land beneath a
+/// symbolic link, whether the link came from the archive or stood in the
+/// destination already. Nothing is written through a link either way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum UnsafeEntries {
     /// Stop the extraction. The default.

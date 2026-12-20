@@ -925,10 +925,13 @@ pub fn extract(archive: &Path, dest: &Path, wrapper: Wrapper, options: &ExtractO
 
         match entry.meta.kind {
             EntryKind::Directory => {
-                layout::create_directory(&root, relative, options.overwrite)?;
+                reporter.finish_entry();
+                if !layout::make_room(&root, relative, options)? {
+                    summary.refused += 1;
+                    continue;
+                }
                 directories.push((relative.clone(), *index));
                 summary.directories += 1;
-                reporter.finish_entry();
             }
 
             EntryKind::Symlink => {
@@ -937,8 +940,9 @@ pub fn extract(archive: &Path, dest: &Path, wrapper: Wrapper, options: &ExtractO
                     summary.skipped += 1;
                     continue;
                 }
-                if let Some(parent) = relative.parent().filter(|p| !p.as_os_str().is_empty()) {
-                    layout::create_directory(&root, parent, options.overwrite)?;
+                if !layout::make_room_for(&root, relative, options)? {
+                    summary.refused += 1;
+                    continue;
                 }
                 if crate::platform::policy::symlink_target_escapes(&root, &target, &entry.linkname, &planned_links) {
                     if options.unsafe_entries == crate::pipeline::UnsafeEntries::Skip {
@@ -957,8 +961,10 @@ pub fn extract(archive: &Path, dest: &Path, wrapper: Wrapper, options: &ExtractO
             }
 
             EntryKind::File => {
-                if let Some(parent) = relative.parent().filter(|p| !p.as_os_str().is_empty()) {
-                    layout::create_directory(&root, parent, options.overwrite)?;
+                if !layout::make_room_for(&root, relative, options)? {
+                    summary.refused += 1;
+                    reporter.finish_entry();
+                    continue;
                 }
                 if !layout::should_write(&target, options.overwrite)? {
                     summary.skipped += 1;
@@ -988,8 +994,9 @@ fn make_hard_links(root: &Path, links: impl IntoIterator<Item = (std::path::Path
         let path = root.join(&relative);
         let source = root.join(&link_target);
 
-        if let Some(parent) = relative.parent().filter(|p| !p.as_os_str().is_empty()) {
-            layout::create_directory(root, parent, options.overwrite)?;
+        if !layout::make_room_for(root, &relative, options)? {
+            summary.refused += 1;
+            continue;
         }
         if !layout::should_write(&path, options.overwrite)? {
             summary.skipped += 1;
@@ -1151,11 +1158,14 @@ fn extract_in_passing<R: Read>(mut reader: TarReader<R>, root: &Path, strip: usi
 
         match entry.meta.kind {
             EntryKind::Directory => {
-                layout::create_directory(root, &relative, options.overwrite)?;
-                directories.push((relative, entry.meta.clone()));
-                summary.directories += 1;
                 reporter.finish_entry();
                 reader.skip_data(&entry)?;
+                if !layout::make_room(root, &relative, options)? {
+                    summary.refused += 1;
+                    continue;
+                }
+                directories.push((relative, entry.meta.clone()));
+                summary.directories += 1;
             }
 
             EntryKind::Symlink => {
@@ -1170,8 +1180,12 @@ fn extract_in_passing<R: Read>(mut reader: TarReader<R>, root: &Path, strip: usi
             }
 
             EntryKind::File => {
-                if let Some(parent) = relative.parent().filter(|p| !p.as_os_str().is_empty()) {
-                    layout::create_directory(root, parent, options.overwrite)?;
+                if !layout::make_room_for(root, &relative, options)? {
+                    summary.refused += 1;
+                    slots[slot].refused = 1;
+                    reporter.finish_entry();
+                    reader.skip_data(&entry)?;
+                    continue;
                 }
                 if !layout::should_write(&target, options.overwrite)? {
                     summary.skipped += 1;
@@ -1210,8 +1224,9 @@ fn extract_in_passing<R: Read>(mut reader: TarReader<R>, root: &Path, strip: usi
     for link in &symlinks {
         stopper.check()?;
         let target = root.join(&link.relative);
-        if let Some(parent) = link.relative.parent().filter(|p| !p.as_os_str().is_empty()) {
-            layout::create_directory(root, parent, options.overwrite)?;
+        if !layout::make_room_for(root, &link.relative, options)? {
+            summary.refused += 1;
+            continue;
         }
 
         // Had the link been known before the files, an entry stored beneath
