@@ -5,9 +5,14 @@ fn too_far(distance: usize, held: usize, what: &str) -> Error { Error::malformed
 
 const DRAIN_THRESHOLD: usize = 64 * 1024;
 
+const DRAIN_WHOLE: usize = 16 * 1024 * 1024;
+
 const SLACK: usize = 32;
 
 const WILD: usize = 16;
+
+/// From this length up a match is copied in one move where it can be.
+const LONG: usize = 96;
 
 const GROWTH: usize = 64 * 1024;
 
@@ -53,7 +58,12 @@ impl Window {
         let droppable = self.filled - keep;
         let removable = self.read.min(droppable);
 
-        let threshold = self.dict_size.clamp(DRAIN_THRESHOLD, 16 * 1024 * 1024);
+        // Dropping what has been read means moving everything kept down to
+        // the front, so it is done only once a good part of that much can
+        // go: a whole dictionary's worth while the dictionary is small, a
+        // quarter of it once it is large. A fixed step would move a
+        // gigabyte dictionary once for every few megabytes decoded.
+        let threshold = self.dict_size.clamp(DRAIN_THRESHOLD, DRAIN_WHOLE).max(self.dict_size / 4);
         if removable >= threshold {
             self.buf.drain(..removable);
             self.filled -= removable;
@@ -103,11 +113,17 @@ impl Window {
         debug_assert!(data.len() >= len);
         self.room(len.max(WILD));
 
-        let mut done = 0usize;
-        while done < len {
-            let take = WILD.min(data.len() - done);
-            self.buf[self.filled + done..self.filled + done + take].copy_from_slice(&data[done..done + take]);
-            done += take;
+        // Whole blocks are moved even where the last one runs past `len`:
+        // a move of a fixed size needs no call and no loop over its bytes,
+        // and what it writes beyond is slack that the next write covers.
+        let at = self.filled;
+        let padded = len.div_ceil(WILD) * WILD;
+        if data.len() >= padded {
+            for (to, from) in self.buf[at..at + padded].chunks_exact_mut(WILD).zip(data[..padded].chunks_exact(WILD)) {
+                to.copy_from_slice(from);
+            }
+        } else {
+            self.buf[at..at + len].copy_from_slice(&data[..len]);
         }
 
         self.filled += len;
@@ -146,8 +162,14 @@ impl Window {
 
         let at = self.filled;
 
-        if distance >= WILD && len <= WILD {
+        // Most matches are short and not next to what they copy. Those go
+        // as one or two moves of a fixed size, which may write past the
+        // match into the slack kept after it.
+        if distance >= WILD && len <= 2 * WILD {
             self.buf.copy_within(at - distance..at - distance + WILD, at);
+            if len > WILD {
+                self.buf.copy_within(at - distance + WILD..at - distance + 2 * WILD, at + WILD);
+            }
             self.filled = at + len;
             self.total += len as u64;
             return Ok(());
@@ -162,7 +184,11 @@ impl Window {
         let start = self.filled - distance;
         let at = self.filled;
 
-        if distance >= WILD {
+        if distance >= len && len > LONG {
+            // Nothing the match copies is its own output, and it is long
+            // enough for one large move to beat many small ones.
+            self.buf.copy_within(start..start + len, at);
+        } else if distance >= WILD {
             let mut done = 0usize;
             while done < len {
                 self.buf.copy_within(start + done..start + done + WILD, at + done);

@@ -939,3 +939,31 @@ fn compress_output_decodes_at_every_code_width_it_can_be_asked_for() {
         assert!(back == data, "-b {bits}: decoded to {} bytes that are not the original", back.len());
     }
 }
+
+#[test]
+fn a_match_of_any_length_at_any_distance_is_copied_right_by_both_decoders_that_share_the_window() {
+    // The LZMA and zstd decoders copy matches through the same window, which
+    // takes a different path by how long a match is, how far back it
+    // reaches, and whether it overlaps what it writes. Each case here is
+    // noise, one such match, and a byte that ends it.
+    let lengths: Vec<usize> = (2..=40).chain([47, 48, 49, 63, 64, 65, 95, 96, 97, 98, 127, 128, 129, 255, 256, 257, 272, 273, 274, 600, 5000]).collect();
+
+    for distance in [1usize, 2, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 95, 96, 97, 300, 5000] {
+        let prefix = common::pseudo_random(distance + 40, distance as u32);
+
+        for &len in &lengths {
+            let mut data = prefix.clone();
+            for _ in 0..len {
+                data.push(data[data.len() - distance]);
+            }
+            data.push(!data[data.len() - distance]);
+            data.extend_from_slice(b"tail");
+
+            let packed = ttarchive::codecs::xz::encode::compress_at(&data, 32, ttarchive::codecs::Level::Default).unwrap();
+            assert!(ttarchive::codecs::xz::decompress(&packed, 0).unwrap() == data, "xz: {len} bytes from {distance} back");
+
+            let packed = ttarchive::codecs::zstd::encode::compress_at(&data, false, 32).unwrap();
+            assert!(ttarchive::codecs::zstd::decompress(&packed, 0).unwrap() == data, "zstd: {len} bytes from {distance} back");
+        }
+    }
+}
