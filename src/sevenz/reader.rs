@@ -2,6 +2,7 @@ use std::io::{self, Read};
 use std::path::Path;
 
 use crate::crypto::Password;
+use crate::crypto::sevenz_aes::Keys;
 use crate::sevenz::chain::{self, Stream};
 use crate::sevenz::header::{self, ArchiveHeader, RawHeader, SignatureHeader, StreamsInfo};
 use crate::sevenz::source::{ArchiveSource, Source};
@@ -35,7 +36,7 @@ pub struct SevenZReader<S> {
     source: S,
     signature: SignatureHeader,
     header: ArchiveHeader,
-    password: Option<Password>,
+    keys: Option<Keys>,
     limit: MemoryLimit,
     base: u64,
     pack_starts: Vec<u64>,
@@ -59,9 +60,10 @@ impl<S: Source> SevenZReader<S> {
     /// Open an archive whose header may make the reader hold at most `limit`.
     pub fn within(source: S, password: Option<Password>, limit: MemoryLimit) -> Result<Self> {
         let (base, signature) = locate(&source)?;
+        let keys = password.map(Keys::new);
 
         if signature.is_empty() {
-            return Ok(SevenZReader { source, signature, header: ArchiveHeader::default(), password, limit, base, pack_starts: Vec::new() });
+            return Ok(SevenZReader { source, signature, header: ArchiveHeader::default(), keys, limit, base, pack_starts: Vec::new() });
         }
 
         let mut budget = limit.budget();
@@ -81,7 +83,7 @@ impl<S: Source> SevenZReader<S> {
                 RawHeader::Plain(header) => break *header,
                 RawHeader::Encoded(_) if wrappings == MAX_HEADER_WRAPPINGS => return Err(Error::malformed(format!("7z header is wrapped in more than {MAX_HEADER_WRAPPINGS} encoded headers"))),
                 RawHeader::Encoded(streams) => {
-                    bytes = decode_header(&source, &streams, &chain::Context { password: password.as_ref(), limit }, base, &mut budget).map_err(|error| match streams.folders.first() {
+                    bytes = decode_header(&source, &streams, &chain::Context { password: keys.as_ref().map(Keys::password), limit, keys: keys.as_ref() }, base, &mut budget).map_err(|error| match streams.folders.first() {
                         Some(folder) => folder.explain(error),
                         None => error,
                     })?;
@@ -92,7 +94,7 @@ impl<S: Source> SevenZReader<S> {
         };
 
         let pack_starts = starts_of(&header.streams.pack)?;
-        Ok(SevenZReader { source, signature, header, password, limit, base, pack_starts })
+        Ok(SevenZReader { source, signature, header, keys, limit, base, pack_starts })
     }
 
     pub fn header(&self) -> &ArchiveHeader { &self.header }
@@ -107,7 +109,7 @@ impl<S: Source> SevenZReader<S> {
 
     pub fn packed_stream_at(&self, index: usize) -> Result<u64> { packed_offset(&self.header.streams, Some(&self.pack_starts), index, self.base) }
 
-    pub fn folder_reader(&self, index: usize) -> Result<Stream<'_>> { open_folder(&self.source, &self.header.streams, index, &chain::Context { password: self.password.as_ref(), limit: self.limit }, self.base, Some(&self.pack_starts)) }
+    pub fn folder_reader(&self, index: usize) -> Result<Stream<'_>> { open_folder(&self.source, &self.header.streams, index, &chain::Context { password: self.keys.as_ref().map(Keys::password), limit: self.limit, keys: self.keys.as_ref() }, self.base, Some(&self.pack_starts)) }
 
     pub fn locations(&self) -> Result<Vec<Location>> {
         let streams = &self.header.streams;

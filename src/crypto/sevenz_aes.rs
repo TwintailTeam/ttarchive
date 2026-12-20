@@ -76,13 +76,90 @@ pub fn derive_key(password: &Password, salt: &[u8], cycles: u8) -> [u8; 32] {
     key
 }
 
+/// The keys one password has been stretched into, kept for as long as an
+/// archive is being read or written.
+///
+/// Stretching a password takes 2^19 rounds of SHA-256 by default, a tenth
+/// of a second or more, and depends only on the password, the salt and the
+/// round count. 7-Zip writes one salt for a whole archive, so every folder
+/// and the header share a key; deriving it once per folder instead costs
+/// that tenth of a second hundreds of times over.
+pub struct Keys {
+    password: Password,
+    derived: std::sync::Mutex<Vec<std::sync::Arc<Derived>>>,
+}
+
+struct Derived {
+    salt: Vec<u8>,
+    cycles: u8,
+    key: std::sync::OnceLock<Key>,
+}
+
+struct Key([u8; 32]);
+
+impl Drop for Key {
+    fn drop(&mut self) {
+        for byte in self.0.iter_mut() {
+            unsafe { std::ptr::write_volatile(byte, 0) };
+        }
+        std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl Keys {
+    /// How many keys are kept. An archive whose folders each bring a salt
+    /// of their own gains nothing from more, and could otherwise make the
+    /// list as long as it has folders.
+    const KEPT: usize = 32;
+
+    pub fn new(password: Password) -> Self { Keys { password, derived: std::sync::Mutex::new(Vec::new()) } }
+
+    pub fn password(&self) -> &Password { &self.password }
+
+    /// The key for these properties, derived the first time it is asked for.
+    ///
+    /// Threads asking for the same key wait for the one deriving it. Threads
+    /// asking for different keys do not wait for each other.
+    pub fn key(&self, properties: &Properties) -> [u8; 32] {
+        let entry = {
+            let mut derived = self.derived.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            match derived.iter().find(|known| known.cycles == properties.cycles && known.salt == properties.salt) {
+                Some(known) => known.clone(),
+                None => {
+                    if derived.len() == Self::KEPT {
+                        derived.remove(0);
+                    }
+                    let fresh = std::sync::Arc::new(Derived { salt: properties.salt.clone(), cycles: properties.cycles, key: std::sync::OnceLock::new() });
+                    derived.push(fresh.clone());
+                    fresh
+                }
+            }
+        };
+
+        entry.key.get_or_init(|| Key(derive_key(&self.password, &entry.salt, entry.cycles))).0
+    }
+}
+
+impl std::fmt::Debug for Keys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.debug_struct("Keys").finish_non_exhaustive() }
+}
+
 fn utf16le(password: &Password) -> Vec<u8> { String::from_utf8_lossy(password.as_bytes()).encode_utf16().flat_map(u16::to_le_bytes).collect() }
 
 impl Properties {
     pub fn generate(cycles: u8) -> Self {
         let mut salt = vec![0u8; 8];
-        let mut iv = [0u8; BLOCK_SIZE];
         crate::crypto::random::fill(&mut salt);
+        Properties::with_salt(cycles, salt)
+    }
+
+    /// Properties with a salt already chosen and a fresh IV.
+    ///
+    /// One salt for a whole archive means one key for it, which is what
+    /// lets a reader derive that key once. The IV is what must differ from
+    /// folder to folder, and does.
+    pub fn with_salt(cycles: u8, salt: Vec<u8>) -> Self {
+        let mut iv = [0u8; BLOCK_SIZE];
         crate::crypto::random::fill(&mut iv[..8]);
         Properties { cycles: cycles & 0x3F, salt, iv }
     }

@@ -199,6 +199,7 @@ pub struct SevenZWriter<W: Write + Seek> {
     folders: Vec<FolderRecord>,
     files: Vec<FileRecord>,
     open: Option<OpenFolder>,
+    keys: Option<(sevenz_aes::Keys, Vec<u8>)>,
 }
 
 impl<W: Write + Seek> SevenZWriter<W> {
@@ -210,8 +211,16 @@ impl<W: Write + Seek> SevenZWriter<W> {
             return Err(Error::Unsupported(Unsupported::Other("a delta filter whose distance is not between 1 and 256, which is all the coder can record")));
         }
 
+        // One salt, and so one key, for the whole archive, as 7-Zip writes.
+        // Each folder still gets an IV of its own.
+        let keys = options.password.clone().map(|password| {
+            let mut salt = vec![0u8; 8];
+            crate::crypto::random::fill(&mut salt);
+            (sevenz_aes::Keys::new(password), salt)
+        });
+
         out.write_all(&[0u8; spec::SIGNATURE_HEADER_LEN])?;
-        Ok(SevenZWriter { out, options, position: 0, folders: Vec::new(), files: Vec::new(), open: None })
+        Ok(SevenZWriter { out, options, position: 0, folders: Vec::new(), files: Vec::new(), open: None, keys })
     }
 
     pub fn add_directory(&mut self, item: &Item) { self.files.push(FileRecord { name: item.name.clone(), has_stream: false, is_empty_file: false, is_anti: false, mtime: item.mtime, mtime_nanos: item.mtime_nanos, attributes: item.attributes }); }
@@ -336,10 +345,10 @@ impl<W: Write + Seek> SevenZWriter<W> {
     }
 
     fn seal(&self, compressed: Vec<u8>) -> Result<Sealed> {
-        let Some(password) = &self.options.password else { return Ok((compressed, None)) };
+        let Some((keys, salt)) = &self.keys else { return Ok((compressed, None)) };
 
-        let properties = sevenz_aes::Properties::generate(DEFAULT_CYCLES);
-        let key = properties.key(password);
+        let properties = sevenz_aes::Properties::with_salt(DEFAULT_CYCLES, salt.clone());
+        let key = keys.key(&properties);
         let plain_len = compressed.len() as u64;
         let sealed = sevenz_aes::cbc_encrypt(&compressed, &key, properties.iv)?;
 

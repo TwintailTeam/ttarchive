@@ -24,6 +24,10 @@ pub struct Context<'a> {
 
     /// The most memory a coder's dictionary or model may ask for.
     pub limit: MemoryLimit,
+
+    /// Keys already derived from the password, so that folders sharing a
+    /// salt share the work. When set, its password is the one used.
+    pub keys: Option<&'a sevenz_aes::Keys>,
 }
 
 pub fn decoder<'a>(folder: &Folder, packed: Vec<Stream<'a>>, password: Option<&Password>) -> Result<Stream<'a>> { decoder_within(folder, packed, &Context { password, ..Context::default() }) }
@@ -67,7 +71,7 @@ fn build<'a>(folder: &Folder, out_index: usize, slots: &mut Vec<Option<Stream<'a
 }
 
 fn coder_reader<'a>(coder: &Coder, inputs: Vec<Stream<'a>>, size: u64, context: &Context<'_>) -> Result<Stream<'a>> {
-    let Context { password, limit } = *context;
+    let Context { password, limit, keys } = *context;
 
     let single = |mut inputs: Vec<Stream<'a>>| -> Result<Stream<'a>> {
         match inputs.len() {
@@ -116,9 +120,12 @@ fn coder_reader<'a>(coder: &Coder, inputs: Vec<Stream<'a>>, size: u64, context: 
             Ok(Box::new(Bcj2Decoder::new(main, call, jump, range, size)?))
         }
         Codec::Aes256Sha256 => {
-            let password = password.ok_or_else(|| Error::PasswordRequired { entry: "a 7z folder".into() })?;
             let properties = sevenz_aes::Properties::parse(&coder.properties)?;
-            let key = properties.key(password);
+            let key = match (keys, password) {
+                (Some(keys), _) => keys.key(&properties),
+                (None, Some(password)) => properties.key(password),
+                (None, None) => return Err(Error::PasswordRequired { entry: "a 7z folder".into() }),
+            };
             Ok(Box::new(Limited::new(CbcDecryptReader::new(single(inputs)?, &key, properties.iv)?, size)))
         }
     }

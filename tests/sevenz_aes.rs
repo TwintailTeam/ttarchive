@@ -35,6 +35,64 @@ fn cbc_encryption_matches_the_published_vectors_for_every_key_size() {
 }
 
 #[test]
+fn kept_keys_are_the_keys_a_fresh_derivation_gives_however_many_salts_go_by() {
+    use ttarchive::crypto::Password;
+    use ttarchive::crypto::sevenz_aes::{Keys, Properties, derive_key};
+
+    let password = Password::from("correct horse");
+    let keys = Keys::new(password.clone());
+
+    // More salts than are kept, each asked for twice, the second time after
+    // the rest have had their turn and the first may have been let go.
+    let all: Vec<Properties> = (0..40u8).map(|index| Properties { cycles: 3 + index % 4, salt: vec![index, 0xAA, index / 3], iv: [0; 16] }).collect();
+    for round in 0..2 {
+        for properties in &all {
+            assert_eq!(keys.key(properties), derive_key(&password, &properties.salt, properties.cycles), "round {round}, salt {:?}", properties.salt);
+        }
+    }
+
+    let (same_salt, other_rounds) = (Properties { cycles: 5, salt: vec![9; 8], iv: [1; 16] }, Properties { cycles: 6, salt: vec![9; 8], iv: [1; 16] });
+    assert_ne!(keys.key(&same_salt), keys.key(&other_rounds), "the round count is part of what names a key");
+    assert_eq!(keys.key(&same_salt), keys.key(&Properties { iv: [7; 16], ..same_salt.clone() }), "the IV is not");
+}
+
+#[test]
+fn an_archive_of_many_encrypted_folders_derives_its_key_once() {
+    use std::time::{Duration, Instant};
+    use ttarchive::crypto::Password;
+    use ttarchive::sevenz::writer::{Item, Options, Packing, SevenZWriter};
+
+    let dir = common::TempDir::new("7z-key-once");
+    let archive = dir.join("many.7z");
+    let folders = 48;
+
+    let started = Instant::now();
+    let derived = sevenz_aes::derive_key(&Password::from("pw"), &[1, 2, 3, 4, 5, 6, 7, 8], 19);
+    let once = started.elapsed();
+    assert_ne!(derived, [0u8; 32]);
+
+    let started = Instant::now();
+    let options = Options { packing: Packing::Copy, block_size: Some(0), password: Some(Password::from("pw")), encrypt_header: true, ..Options::default() };
+    let mut writer = SevenZWriter::new(std::fs::File::create(&archive).unwrap(), options).unwrap();
+    for index in 0..folders {
+        writer.add_file(&Item { name: format!("f{index:02}.txt"), mtime: None, mtime_nanos: 0, attributes: Some(0x20) }, format!("file {index}").as_bytes()).unwrap();
+    }
+    writer.finish().unwrap();
+    let writing = started.elapsed();
+
+    let started = Instant::now();
+    let summary = ttarchive::Archive::new(&archive).set_password("pw").set_threads(Some(1)).extract_to(dir.join("out")).unwrap();
+    let reading = started.elapsed();
+    assert_eq!(summary.files, folders as u64);
+    assert_eq!(std::fs::read(dir.join("out/f07.txt")).unwrap(), b"file 7");
+
+    // One derivation each for writing and for reading, where there used to
+    // be one for every folder and one more for the header.
+    let allowance = once * 12 + Duration::from_millis(500);
+    assert!(writing < allowance && reading < allowance, "one derivation takes {once:?}; writing {folders} folders took {writing:?} and reading them {reading:?}");
+}
+
+#[test]
 fn what_cbc_encryption_writes_cbc_decryption_reads_at_every_length() {
     let key = common::pseudo_random(32, 11);
     let iv: [u8; 16] = common::pseudo_random(16, 12).try_into().unwrap();
