@@ -98,7 +98,8 @@ impl Wrapper {
     ///
     /// Every one of these formats defines such a file to hold the data of
     /// its streams joined, which is what lets a tarball be compressed in
-    /// pieces by several threads. A raw LZMA stream has no such rule.
+    /// pieces by several threads. A raw LZMA stream has no such rule; its
+    /// writer puts the threads to finding matches instead.
     fn splits(self) -> bool {
         match self {
             Wrapper::Gzip | Wrapper::Bzip2 | Wrapper::Xz | Wrapper::Zstd | Wrapper::Lzip => true,
@@ -376,20 +377,20 @@ trait ReadSeek: Read + std::io::Seek {}
 impl<T: Read + std::io::Seek> ReadSeek for T {}
 
 trait Encoding: Sized {
-    fn start(out: BufWriter<File>, depth: usize, level: Level) -> Result<Self>;
+    fn start(out: BufWriter<File>, depth: usize, level: Level, threads: usize) -> Result<Self>;
     fn push(&mut self, bytes: &[u8]) -> Result<()>;
     fn finish(self) -> Result<BufWriter<File>>;
 
-    fn once(plain: &[u8], depth: usize, level: Level) -> Result<Vec<u8>>;
+    fn once(plain: &[u8], depth: usize, level: Level, threads: usize) -> Result<Vec<u8>>;
     fn threshold(level: Level) -> usize;
 }
 
 impl Encoding for lzma::alone::Writer<BufWriter<File>> {
-    fn start(out: BufWriter<File>, depth: usize, level: Level) -> Result<Self> { lzma::alone::Writer::new(out, depth, level) }
+    fn start(out: BufWriter<File>, depth: usize, level: Level, threads: usize) -> Result<Self> { Ok(lzma::alone::Writer::new(out, depth, level)?.on_threads(threads)) }
     fn push(&mut self, bytes: &[u8]) -> Result<()> { lzma::alone::Writer::push(self, bytes) }
     fn finish(self) -> Result<BufWriter<File>> { lzma::alone::Writer::finish(self) }
 
-    fn once(plain: &[u8], depth: usize, level: Level) -> Result<Vec<u8>> { lzma::alone::compress_at(plain, depth, level) }
+    fn once(plain: &[u8], depth: usize, level: Level, threads: usize) -> Result<Vec<u8>> { lzma::alone::compress_on(plain, depth, level, threads) }
     fn threshold(level: Level) -> usize { lzma::encode::dictionary_at(usize::MAX, level) as usize }
 }
 
@@ -399,10 +400,11 @@ struct Staged<E: Encoding> {
     file: Option<BufWriter<File>>,
     depth: usize,
     level: Level,
+    threads: usize,
 }
 
 impl<E: Encoding> Staged<E> {
-    fn new(file: BufWriter<File>, depth: usize, level: Level) -> Self { Staged { held: Vec::new(), stream: None, file: Some(file), depth, level } }
+    fn new(file: BufWriter<File>, depth: usize, level: Level, threads: usize) -> Self { Staged { held: Vec::new(), stream: None, file: Some(file), depth, level, threads } }
 
     fn push(&mut self, bytes: &[u8]) -> Result<()> {
         if let Some(stream) = &mut self.stream {
@@ -415,7 +417,7 @@ impl<E: Encoding> Staged<E> {
         }
 
         let file = self.file.take().ok_or_else(|| Error::malformed("internal: the tarball sink was already finished"))?;
-        let mut stream = E::start(file, self.depth, self.level)?;
+        let mut stream = E::start(file, self.depth, self.level, self.threads)?;
         stream.push(&std::mem::take(&mut self.held))?;
         self.stream = Some(stream);
         Ok(())
@@ -426,7 +428,7 @@ impl<E: Encoding> Staged<E> {
             Some(stream) => stream.finish()?,
             None => {
                 let mut file = self.file.ok_or_else(|| Error::malformed("internal: the tarball sink was already finished"))?;
-                file.write_all(&E::once(&self.held, self.depth, self.level)?)?;
+                file.write_all(&E::once(&self.held, self.depth, self.level, self.threads)?)?;
                 file
             }
         };
@@ -569,7 +571,7 @@ impl Sink {
         Ok(match wrapper {
             Wrapper::None => Sink::Plain(file),
             w if w.splits() => Sink::Split(Box::new(Parallel::new(file, wrapper, level, threads))),
-            Wrapper::Lzma => Sink::Lzma(Box::new(Staged::new(file, level.search_depth(), level))),
+            Wrapper::Lzma => Sink::Lzma(Box::new(Staged::new(file, level.search_depth(), level, thread_count(threads, usize::MAX)))),
             other => return Err(other.unsupported()),
         })
     }

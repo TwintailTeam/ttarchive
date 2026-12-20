@@ -220,7 +220,9 @@ pub struct CreateOptions {
     /// pieces are the same whatever the number of threads, so the archive
     /// does not depend on it. Each worker holds its piece and its
     /// compressor's tables: up to about 128 MiB per thread, and 2 GiB in
-    /// all. A raw `.tar.lzma` cannot be cut into pieces and uses one thread.
+    /// all. A raw `.tar.lzma` cannot be cut into pieces. There the threads,
+    /// up to five of them, share the search for matches, which takes the
+    /// time down to a little under half; at [`Level::Fast`] it uses one.
     ///
     /// A 7z packed with LZMA2 is cut into pieces in the same way, within its
     /// solid blocks of 64 MiB and within one large file alike, to the same

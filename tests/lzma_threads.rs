@@ -1,8 +1,13 @@
 mod common;
 
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+use common::TempDir;
 use ttarchive::codecs::Level;
 use ttarchive::codecs::lzma::encode::{Encoder, Feed, Finder, RangeEncoder};
 use ttarchive::codecs::lzma::{Properties, alone};
+use ttarchive::{Archive, ArchiveType};
 
 /// Machine code, prose and noise: data with matches of every length and
 /// distance, and stretches with none.
@@ -125,4 +130,38 @@ fn a_raw_lzma_stream_is_the_same_bytes_on_any_number_of_threads() {
             assert!(alone::compress_on(&data, depth, level, threads).unwrap() == whole, "{level:?}: packed in one go on {threads} threads");
         }
     }
+}
+
+#[test]
+fn a_tar_lzma_made_on_many_threads_is_the_one_made_on_one() {
+    let dir = TempDir::new("lzma-threads");
+    let source = dir.write("src/code.bin", varied(9_500_000));
+    dir.write("src/prose.txt", common::compressible(400_000));
+    let source = source.parent().unwrap().to_path_buf();
+
+    let pack = |threads: usize| {
+        let archive = dir.join(format!("on-{threads}.tar.lzma"));
+        Archive::new(&archive).set_type(ArchiveType::TarLzma).set_threads(Some(threads)).create_from([&source]).unwrap();
+        std::fs::read(archive).unwrap()
+    };
+
+    let one = pack(1);
+    for threads in [2, 5] {
+        assert!(pack(threads) == one, "{threads} threads wrote a different archive from one");
+    }
+
+    let out = dir.join("out");
+    Archive::new(dir.join("on-5.tar.lzma")).extract_to(&out).unwrap();
+    assert!(std::fs::read(out.join("src/code.bin")).unwrap() == varied(9_500_000));
+
+    if !common::have("xz") {
+        return common::skip("xz");
+    }
+    let mut child = Command::new("xz").args(["--format=lzma", "-dc"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let feeder = std::thread::spawn(move || stdin.write_all(&one));
+    let unpacked = child.wait_with_output().unwrap();
+    feeder.join().unwrap().unwrap();
+    assert!(unpacked.status.success(), "xz refused it: {}", String::from_utf8_lossy(&unpacked.stderr));
+    assert!(unpacked.stdout.len() > 9_900_000, "xz unpacked {} bytes of tar", unpacked.stdout.len());
 }
