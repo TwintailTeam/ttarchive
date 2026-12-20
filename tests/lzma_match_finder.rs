@@ -145,7 +145,7 @@ fn finds_matches_past_the_four_gigabyte_mark() {
     let props = Properties { lc: 3, lp: 0, pb: 2, dict_size: 1 << 20 };
 
     let mut sizes = Vec::new();
-    for base in [0usize, 1 << 20, 4_294_000_000, 4_294_967_000, 9_000_000_000] {
+    for base in [0u64, 1 << 20, 4_294_000_000, 4_294_967_000, 9_000_000_000].into_iter().filter_map(|base| usize::try_from(base).ok()) {
         let feed = Feed::from(&data, base);
         let mut finder = Finder::new(data.len(), props.dict_size as usize, 32);
         let mut encoder = Encoder::new(props);
@@ -167,7 +167,7 @@ fn encodes_a_span_that_starts_at_the_feed_base() {
     let data = block_repeated(1024, 32 * 1024);
     let props = Properties { lc: 3, lp: 0, pb: 2, dict_size: 1 << 16 };
 
-    for base in [0usize, 1, 4096, 1 << 20, 5_000_000_000] {
+    for base in [0u64, 1, 4096, 1 << 20, 5_000_000_000].into_iter().filter_map(|base| usize::try_from(base).ok()) {
         let feed = Feed::from(&data, base);
         let mut finder = Finder::new(data.len(), props.dict_size as usize, 32);
         let mut encoder = Encoder::new(props);
