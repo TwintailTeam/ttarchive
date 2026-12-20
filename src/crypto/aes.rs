@@ -1,3 +1,4 @@
+use crate::crypto::Wipe;
 use crate::crypto::aes_ct::{self, BATCH_BYTES};
 
 pub const BLOCK_SIZE: usize = 16;
@@ -88,6 +89,11 @@ pub struct Aes {
     sliced: Box<aes_ct::Schedule>,
 }
 
+/// The round keys are the key, spread out. The bit-sliced copy wipes itself.
+impl Drop for Aes {
+    fn drop(&mut self) { self.round_keys.wipe(); }
+}
+
 impl Aes {
     pub fn new(key: &[u8]) -> Option<Self> {
         let size = KeySize::from_key_len(key.len())?;
@@ -152,6 +158,10 @@ pub struct AesDecrypt {
     sliced: Box<aes_ct::Schedule>,
 }
 
+impl Drop for AesDecrypt {
+    fn drop(&mut self) { self.round_keys.wipe(); }
+}
+
 impl AesDecrypt {
     pub fn new(key: &[u8]) -> Option<Self> {
         let forward = Aes::new(key)?;
@@ -166,7 +176,8 @@ impl AesDecrypt {
             }
         }
 
-        Some(AesDecrypt { round_keys, rounds, sliced: forward.sliced.clone() })
+        let sliced = forward.sliced.clone();
+        Some(AesDecrypt { round_keys, rounds, sliced })
     }
 
     pub fn rounds(&self) -> usize { self.rounds }
@@ -212,6 +223,11 @@ enum Backend {
     Software(Aes),
     #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
     Hardware(crate::crypto::aes_ni::AesNi),
+}
+
+/// Keystream not yet used is as secret as the data it will cover.
+impl Drop for AesCtr {
+    fn drop(&mut self) { self.keystream.wipe(); }
 }
 
 impl AesCtr {

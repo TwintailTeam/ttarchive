@@ -1,3 +1,4 @@
+use crate::crypto::Wipe;
 use crate::crypto::sha1::{self, BLOCK_LEN, DIGEST_LEN, Sha1};
 
 /// HMAC-SHA1, holding the hash state after each of its two key pads.
@@ -31,16 +32,29 @@ impl HmacSha1 {
         let mut outer = Sha1::new();
         outer.update(&outer_key);
 
+        padded.wipe();
+        inner_key.wipe();
+        outer_key.wipe();
+
         HmacSha1 { inner, outer }
     }
 
     pub fn update(&mut self, data: &[u8]) { self.inner.update(data); }
 
-    pub fn finish(self) -> [u8; DIGEST_LEN] {
-        let inner = self.inner.finish();
-        let mut outer = self.outer;
+    pub fn finish(mut self) -> [u8; DIGEST_LEN] {
+        let inner = std::mem::take(&mut self.inner).finish();
+        let mut outer = std::mem::take(&mut self.outer);
         outer.update(&inner);
         outer.finish()
+    }
+}
+
+/// The two hash states are what the key is used through; anyone holding
+/// them can compute tags under it.
+impl Drop for HmacSha1 {
+    fn drop(&mut self) {
+        self.inner.wipe();
+        self.outer.wipe();
     }
 }
 
@@ -61,7 +75,7 @@ fn digest_block() -> [u8; BLOCK_LEN] {
 
 pub fn pbkdf2_sha1(password: &[u8], salt: &[u8], iterations: u32, out: &mut [u8]) {
     let base = HmacSha1::new(password);
-    let (after_inner_pad, after_outer_pad) = (base.inner.chaining_value(), base.outer.chaining_value());
+    let (mut after_inner_pad, mut after_outer_pad) = (base.inner.chaining_value(), base.outer.chaining_value());
 
     for (block_index, chunk) in out.chunks_mut(DIGEST_LEN).enumerate() {
         let mut mac = base.clone();
@@ -102,7 +116,14 @@ pub fn pbkdf2_sha1(password: &[u8], salt: &[u8], iterations: u32, out: &mut [u8]
         }
         let take = chunk.len();
         chunk.copy_from_slice(&derived[..take]);
+
+        derived.wipe();
+        accumulator.wipe();
+        block.wipe();
     }
+
+    after_inner_pad.wipe();
+    after_outer_pad.wipe();
 }
 
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {

@@ -1,6 +1,6 @@
 use crate::crypto::aes::AesCtr;
 use crate::crypto::hmac::{HmacSha1, constant_time_eq, pbkdf2_sha1};
-use crate::crypto::random;
+use crate::crypto::{Secret, random};
 use crate::utils::error::{Error, Result};
 
 pub(crate) const ITERATIONS: u32 = 1000;
@@ -78,20 +78,20 @@ impl AesExtra {
 pub(crate) fn overhead(strength: Strength) -> u64 { (strength.salt_len() + VERIFIER_LEN + AUTH_CODE_LEN) as u64 }
 
 struct DerivedKeys {
-    encryption: Vec<u8>,
-    authentication: Vec<u8>,
+    encryption: Secret<Vec<u8>>,
+    authentication: Secret<Vec<u8>>,
     verifier: [u8; VERIFIER_LEN],
 }
 
 fn derive(password: &[u8], salt: &[u8], strength: Strength) -> DerivedKeys {
     let key_len = strength.key_len();
-    let mut material = vec![0u8; key_len * 2 + VERIFIER_LEN];
+    let mut material = Secret::new(vec![0u8; key_len * 2 + VERIFIER_LEN]);
     pbkdf2_sha1(password, salt, ITERATIONS, &mut material);
 
     let mut verifier = [0u8; VERIFIER_LEN];
     verifier.copy_from_slice(&material[key_len * 2..]);
 
-    DerivedKeys { encryption: material[..key_len].to_vec(), authentication: material[key_len..key_len * 2].to_vec(), verifier }
+    DerivedKeys { encryption: Secret::new(material[..key_len].to_vec()), authentication: Secret::new(material[key_len..key_len * 2].to_vec()), verifier }
 }
 
 pub(crate) struct AesDecryptor {

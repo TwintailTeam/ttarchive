@@ -150,6 +150,25 @@ pub(crate) struct AesNiDecrypt {
 unsafe impl Send for AesNiDecrypt {}
 unsafe impl Sync for AesNiDecrypt {}
 
+/// Overwrite a key schedule with zeros in a way the compiler may not leave
+/// out; see [`crate::crypto::Secret`].
+fn wipe_schedule(round_keys: &mut [Block; SCHEDULE]) {
+    for key in round_keys.iter_mut() {
+        // SAFETY: `key` is a valid, aligned, exclusive reference to a vector
+        // of plain bytes, for which all zeros is a value.
+        unsafe { std::ptr::write_volatile(key, std::mem::zeroed()) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
+impl Drop for AesNi {
+    fn drop(&mut self) { wipe_schedule(&mut self.round_keys); }
+}
+
+impl Drop for AesNiDecrypt {
+    fn drop(&mut self) { wipe_schedule(&mut self.round_keys); }
+}
+
 impl AesNi {
     pub(crate) fn new(key: &[u8]) -> Option<Self> {
         if !available() {

@@ -267,6 +267,14 @@ pub(crate) struct Schedule {
     rounds: usize,
 }
 
+impl Drop for Schedule {
+    fn drop(&mut self) {
+        for key in self.keys.iter_mut() {
+            crate::crypto::Wipe::wipe(key);
+        }
+    }
+}
+
 impl Schedule {
     pub(crate) fn new(round_keys: &[u8; 240], rounds: usize) -> Self {
         let mut keys = [[0u64; 8]; 15];
@@ -276,6 +284,7 @@ impl Schedule {
                 block.copy_from_slice(&round_keys[round * BLOCK_SIZE..(round + 1) * BLOCK_SIZE]);
             }
             *key = pack(&bytes);
+            crate::crypto::Wipe::wipe(&mut bytes);
         }
         Schedule { keys, rounds }
     }

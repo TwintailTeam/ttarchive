@@ -1,3 +1,5 @@
+use crate::crypto::Wipe;
+
 pub const DIGEST_LEN: usize = 20;
 pub const BLOCK_LEN: usize = 64;
 
@@ -58,7 +60,15 @@ impl Sha1 {
         for (i, word) in self.state.iter().enumerate() {
             out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
         }
+        tail.wipe();
+        self.wipe();
         out
+    }
+
+    /// Overwrite the state with zeros. Under HMAC it is as good as the key.
+    pub(crate) fn wipe(&mut self) {
+        self.state.wipe();
+        self.buffer.wipe();
     }
 
     /// The chaining value after the whole blocks taken so far.
