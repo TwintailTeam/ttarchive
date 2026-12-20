@@ -215,6 +215,12 @@ pub struct CreateOptions {
     pub recursive: bool,
 
     /// How many worker threads to use. `None` uses every core.
+    ///
+    /// A tarball is compressed in pieces, one per worker at a time, and the
+    /// pieces are the same whatever the number of threads, so the archive
+    /// does not depend on it. Each worker holds its piece and its
+    /// compressor's tables: up to about 128 MiB per thread, and 1 GiB in
+    /// all. A raw `.tar.lzma` cannot be cut into pieces and uses one thread.
     pub threads: Option<usize>,
 
     /// A comment to store in the archive. ZIP only.

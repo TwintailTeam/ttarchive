@@ -94,16 +94,39 @@ impl Wrapper {
         }
     }
 
+    /// Whether a file in this wrapper may be several streams end to end.
+    ///
+    /// Every one of these formats defines such a file to hold the data of
+    /// its streams joined, which is what lets a tarball be compressed in
+    /// pieces by several threads. A raw LZMA stream has no such rule.
     fn splits(self) -> bool {
         match self {
-            Wrapper::Gzip | Wrapper::Bzip2 => true,
-            Wrapper::None | Wrapper::Xz | Wrapper::Zstd | Wrapper::Lzma | Wrapper::Compress | Wrapper::Lzip => false,
+            Wrapper::Gzip | Wrapper::Bzip2 | Wrapper::Xz | Wrapper::Zstd | Wrapper::Lzip => true,
+            Wrapper::None | Wrapper::Lzma | Wrapper::Compress => false,
         }
     }
 
+    /// How much of the tar each piece holds.
+    ///
+    /// A piece starts with no history, so it has to be long next to the
+    /// distance its compressor looks back, or the joins cost ratio: three
+    /// dictionaries for LZMA, as xz itself cuts its blocks, and two windows
+    /// for zstd. Deflate and bzip2 look back so little that the size hardly
+    /// matters.
+    fn piece(self, level: Level) -> usize {
+        match self {
+            Wrapper::Xz | Wrapper::Lzip => 3 * lzma::encode::dictionary_at(usize::MAX, level) as usize,
+            Wrapper::Zstd => 2 * zstd::encode::WINDOW_SIZE,
+            _ => 2 << 20,
+        }
+    }
+
+    /// Roughly what one worker holds besides its piece and its output.
     fn worker_memory(self, level: Level) -> usize {
         match self {
             Wrapper::Bzip2 => 24 * 100_000 * level.bzip2_block_size() as usize,
+            Wrapper::Xz | Wrapper::Lzip => 12 * lzma::encode::dictionary_at(usize::MAX, level) as usize,
+            Wrapper::Zstd => 64 << 20,
             _ => 3 << 20,
         }
     }
@@ -114,7 +137,8 @@ impl Wrapper {
             Wrapper::Bzip2 => bzip2::compress(piece, level.bzip2_block_size()),
             Wrapper::Xz => xz::encode::compress_at(piece, level.search_depth(), level),
             Wrapper::Zstd => zstd::encode::compress_at(piece, true, level.search_depth()),
-            Wrapper::None | Wrapper::Lzma | Wrapper::Compress | Wrapper::Lzip => Err(self.unsupported()),
+            Wrapper::Lzip => lzip::compress_at(piece, level.search_depth(), level),
+            Wrapper::None | Wrapper::Lzma | Wrapper::Compress => Err(self.unsupported()),
         }
     }
 }
@@ -369,33 +393,6 @@ impl Encoding for lzma::alone::Writer<BufWriter<File>> {
     fn threshold(level: Level) -> usize { lzma::encode::dictionary_at(usize::MAX, level) as usize }
 }
 
-impl Encoding for zstd::encode::Writer<BufWriter<File>> {
-    fn start(out: BufWriter<File>, depth: usize, _level: Level) -> Result<Self> { zstd::encode::Writer::new(out, true, depth) }
-    fn push(&mut self, bytes: &[u8]) -> Result<()> { zstd::encode::Writer::push(self, bytes) }
-    fn finish(self) -> Result<BufWriter<File>> { zstd::encode::Writer::finish(self) }
-
-    fn once(plain: &[u8], depth: usize, _level: Level) -> Result<Vec<u8>> { zstd::encode::compress_at(plain, true, depth) }
-    fn threshold(_level: Level) -> usize { zstd::encode::WINDOW_SIZE }
-}
-
-impl Encoding for lzip::Writer<BufWriter<File>> {
-    fn start(out: BufWriter<File>, depth: usize, level: Level) -> Result<Self> { lzip::Writer::new(out, depth, level) }
-    fn push(&mut self, bytes: &[u8]) -> Result<()> { lzip::Writer::push(self, bytes) }
-    fn finish(self) -> Result<BufWriter<File>> { lzip::Writer::finish(self) }
-
-    fn once(plain: &[u8], depth: usize, level: Level) -> Result<Vec<u8>> { lzip::compress_at(plain, depth, level) }
-    fn threshold(level: Level) -> usize { lzma::encode::dictionary_at(usize::MAX, level) as usize }
-}
-
-impl Encoding for xz::encode::Writer<BufWriter<File>> {
-    fn start(out: BufWriter<File>, depth: usize, level: Level) -> Result<Self> { xz::encode::Writer::new(out, depth, level) }
-    fn push(&mut self, bytes: &[u8]) -> Result<()> { xz::encode::Writer::push(self, bytes) }
-    fn finish(self) -> Result<BufWriter<File>> { xz::encode::Writer::finish(self) }
-
-    fn once(plain: &[u8], depth: usize, level: Level) -> Result<Vec<u8>> { xz::encode::compress_at(plain, depth, level) }
-    fn threshold(level: Level) -> usize { lzma::encode::dictionary_at(usize::MAX, level) as usize }
-}
-
 struct Staged<E: Encoding> {
     held: Vec<u8>,
     stream: Option<E>,
@@ -449,20 +446,27 @@ struct Parallel {
 }
 
 impl Parallel {
-    const PIECE: usize = 2 << 20;
-
-    /// What the workers together may hold. A bzip2 worker at its largest
-    /// block size needs about 26 MiB, so this is room for twenty of them;
-    /// the budget the rest of the pipeline works to would leave it two.
-    const BUDGET: usize = 512 << 20;
+    /// What each thread asked for adds to what the workers together may
+    /// hold, and the most that may come to.
+    ///
+    /// A worker holds its piece, its output and its compressor's tables:
+    /// about 26 MiB for bzip2, 80 MiB for xz at the default level, and
+    /// several hundred for xz at its best. The budget the rest of the
+    /// pipeline works to, 64 MiB, would leave bzip2 two workers and xz less
+    /// than one. This one gives the lighter compressors a worker per thread,
+    /// xz about eight, and xz at its best a single one.
+    const PER_THREAD: usize = 128 << 20;
+    const BUDGET_MAX: usize = 1 << 30;
 
     fn new(out: BufWriter<File>, wrapper: Wrapper, level: Level, threads: Option<usize>) -> Self {
         let wanted = thread_count(threads, usize::MAX);
+        let chunk = wrapper.piece(level);
 
-        let each = 2 * Self::PIECE + wrapper.worker_memory(level);
-        let threads = ((Self::BUDGET / each).max(1)).min(wanted);
+        let budget = (wanted * Self::PER_THREAD).clamp(512 << 20, Self::BUDGET_MAX);
+        let each = chunk + chunk / 2 + wrapper.worker_memory(level);
+        let threads = ((budget / each).max(1)).min(wanted);
 
-        Parallel { out, wrapper, level, filling: Vec::with_capacity(Self::PIECE), queued: Vec::new(), chunk: Self::PIECE, threads }
+        Parallel { out, wrapper, level, filling: Vec::new(), queued: Vec::new(), chunk, threads }
     }
 
     fn wave(&mut self) -> Result<()> {
@@ -515,7 +519,7 @@ impl Write for Parallel {
             rest = &rest[take..];
 
             if self.filling.len() == self.chunk {
-                let piece = std::mem::replace(&mut self.filling, Vec::with_capacity(self.chunk));
+                let piece = std::mem::take(&mut self.filling);
                 self.queued.push(piece);
 
                 if self.queued.len() >= self.threads {
@@ -534,9 +538,6 @@ enum Sink {
     Plain(BufWriter<File>),
     Split(Box<Parallel>),
     Lzma(Box<Staged<lzma::alone::Writer<BufWriter<File>>>>),
-    Xz(Box<Staged<xz::encode::Writer<BufWriter<File>>>>),
-    Zstd(Box<Staged<zstd::encode::Writer<BufWriter<File>>>>),
-    Lzip(Box<Staged<lzip::Writer<BufWriter<File>>>>),
 }
 
 impl Write for Sink {
@@ -548,18 +549,6 @@ impl Write for Sink {
                 inner.push(buf).map_err(std::io::Error::other)?;
                 Ok(buf.len())
             }
-            Sink::Xz(inner) => {
-                inner.push(buf).map_err(std::io::Error::other)?;
-                Ok(buf.len())
-            }
-            Sink::Zstd(inner) => {
-                inner.push(buf).map_err(std::io::Error::other)?;
-                Ok(buf.len())
-            }
-            Sink::Lzip(inner) => {
-                inner.push(buf).map_err(std::io::Error::other)?;
-                Ok(buf.len())
-            }
         }
     }
 
@@ -567,7 +556,7 @@ impl Write for Sink {
         match self {
             Sink::Plain(inner) => inner.flush(),
             Sink::Split(inner) => inner.flush(),
-            Sink::Lzma(..) | Sink::Xz(..) | Sink::Zstd(..) | Sink::Lzip(..) => Ok(()),
+            Sink::Lzma(..) => Ok(()),
         }
     }
 }
@@ -579,10 +568,7 @@ impl Sink {
         Ok(match wrapper {
             Wrapper::None => Sink::Plain(file),
             w if w.splits() => Sink::Split(Box::new(Parallel::new(file, wrapper, level, threads))),
-            Wrapper::Xz => Sink::Xz(Box::new(Staged::new(file, level.search_depth(), level))),
-            Wrapper::Zstd => Sink::Zstd(Box::new(Staged::new(file, level.search_depth(), level))),
             Wrapper::Lzma => Sink::Lzma(Box::new(Staged::new(file, level.search_depth(), level))),
-            Wrapper::Lzip => Sink::Lzip(Box::new(Staged::new(file, level.search_depth(), level))),
             other => return Err(other.unsupported()),
         })
     }
@@ -595,9 +581,6 @@ impl Sink {
             }
             Sink::Split(inner) => inner.finish(),
             Sink::Lzma(inner) => inner.finish(),
-            Sink::Xz(inner) => inner.finish(),
-            Sink::Zstd(inner) => inner.finish(),
-            Sink::Lzip(inner) => inner.finish(),
         }
     }
 }

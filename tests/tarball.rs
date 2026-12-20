@@ -708,3 +708,35 @@ fn splitting_the_stream_does_not_cost_much_compression() {
         }
     }
 }
+
+#[test]
+fn a_tarball_compressed_in_pieces_is_the_same_on_any_number_of_threads_and_reads_back_whole() {
+    use ttarchive::{ArchiveType, Level};
+
+    let dir = common::TempDir::new("tar-pieces");
+    let body = [common::compressible(11 << 20), common::pseudo_random(1 << 20, 3), common::compressible(9 << 20)].concat();
+    dir.write("src/big.bin", &body);
+    dir.write("src/small.txt", b"small");
+
+    for (kind, magic, tool) in [(ArchiveType::TarXz, &[0xfd, b'7', b'z', b'X', b'Z', 0][..], Some(("xz", "-t"))), (ArchiveType::TarZst, &[0x28, 0xb5, 0x2f, 0xfd][..], Some(("zstd", "-tq"))), (ArchiveType::TarLz, &b"LZIP\x01"[..], None), (ArchiveType::TarGz, &[0x1f, 0x8b, 8][..], Some(("gzip", "-t"))), (ArchiveType::TarBz2, &b"BZh"[..], Some(("bzip2", "-t")))] {
+        let label = kind.extension();
+        let one = dir.join(format!("one{label}"));
+        let four = dir.join(format!("four{label}"));
+        Archive::new(&one).set_level(Level::Fast).set_threads(Some(1)).create_from([dir.join("src")]).unwrap_or_else(|e| panic!("{label}: {e}"));
+        Archive::new(&four).set_level(Level::Fast).set_threads(Some(4)).create_from([dir.join("src")]).unwrap_or_else(|e| panic!("{label}: {e}"));
+
+        let bytes = std::fs::read(&one).unwrap();
+        assert!(bytes == std::fs::read(&four).unwrap(), "{label}: the archive depends on how many threads wrote it");
+        assert!(bytes.windows(magic.len()).filter(|window| window == &magic).count() >= 2, "{label}: 21 MiB should have been cut into more than one stream");
+
+        if let Some((tool, flag)) = tool.filter(|(tool, _)| common::have(tool)) {
+            let checked = std::process::Command::new(tool).arg(flag).arg(&four).output().unwrap();
+            assert!(checked.status.success(), "{label}: {tool} {flag} refused it: {}", String::from_utf8_lossy(&checked.stderr));
+        }
+
+        let out = dir.join(format!("out{label}"));
+        Archive::new(&four).extract_to(&out).unwrap_or_else(|e| panic!("{label}: {e}"));
+        assert!(std::fs::read(out.join("src/big.bin")).unwrap() == body, "{label}: the large file came back different");
+        assert_eq!(std::fs::read(out.join("src/small.txt")).unwrap(), b"small", "{label}");
+    }
+}
