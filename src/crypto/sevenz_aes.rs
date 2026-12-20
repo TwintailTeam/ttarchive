@@ -55,14 +55,24 @@ impl Properties {
 }
 
 pub fn derive_key(password: &Password, salt: &[u8], cycles: u8) -> [u8; 32] {
-    let password = crate::crypto::Secret::new(utf16le(password));
     let mut key = [0u8; 32];
+    derive_key_into(password, salt, cycles, &mut key);
+    key
+}
+
+/// Derive the key straight into `key`, so that a caller who keeps it
+/// somewhere it will be wiped has no second copy to answer for.
+fn derive_key_into(password: &Password, salt: &[u8], cycles: u8, key: &mut [u8; 32]) {
+    use crate::crypto::Wipe;
+
+    let password = crate::crypto::Secret::new(utf16le(password));
 
     if cycles == CYCLES_LITERAL {
+        key.fill(0);
         for (slot, &byte) in key.iter_mut().zip(salt.iter().chain(password.iter())) {
             *slot = byte;
         }
-        return key;
+        return;
     }
 
     let mut sha = Sha256::new();
@@ -72,8 +82,9 @@ pub fn derive_key(password: &Password, salt: &[u8], cycles: u8) -> [u8; 32] {
         sha.update(&counter.to_le_bytes());
     }
 
-    key.copy_from_slice(&sha.finish());
-    key
+    let mut digest = sha.finish();
+    key.copy_from_slice(&digest);
+    digest.wipe();
 }
 
 /// The keys one password has been stretched into, kept for as long as an
@@ -92,10 +103,36 @@ pub struct Keys {
 struct Derived {
     salt: Vec<u8>,
     cycles: u8,
-    key: std::sync::OnceLock<Key>,
+    key: std::sync::OnceLock<Box<Key>>,
 }
 
 type Key = crate::crypto::Secret<[u8; 32]>;
+
+/// A key held by [`Keys`], lent out without being copied.
+///
+/// The key stays in the one allocation it was derived into, which is wiped
+/// when the last holder lets go. Reading it through this handle leaves no
+/// copy of it on the stack for nobody to wipe.
+#[derive(Clone)]
+pub struct KeptKey(std::sync::Arc<Derived>);
+
+impl std::ops::Deref for KeptKey {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] { &self.0.key.get().expect("a handle is made only once its key is derived")[..] }
+}
+
+impl PartialEq for KeptKey {
+    fn eq(&self, other: &Self) -> bool { **self == **other }
+}
+
+impl PartialEq<[u8; 32]> for KeptKey {
+    fn eq(&self, other: &[u8; 32]) -> bool { **self == other[..] }
+}
+
+impl std::fmt::Debug for KeptKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("KeptKey(redacted)") }
+}
 
 impl Keys {
     /// How many keys are kept. An archive whose folders each bring a salt
@@ -111,7 +148,7 @@ impl Keys {
     ///
     /// Threads asking for the same key wait for the one deriving it. Threads
     /// asking for different keys do not wait for each other.
-    pub fn key(&self, properties: &Properties) -> [u8; 32] {
+    pub fn key(&self, properties: &Properties) -> KeptKey {
         let entry = {
             let mut derived = self.derived.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             match derived.iter().find(|known| known.cycles == properties.cycles && known.salt == properties.salt) {
@@ -127,7 +164,12 @@ impl Keys {
             }
         };
 
-        **entry.key.get_or_init(|| Key::new(derive_key(&self.password, &entry.salt, entry.cycles)))
+        entry.key.get_or_init(|| {
+            let mut key = Box::new(Key::default());
+            derive_key_into(&self.password, &entry.salt, entry.cycles, &mut key);
+            key
+        });
+        KeptKey(entry)
     }
 }
 

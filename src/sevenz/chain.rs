@@ -121,12 +121,15 @@ fn coder_reader<'a>(coder: &Coder, inputs: Vec<Stream<'a>>, size: u64, context: 
         }
         Codec::Aes256Sha256 => {
             let properties = sevenz_aes::Properties::parse(&coder.properties)?;
-            let key = match (keys, password) {
-                (Some(keys), _) => keys.key(&properties),
-                (None, Some(password)) => properties.key(password),
+            let reader = match (keys, password) {
+                (Some(keys), _) => CbcDecryptReader::new(single(inputs)?, &keys.key(&properties), properties.iv)?,
+                (None, Some(password)) => {
+                    let key = crate::crypto::Secret::new(properties.key(password));
+                    CbcDecryptReader::new(single(inputs)?, &key[..], properties.iv)?
+                }
                 (None, None) => return Err(Error::PasswordRequired { entry: "a 7z folder".into() }),
             };
-            Ok(Box::new(Limited::new(CbcDecryptReader::new(single(inputs)?, &key, properties.iv)?, size)))
+            Ok(Box::new(Limited::new(reader, size)))
         }
     }
 }

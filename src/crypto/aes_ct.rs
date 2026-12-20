@@ -276,9 +276,11 @@ impl Drop for Schedule {
 }
 
 impl Schedule {
-    pub(crate) fn new(round_keys: &[u8; 240], rounds: usize) -> Self {
-        let mut keys = [[0u64; 8]; 15];
-        for (round, key) in keys.iter_mut().enumerate().take(rounds + 1) {
+    /// The schedule for `round_keys`, built in the allocation it is returned
+    /// in, so that no copy of it is left on the way there.
+    pub(crate) fn boxed(round_keys: &[u8; 240], rounds: usize) -> Box<Self> {
+        let mut schedule = Box::new(Schedule { keys: [[0u64; 8]; 15], rounds });
+        for (round, key) in schedule.keys.iter_mut().enumerate().take(rounds + 1) {
             let mut bytes = [0u8; BATCH_BYTES];
             for block in bytes.chunks_exact_mut(BLOCK_SIZE) {
                 block.copy_from_slice(&round_keys[round * BLOCK_SIZE..(round + 1) * BLOCK_SIZE]);
@@ -286,7 +288,7 @@ impl Schedule {
             *key = pack(&bytes);
             crate::crypto::Wipe::wipe(&mut bytes);
         }
-        Schedule { keys, rounds }
+        schedule
     }
 
     /// Encrypt four blocks where they lie.

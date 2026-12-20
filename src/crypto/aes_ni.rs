@@ -135,7 +135,7 @@ fn cbc_agrees(key: &[u8]) -> bool {
 }
 
 pub(crate) struct AesNi {
-    round_keys: [Block; SCHEDULE],
+    round_keys: Box<[Block; SCHEDULE]>,
     rounds: usize,
 }
 
@@ -143,7 +143,7 @@ unsafe impl Send for AesNi {}
 unsafe impl Sync for AesNi {}
 
 pub(crate) struct AesNiDecrypt {
-    round_keys: [Block; SCHEDULE],
+    round_keys: Box<[Block; SCHEDULE]>,
     rounds: usize,
 }
 
@@ -348,7 +348,7 @@ impl AesNi {
         let bytes = software.round_key_bytes();
 
         let round_keys = unsafe {
-            let mut keys = [_mm_setzero_si128(); SCHEDULE];
+            let mut keys = Box::new([_mm_setzero_si128(); SCHEDULE]);
             for (index, slot) in keys.iter_mut().enumerate().take(rounds + 1) {
                 *slot = _mm_loadu_si128(bytes.as_ptr().add(index * BLOCK_SIZE).cast());
             }
@@ -391,7 +391,7 @@ impl AesNiDecrypt {
         let bytes = software.round_key_bytes();
 
         let round_keys = unsafe {
-            let mut keys = [_mm_setzero_si128(); SCHEDULE];
+            let mut keys = Box::new([_mm_setzero_si128(); SCHEDULE]);
             for (index, slot) in keys.iter_mut().enumerate().take(rounds + 1) {
                 let key = _mm_loadu_si128(bytes.as_ptr().add(index * BLOCK_SIZE).cast());
                 *slot = if index == 0 || index == rounds { key } else { _mm_aesimc_si128(key) };
@@ -445,7 +445,7 @@ impl AesNi {
         let bytes = software.round_key_bytes();
 
         let round_keys = unsafe {
-            let mut keys = [vdupq_n_u8(0); SCHEDULE];
+            let mut keys = Box::new([vdupq_n_u8(0); SCHEDULE]);
             for (index, slot) in keys.iter_mut().enumerate().take(rounds + 1) {
                 *slot = vld1q_u8(bytes.as_ptr().add(index * BLOCK_SIZE));
             }
@@ -489,7 +489,7 @@ impl AesNiDecrypt {
         let bytes = software.round_key_bytes();
 
         let round_keys = unsafe {
-            let mut keys = [vdupq_n_u8(0); SCHEDULE];
+            let mut keys = Box::new([vdupq_n_u8(0); SCHEDULE]);
             keys[0] = vld1q_u8(bytes.as_ptr().add(rounds * BLOCK_SIZE));
             for (index, slot) in keys.iter_mut().enumerate().take(rounds).skip(1) {
                 *slot = vaesimcq_u8(vld1q_u8(bytes.as_ptr().add((rounds - index) * BLOCK_SIZE)));

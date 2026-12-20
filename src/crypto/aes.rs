@@ -84,7 +84,7 @@ fn in_batches(data: &mut [u8], cipher: impl Fn(&mut [u8; BATCH_BYTES])) {
 /// the cipher is computed without tables, in time that does not depend on
 /// the key or the data.
 pub struct Aes {
-    round_keys: [u8; 240],
+    round_keys: Box<[u8; 240]>,
     rounds: usize,
     sliced: Box<aes_ct::Schedule>,
 }
@@ -101,7 +101,10 @@ impl Aes {
         let nk = key.len() / 4;
         let total_words = 4 * (rounds + 1);
 
-        let mut round_keys = [0u8; 240];
+        // The schedule is built where it will stay. A struct that held it
+        // inline would leave a copy behind every time it was moved, and only
+        // the last of those would ever be wiped.
+        let mut round_keys = Box::new([0u8; 240]);
         round_keys[..key.len()].copy_from_slice(key);
 
         for i in nk..total_words {
@@ -122,7 +125,7 @@ impl Aes {
 
         // Nearly a kilobyte, and unused where the CPU does the work, so it
         // is kept out of line.
-        let sliced = Box::new(aes_ct::Schedule::new(&round_keys, rounds));
+        let sliced = aes_ct::Schedule::boxed(&round_keys, rounds);
         Some(Aes { round_keys, rounds, sliced })
     }
 
@@ -153,7 +156,7 @@ impl Aes {
 
 /// AES decryption under one key. See [`Aes`].
 pub struct AesDecrypt {
-    round_keys: [u8; 240],
+    round_keys: Box<[u8; 240]>,
     rounds: usize,
     sliced: Box<aes_ct::Schedule>,
 }
@@ -166,7 +169,8 @@ impl AesDecrypt {
     pub fn new(key: &[u8]) -> Option<Self> {
         let forward = Aes::new(key)?;
         let rounds = forward.rounds();
-        let mut round_keys = *forward.round_key_bytes();
+        let mut round_keys = Box::new([0u8; 240]);
+        round_keys.copy_from_slice(forward.round_key_bytes());
 
         for round in 1..rounds {
             for column in 0..4 {
