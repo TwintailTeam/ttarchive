@@ -11,6 +11,15 @@ pub fn create(path: &std::path::Path) -> io::Result<std::fs::File> { named(std::
 
 pub fn named<T>(result: io::Result<T>, path: &std::path::Path) -> io::Result<T> { result.map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display()))) }
 
+/// The smaller of a buffer's length and a count of bytes left, as a length.
+///
+/// The count is 64 bits wide and a length is not on every target. Casting
+/// the count down first, as these readers once did, turns four gibibytes
+/// left into none left on a 32-bit machine and ends the read early; the
+/// comparison has to be made at the wider width.
+#[inline]
+pub(crate) fn at_most(len: usize, left: u64) -> usize { (len as u64).min(left) as usize }
+
 #[derive(Debug)]
 pub struct Limited<R> {
     inner: R,
@@ -32,7 +41,7 @@ impl<R: Read> Read for Limited<R> {
         if self.remaining == 0 {
             return Ok(0);
         }
-        let cap = buf.len().min(self.remaining as usize);
+        let cap = at_most(buf.len(), self.remaining);
         let n = self.inner.read(&mut buf[..cap])?;
         self.remaining -= n as u64;
         Ok(n)
@@ -45,12 +54,12 @@ impl<R: BufRead> BufRead for Limited<R> {
             return Ok(&[]);
         }
         let buf = self.inner.fill_buf()?;
-        let cap = buf.len().min(self.remaining as usize);
+        let cap = at_most(buf.len(), self.remaining);
         Ok(&buf[..cap])
     }
 
     fn consume(&mut self, amt: usize) {
-        let amt = amt.min(self.remaining as usize);
+        let amt = at_most(amt, self.remaining);
         self.remaining -= amt as u64;
         self.inner.consume(amt);
     }
@@ -187,7 +196,7 @@ impl<R: Read + Seek> Read for SectionReader<R> {
         if remaining == 0 {
             return Ok(0);
         }
-        let cap = buf.len().min(remaining as usize);
+        let cap = at_most(buf.len(), remaining);
         let n = self.inner.read(&mut buf[..cap])?;
         self.pos += n as u64;
         Ok(n)

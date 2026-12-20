@@ -80,7 +80,7 @@ impl<R: Read> Read for DecryptReader<R> {
             return Ok(0);
         }
 
-        let cap = buf.len().min(self.remaining as usize);
+        let cap = crate::utils::io::at_most(buf.len(), self.remaining);
         let n = self.inner.read(&mut buf[..cap])?;
         if n == 0 {
             return Err(io::Error::from(Error::malformed("encrypted entry ended before its declared length")));
