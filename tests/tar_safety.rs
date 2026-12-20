@@ -372,3 +372,62 @@ fn a_tar_link_that_walks_through_another_link_is_refused() {
     assert!(matches!(error, ttarchive::Error::UnsafeEntryPath { .. }), "{error}");
     assert!(std::fs::symlink_metadata(dest.join("m")).is_err(), "the escaping link must not be created");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_tar_hard_link_to_a_file_behind_a_link_on_disk_is_refused_or_skipped_as_asked() {
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = common::TempDir::new("tar-safe-hard-link");
+    let secret = dir.write("outside/secret.txt", b"not the archive's to link to");
+
+    // Each archive names its file through a link that stands in the
+    // destination before anything is extracted: directly, through a second
+    // link, and below a real directory.
+    let cases: [(&str, &[(&str, &str)], &str); 3] = [
+        ("direct", &[("link", "../outside")], "link/secret.txt"),
+        ("chained", &[("first", "second"), ("second", "../outside")], "first/secret.txt"),
+        ("deeper", &[("real/link", "../../outside")], "real/link/secret.txt"),
+    ];
+
+    for (label, links, target) in cases {
+        let mut tar = TarWriter::new(Vec::new());
+        tar.add_entry("before.txt", &EntryMeta::file(), b"before", "").unwrap();
+        tar.add_hard_link("leak", &EntryMeta::file(), target).unwrap();
+        tar.add_entry("after.txt", &EntryMeta::file(), b"after", "").unwrap();
+        let tar = tar.finish().unwrap();
+
+        let plain = dir.write(format!("{label}.tar"), &tar);
+        let packed = dir.write(format!("{label}.tar.gz"), ttarchive::codecs::gzip::compress(&tar, ttarchive::Level::Fast, &ttarchive::codecs::gzip::Member::default()).unwrap());
+
+        // A memory limit below the tar's size makes a compressed tarball be
+        // extracted in one pass, which makes its hard links by another route.
+        for (way, archive, limit) in [("planned", &plain, None), ("in one pass", &packed, Some(700))] {
+            for policy in [UnsafeEntries::Refuse, UnsafeEntries::Skip] {
+                let dest = dir.join(format!("{label}-{}-{policy:?}", way.replace(' ', "-")));
+                for (link, to) in links {
+                    let link = dest.join(link);
+                    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+                    std::os::unix::fs::symlink(to, link).unwrap();
+                }
+
+                let mut reader = Archive::new(archive).set_unsafe_entries(policy);
+                if limit.is_some() {
+                    reader = reader.set_memory_limit(limit);
+                }
+                let result = reader.extract_to(&dest);
+
+                let what = format!("{label}, {way}, {policy:?}");
+                assert!(std::fs::symlink_metadata(dest.join("leak")).is_err(), "{what}: the link was made");
+                assert_eq!(std::fs::metadata(&secret).unwrap().nlink(), 1, "{what}: the file outside gained a name");
+                match policy {
+                    UnsafeEntries::Refuse => assert!(matches!(result, Err(ttarchive::Error::UnsafeEntryPath { .. })), "{what}: the default is to stop, and this returned {result:?}"),
+                    UnsafeEntries::Skip => {
+                        let summary = result.unwrap_or_else(|e| panic!("{what}: {e}"));
+                        assert_eq!((summary.refused, summary.hardlinks, summary.files), (1, 0, 2), "{what}");
+                    }
+                }
+            }
+        }
+    }
+}

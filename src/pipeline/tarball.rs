@@ -974,9 +974,17 @@ fn make_hard_links(root: &Path, links: impl IntoIterator<Item = (std::path::Path
             continue;
         }
 
+        // The file a link names may lie behind a symbolic link, one from
+        // this archive or one that stood in the destination already, and
+        // linking to it would bring a file from outside in. That is an
+        // unsafe entry like any other: it stops the extraction unless the
+        // caller asked for such entries to be passed over.
         if crate::platform::policy::crosses_link(root, &link_target) {
-            summary.refused += 1;
-            continue;
+            if options.unsafe_entries == crate::pipeline::UnsafeEntries::Skip {
+                summary.refused += 1;
+                continue;
+            }
+            return Err(Error::UnsafeEntryPath { name: relative.to_string_lossy().into_owned(), reason: crate::utils::error::PathRejection::SymlinkEscape });
         }
         if !source.exists() {
             summary.skipped += 1;
