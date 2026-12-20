@@ -280,6 +280,34 @@ fn external_tools_verify_large_archives() {
 }
 
 #[test]
+#[ignore = "large: writes ~600 MB"]
+fn a_7z_of_several_solid_blocks_is_the_same_on_any_number_of_threads() {
+    // A solid block closes once it holds 64 MiB, so three files of 65 MiB
+    // make three blocks, which is the least that can be packed side by side.
+    let src = scratch("7z-blocks-src");
+    let mut sums = Vec::new();
+    for (index, name) in ["a.bin", "b.bin", "c.bin"].into_iter().enumerate() {
+        sums.push(write_noise(&src.join(name), 65 << 20, index as u32 + 1));
+    }
+    fs::write(src.join("small.txt"), b"small").unwrap();
+
+    let work = scratch("7z-blocks-work");
+    let (one, many) = (work.join("one.7z"), work.join("many.7z"));
+    Archive::new(&one).set_level(Level::Fast).set_threads(Some(1)).create_from([src.path()]).unwrap();
+    Archive::new(&many).set_level(Level::Fast).set_threads(Some(4)).create_from([src.path()]).unwrap();
+    assert_eq!(crc_of(&one), crc_of(&many), "the archive depends on how many threads wrote it");
+    assert_eq!(fs::metadata(&one).unwrap().len(), fs::metadata(&many).unwrap().len());
+
+    let dest = scratch("7z-blocks-dest");
+    let summary = Archive::new(&many).extract_to(dest.path()).unwrap();
+    assert_eq!(summary.files, 4);
+    let top = src.path().file_name().unwrap();
+    for (name, sum) in ["a.bin", "b.bin", "c.bin"].into_iter().zip(sums) {
+        assert_eq!(crc_of(&dest.path().join(top).join(name)), sum, "{name}");
+    }
+}
+
+#[test]
 #[ignore = "huge: needs TTARCHIVE_HUGE=1 and >4 GiB of scratch space"]
 fn zip64_entry_larger_than_four_gigabytes() {
     if !huge_enabled() {

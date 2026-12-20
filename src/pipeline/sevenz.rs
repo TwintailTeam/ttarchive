@@ -431,7 +431,7 @@ pub fn create<I: IntoIterator<Item = P>, P: AsRef<Path>>(archive: &Path, inputs:
         Some(size) => {
             let sink = BufWriter::with_capacity(COPY_BUF, VolumeSink::create(archive, size)?);
             let mut writer = SevenZWriter::new(sink, write_options(options, packing))?;
-            fill(&mut writer, &sources, &mut summary, reporter)?;
+            fill(&mut writer, &sources, options, &mut summary, reporter)?;
 
             let paths = writer.finish()?.into_inner().map_err(|e| Error::Io(e.into_error()))?.finish()?;
             summary.volumes = paths.len() as u32;
@@ -441,7 +441,7 @@ pub fn create<I: IntoIterator<Item = P>, P: AsRef<Path>>(archive: &Path, inputs:
         None => {
             let out = BufWriter::with_capacity(COPY_BUF, crate::utils::io::create(archive)?);
             let mut writer = SevenZWriter::new(out, write_options(options, packing))?;
-            fill(&mut writer, &sources, &mut summary, reporter)?;
+            fill(&mut writer, &sources, options, &mut summary, reporter)?;
 
             let finished = writer.finish()?.into_inner().map_err(|e| Error::Io(e.into_error()))?;
             summary.volumes = 1;
@@ -453,7 +453,106 @@ pub fn create<I: IntoIterator<Item = P>, P: AsRef<Path>>(archive: &Path, inputs:
     Ok(summary)
 }
 
-fn fill<W: Write + Seek>(writer: &mut SevenZWriter<W>, sources: &[create::Source], summary: &mut CreateSummary, reporter: &Reporter) -> Result<()> {
+/// What the workers packing folders may together hold, as for a tarball's
+/// pieces: more with every thread asked for, to a ceiling.
+const PACKING_PER_THREAD: u64 = 128 << 20;
+const PACKING_BUDGET_MAX: u64 = 1 << 30;
+
+/// Cut `sources` where the writer would close one folder and open the next:
+/// before the first entry with data to arrive once a folder holds a block.
+///
+/// Returns each run of entries with the bytes of data it holds. A run is
+/// the unit that can be packed apart from the rest, and the cuts fall where
+/// they would if the writer were fed everything in order, so the archive is
+/// the same however the runs are shared out.
+fn folder_runs(sources: &[create::Source]) -> Vec<(std::ops::Range<usize>, u64)> {
+    let mut runs = Vec::new();
+    let (mut start, mut held, mut open) = (0usize, 0u64, false);
+
+    for (index, source) in sources.iter().enumerate() {
+        let data = match source.meta.kind {
+            EntryKind::File => source.size,
+            EntryKind::Symlink => fs::read_link(&source.path).map_or(0, |target| target.as_os_str().len() as u64),
+            EntryKind::Directory => 0,
+        };
+        if data == 0 {
+            continue;
+        }
+        if open && held >= DEFAULT_BLOCK_SIZE {
+            runs.push((start..index, held));
+            (start, held) = (index, 0);
+        }
+        held += data;
+        open = true;
+    }
+
+    runs.push((start..sources.len(), held));
+    runs
+}
+
+fn fill<W: Write + Seek>(writer: &mut SevenZWriter<W>, sources: &[create::Source], options: &CreateOptions, summary: &mut CreateSummary, reporter: &Reporter) -> Result<()> {
+    let runs = folder_runs(sources);
+    let wanted = thread_count(options.threads, runs.len());
+
+    // A worker keeps what its run packs to, which for data that will not
+    // compress is the run itself, and an encoder with its tables.
+    let dictionary = crate::codecs::lzma::encode::dictionary_at(usize::MAX, options.level) as u64;
+    let each = DEFAULT_BLOCK_SIZE + 12 * dictionary;
+    let budget = (wanted as u64 * PACKING_PER_THREAD).clamp(512 << 20, PACKING_BUDGET_MAX);
+    let workers = ((budget / each).max(1) as usize).min(wanted);
+
+    if workers <= 1 {
+        return fill_in_order(writer, sources, summary, reporter);
+    }
+
+    let seed = writer.seed();
+    let mut waiting: Vec<usize> = Vec::new();
+
+    let pack_waiting = |writer: &mut SevenZWriter<W>, waiting: &mut Vec<usize>, summary: &mut CreateSummary| -> Result<()> {
+        if waiting.is_empty() {
+            return Ok(());
+        }
+        let packed: Vec<Mutex<Option<(crate::sevenz::writer::Fragment, CreateSummary)>>> = waiting.iter().map(|_| Mutex::new(None)).collect();
+
+        pool::for_each(waiting.len(), workers.min(waiting.len()), || Ok(()), |(), slot| {
+            let mut apart = seed.writer();
+            let mut counted = CreateSummary::default();
+            fill_in_order(&mut apart, &sources[runs[waiting[slot]].0.clone()], &mut counted, reporter)?;
+            *packed[slot].lock().unwrap_or_else(|p| p.into_inner()) = Some((apart.into_fragment()?, counted));
+            Ok(())
+        })?;
+
+        for slot in packed {
+            let (fragment, counted) = slot.into_inner().unwrap_or_else(|p| p.into_inner()).ok_or_else(|| Error::malformed("internal: a folder was not packed"))?;
+            writer.absorb(fragment)?;
+            summary.directories += counted.directories;
+            summary.symlinks += counted.symlinks;
+            summary.files += counted.files;
+            summary.bytes += counted.bytes;
+        }
+        waiting.clear();
+        Ok(())
+    };
+
+    for (index, (range, held)) in runs.iter().enumerate() {
+        // A run is longer than a block or two only when it ends in one very
+        // large file. That is written straight through, as it is packed,
+        // rather than kept in memory until its turn.
+        if *held > 2 * DEFAULT_BLOCK_SIZE {
+            pack_waiting(writer, &mut waiting, summary)?;
+            fill_in_order(writer, &sources[range.clone()], summary, reporter)?;
+            continue;
+        }
+
+        waiting.push(index);
+        if waiting.len() == workers {
+            pack_waiting(writer, &mut waiting, summary)?;
+        }
+    }
+    pack_waiting(writer, &mut waiting, summary)
+}
+
+fn fill_in_order<W: Write + Seek>(writer: &mut SevenZWriter<W>, sources: &[create::Source], summary: &mut CreateSummary, reporter: &Reporter) -> Result<()> {
     for source in sources {
         reporter.start_entry(&source.name);
 

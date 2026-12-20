@@ -274,10 +274,57 @@ pub struct SevenZWriter<W: Write + Seek> {
     folders: Vec<FolderRecord>,
     files: Vec<FileRecord>,
     open: Option<OpenFolder>,
-    keys: Option<(sevenz_aes::Keys, Vec<u8>)>,
+    keys: Option<(Arc<sevenz_aes::Keys>, Vec<u8>)>,
+}
+
+/// What a writer's folders are packed with, to pack more of them elsewhere.
+///
+/// Folders do not depend on one another, so several can be packed at once
+/// on other threads, each by a writer of its own that keeps its output in
+/// memory, and added to the archive in order afterwards. Those writers have
+/// to share the archive's settings and its one key, which is what this
+/// carries.
+#[derive(Clone)]
+pub struct Seed {
+    options: Options,
+    keys: Option<(Arc<sevenz_aes::Keys>, Vec<u8>)>,
+}
+
+impl Seed {
+    /// A writer that packs into memory, for [`SevenZWriter::absorb`].
+    pub fn writer(&self) -> SevenZWriter<std::io::Cursor<Vec<u8>>> { SevenZWriter { out: std::io::Cursor::new(Vec::new()), options: self.options.clone(), position: 0, folders: Vec::new(), files: Vec::new(), open: None, keys: self.keys.clone() } }
+}
+
+/// Folders packed apart from the archive they are for, and their entries.
+pub struct Fragment {
+    packed: Vec<u8>,
+    folders: Vec<FolderRecord>,
+    files: Vec<FileRecord>,
+}
+
+impl SevenZWriter<std::io::Cursor<Vec<u8>>> {
+    /// Close what was packed in memory, ready to be added to an archive.
+    pub fn into_fragment(mut self) -> Result<Fragment> {
+        self.close_folder()?;
+        Ok(Fragment { packed: self.out.into_inner(), folders: self.folders, files: self.files })
+    }
 }
 
 impl<W: Write + Seek> SevenZWriter<W> {
+    /// What other writers need to pack folders for this archive.
+    pub fn seed(&self) -> Seed { Seed { options: self.options.clone(), keys: self.keys.clone() } }
+
+    /// Add folders that were packed elsewhere, after everything written so
+    /// far. The folder being written, if any, is closed first.
+    pub fn absorb(&mut self, fragment: Fragment) -> Result<()> {
+        self.close_folder()?;
+        self.out.write_all(&fragment.packed)?;
+        self.position += fragment.packed.len() as u64;
+        self.folders.extend(fragment.folders);
+        self.files.extend(fragment.files);
+        Ok(())
+    }
+
     pub fn new(mut out: W, options: Options) -> Result<Self> {
         if options.encrypt_header && options.password.is_none() {
             return Err(Error::Unsupported(Unsupported::Other("encrypting a 7z header without a password")));
@@ -291,7 +338,7 @@ impl<W: Write + Seek> SevenZWriter<W> {
         let keys = options.password.clone().map(|password| {
             let mut salt = vec![0u8; 8];
             crate::crypto::random::fill(&mut salt);
-            (sevenz_aes::Keys::new(password), salt)
+            (Arc::new(sevenz_aes::Keys::new(password)), salt)
         });
 
         out.write_all(&[0u8; spec::SIGNATURE_HEADER_LEN])?;
