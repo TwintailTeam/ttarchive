@@ -1,3 +1,5 @@
+mod common;
+
 use std::path::{Path, PathBuf};
 
 use ttarchive::platform::policy::{NamePolicy, PlannedLinks, has_directory_suffix, symlink_target_escapes, to_entry_name, to_relative_path, validate};
@@ -137,4 +139,29 @@ fn a_target_that_passes_through_another_link_is_treated_as_escaping() {
     assert!(symlink_target_escapes(root, &root.join("m"), "x/l/etc/passwd", &planned));
     assert!(!symlink_target_escapes(root, &root.join("m"), "x/l", &planned), "pointing at a link is fine; walking through one is not");
     assert!(!symlink_target_escapes(root, &root.join("m"), "x/other/..", &planned));
+}
+
+#[test]
+fn extraction_leaves_no_probe_file_behind_in_or_beside_the_destination() {
+    let dir = common::TempDir::new("case-probe");
+    dir.write("src/Readme.txt", b"upper");
+    dir.write("src/readme.txt", b"lower");
+
+    for kind in [ttarchive::ArchiveType::Zip, ttarchive::ArchiveType::Tar, ttarchive::ArchiveType::SevenZ] {
+        let label = kind.extension();
+        let archive = dir.join(format!("a{label}"));
+        ttarchive::Archive::new(&archive).set_type(kind).create_from([dir.join("src")]).unwrap();
+
+        let out = dir.join(format!("out{label}/deeper"));
+        ttarchive::Archive::new(&archive).extract_to(&out).unwrap();
+
+        let stray: Vec<_> = std::fs::read_dir(dir.path()).unwrap().chain(std::fs::read_dir(&out).unwrap()).filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|name| name.contains("probe")).collect();
+        assert!(stray.is_empty(), "{label}: {stray:?}");
+
+        if std::fs::read(out.join("src/Readme.txt")).is_ok_and(|bytes| bytes == b"upper") && std::fs::read(out.join("src/readme.txt")).is_ok_and(|bytes| bytes == b"lower") {
+            continue;
+        }
+        let only = std::fs::read(out.join("src/readme.txt")).unwrap();
+        assert!(only == b"upper" || only == b"lower", "{label}: names that differ by case were written over each other at once");
+    }
 }

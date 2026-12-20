@@ -88,6 +88,7 @@ pub(crate) fn place(name: &str, strip: usize, options: &ExtractOptions, rejected
 
 pub(crate) struct Claims {
     seen: HashMap<PathBuf, usize>,
+    folds_case: bool,
 }
 
 pub(crate) enum Claim {
@@ -97,14 +98,26 @@ pub(crate) enum Claim {
 }
 
 impl Claims {
-    pub(crate) fn new() -> Self { Claims { seen: HashMap::new() } }
+    pub(crate) fn new() -> Self { Claims { seen: HashMap::new(), folds_case: false } }
+
+    /// Claims for an extraction into `dest`.
+    ///
+    /// Where the destination's file system ignores case, `Readme` and
+    /// `README` are one file, and two workers writing them at once would
+    /// interleave their bytes. Such names are treated as the same path here,
+    /// so the later entry replaces the earlier or is dropped, as two entries
+    /// with identical names are.
+    pub(crate) fn for_destination(dest: &Path) -> Self { Claims { seen: HashMap::new(), folds_case: folds_case(dest) } }
+
+    fn key(&self, path: &Path) -> PathBuf { if self.folds_case { PathBuf::from(path.to_string_lossy().to_lowercase()) } else { path.to_path_buf() } }
 
     pub(crate) fn claim(&mut self, path: &Path, slot: usize, kind: EntryKind, overwrite: Overwrite, rejected: &mut Rejected) -> Result<Claim> {
         if kind == EntryKind::Directory {
             return Ok(Claim::Fresh);
         }
 
-        if let Some(&earlier) = self.seen.get(path) {
+        let key = self.key(path);
+        if let Some(&earlier) = self.seen.get(&key) {
             rejected.collided += 1;
             return match overwrite {
                 Overwrite::Always => Ok(Claim::Replaces(earlier)),
@@ -113,13 +126,36 @@ impl Claims {
             };
         }
 
-        self.seen.insert(path.to_path_buf(), slot);
+        self.seen.insert(key, slot);
         Ok(Claim::Fresh)
     }
 }
 
 impl Default for Claims {
     fn default() -> Self { Self::new() }
+}
+
+/// Whether the file system `dest` is, or will be made, on ignores case.
+///
+/// Only writing a name and looking for it in the other case tells: the
+/// directory's own name lives on its parent's file system, which need not
+/// be the same one. The probe goes into the deepest part of `dest` that
+/// exists and is removed at once; where it cannot be written, nothing can
+/// be extracted there either, and the answer does not matter.
+fn folds_case(dest: &Path) -> bool {
+    let absolute = std::path::absolute(dest).unwrap_or_else(|_| dest.to_path_buf());
+    let Some(existing) = absolute.ancestors().find(|ancestor| ancestor.is_dir()) else { return false };
+
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let name = format!(".ttarchive-probe-{}-{stamp}", std::process::id());
+    let probe = existing.join(&name);
+
+    if fs::OpenOptions::new().write(true).create_new(true).open(&probe).is_err() {
+        return false;
+    }
+    let folds = fs::symlink_metadata(existing.join(name.to_uppercase())).is_ok();
+    let _ = fs::remove_file(&probe);
+    folds
 }
 
 pub(crate) fn check_destination(dest: &Path) -> Result<()> {

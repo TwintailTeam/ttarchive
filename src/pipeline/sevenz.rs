@@ -354,7 +354,8 @@ fn build_plan<S: crate::sevenz::source::Source>(reader: &SevenZReader<S>, dest: 
     let mut plan = Vec::with_capacity(files.len());
     let mut anti = Vec::new();
     let mut rejected = Rejected::default();
-    let mut claims = Claims::new();
+    layout::check_destination(dest)?;
+    let mut claims = Claims::for_destination(dest);
     let mut specials = 0u64;
 
     let strip = layout::strip_depth(files.iter().map(|f| f.name.as_str()).filter(|n| layout::selected(n, &options.selection)), options);
@@ -386,7 +387,6 @@ fn build_plan<S: crate::sevenz::source::Source>(reader: &SevenZReader<S>, dest: 
         }
     }
 
-    layout::check_destination(dest)?;
     Ok((plan, anti, rejected, specials))
 }
 

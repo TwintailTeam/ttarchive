@@ -154,7 +154,8 @@ fn build_plan<R: std::io::Read + std::io::Seek>(reader: &mut ZipReader<R>, dest:
     let count = reader.len();
     let mut plan = Vec::with_capacity(count);
     let mut rejected = Rejected::default();
-    let mut claims = Claims::new();
+    layout::check_destination(dest)?;
+    let mut claims = Claims::for_destination(dest);
 
     let strip = layout::strip_depth(reader.entries().iter().map(|e| e.name.as_str()).filter(|n| layout::selected(n, &options.selection)), options);
 
@@ -178,6 +179,5 @@ fn build_plan<R: std::io::Read + std::io::Seek>(reader: &mut ZipReader<R>, dest:
         }
     }
 
-    layout::check_destination(dest)?;
     Ok((plan, rejected))
 }

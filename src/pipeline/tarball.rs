@@ -907,7 +907,7 @@ pub fn extract(archive: &Path, dest: &Path, wrapper: Wrapper, options: &ExtractO
     let strip = layout::strip_depth(chosen.iter().map(|e| e.name.as_str()), options);
 
     let mut rejected = Rejected::default();
-    let mut claims = Claims::new();
+    let mut claims = Claims::for_destination(&root);
     let mut planned: Vec<(std::path::PathBuf, usize)> = Vec::new();
 
     for (index, entry) in found.iter().enumerate() {
