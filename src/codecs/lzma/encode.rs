@@ -805,8 +805,8 @@ impl Encoder {
 
         let limit = (len_main - 1).max(2);
         let next = idx + 1;
-        for rep in 0..REPS as usize {
-            let dist = self.reps[rep] as usize + 1;
+        for &rep in &self.reps {
+            let dist = rep as usize + 1;
             if dist <= next && data[next..next + limit] == data[next - dist..next - dist + limit] {
                 return (LITERAL, 1);
             }
