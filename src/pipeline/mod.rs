@@ -391,6 +391,8 @@ impl Stopper {
     #[inline]
     pub(crate) fn asked_to_stop(&self) -> bool { self.flag.as_ref().is_some_and(|flag| flag.load(Ordering::Relaxed)) }
 
+    pub(crate) fn watch<T>(&self, inner: T) -> Watched<'_, T> { Watched { inner, stopper: self } }
+
     #[inline]
     pub(crate) fn check(&self) -> Result<()> {
         if self.asked_to_stop() {
@@ -398,6 +400,41 @@ impl Stopper {
         }
         Ok(())
     }
+}
+
+/// A reader or writer that stops with [`Error::Cancelled`] once asked to.
+///
+/// Decoding and copying one entry is a loop of reads and writes, so putting
+/// this around either end of it makes a long entry stop within one buffer.
+///
+/// [`Error::Cancelled`]: crate::utils::error::Error::Cancelled
+pub(crate) struct Watched<'a, T> {
+    inner: T,
+    stopper: &'a Stopper,
+}
+
+impl<T> Watched<'_, T> {
+    pub(crate) fn into_inner(self) -> T { self.inner }
+}
+
+impl<T: std::io::Read> std::io::Read for Watched<'_, T> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.stopper.check()?;
+        self.inner.read(buf)
+    }
+}
+
+impl<T: std::io::Write> std::io::Write for Watched<'_, T> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.stopper.check()?;
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> { self.inner.flush() }
+}
+
+impl<T: std::io::Seek> std::io::Seek for Watched<'_, T> {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> { self.inner.seek(to) }
 }
 
 pub(crate) const MEMORY_BUDGET: u64 = 64 * 1024 * 1024;

@@ -117,7 +117,7 @@ pub fn extract(archive: &Path, dest: &Path, options: &ExtractOptions, reporter: 
                 Some(folder) => folder.explain(error),
                 None => error,
             };
-            let mut stream = reader.folder_reader(folder).map_err(explain)?;
+            let mut stream = stopper.watch(reader.folder_reader(folder).map_err(explain)?);
             let mut at = 0u64;
 
             for &slot in slots {
@@ -150,7 +150,13 @@ pub fn extract(archive: &Path, dest: &Path, options: &ExtractOptions, reporter: 
 
                 reporter.start_entry(&item.name);
                 let mut out = BufWriter::with_capacity(COPY_BUF, crate::utils::io::create(&target)?);
-                copy_entry(&mut stream, &mut out, location, &item.name, reporter, buffer).map_err(explain)?;
+                if let Err(error) = copy_entry(&mut stream, &mut out, location, &item.name, reporter, buffer).map_err(explain) {
+                    drop(out);
+                    if error.condemns_output() {
+                        let _ = fs::remove_file(&target);
+                    }
+                    return Err(error);
+                }
                 out.flush()?;
                 drop(out);
 

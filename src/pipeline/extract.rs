@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::{BufWriter, Write};
+use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 
 use crate::pipeline::layout::{self, Claim, Claims, Rejected, create_directory, should_write};
@@ -73,7 +73,7 @@ pub fn extract(archive: &Path, dest: &Path, options: &ExtractOptions, reporter: 
         reporter.start_entry(&item.name);
 
         let out = crate::utils::io::create(&target)?;
-        let mut out = BufWriter::with_capacity(COPY_BUF, out);
+        let mut out = stopper.watch(BufWriter::with_capacity(COPY_BUF, out));
         if let Err(error) = crate::zip::reader::read_range(&mut *source, &item.range, &item.name, &mut out, reporter, buffer, options.password.as_ref()) {
             drop(out);
             if error.condemns_output() {
@@ -81,8 +81,7 @@ pub fn extract(archive: &Path, dest: &Path, options: &ExtractOptions, reporter: 
             }
             return Err(error);
         }
-        out.flush()?;
-        let out = out.into_inner().map_err(|e| Error::Io(e.into_error()))?;
+        let out = out.into_inner().into_inner().map_err(|e| Error::Io(e.into_error()))?;
         drop(out);
 
         restore.apply(&target, &item.meta)?;

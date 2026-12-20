@@ -63,6 +63,36 @@ fn a_flag_raised_part_way_through_stops_the_rest() {
 }
 
 #[test]
+fn a_flag_raised_inside_one_large_entry_stops_within_that_entry() {
+    let dir = TempDir::new("cancel-inside");
+    let size = 12 << 20;
+    dir.write("src/large.bin", common::pseudo_random(size, 5));
+
+    for kind in ArchiveType::ALL.into_iter().filter(|k| k.can_write()) {
+        let label = kind.extension();
+        let archive = dir.join(format!("inside{label}"));
+        Archive::new(&archive).set_type(kind).set_level(ttarchive::Level::Fast).create_from([dir.join("src")]).unwrap_or_else(|e| panic!("{label}: {e}"));
+
+        let out = dir.join(format!("out{label}"));
+        let flag = Arc::new(AtomicBool::new(false));
+        let raised = flag.clone();
+        let result = Archive::new(&archive)
+            .set_type(kind)
+            .with_cancel(flag)
+            .on_progress(move |update| {
+                if update.processed_bytes >= 2 << 20 {
+                    raised.store(true, Ordering::SeqCst);
+                }
+            })
+            .extract_to(&out);
+
+        assert!(matches!(result, Err(Error::Cancelled)), "{label}: the only entry was finished after the flag went up: {result:?}");
+        let written = std::fs::metadata(out.join("src/large.bin")).map(|m| m.len()).unwrap_or(0);
+        assert!(written < size as u64, "{label}: all {written} bytes were written after the flag went up");
+    }
+}
+
+#[test]
 fn extraction_without_a_flag_is_untouched() {
     let dir = TempDir::new("cancel-none");
     let source = corpus(&dir);

@@ -307,7 +307,7 @@ impl Source {
         Ok(Source::Buffered(wrapper.decode(fs::read(path)?)?))
     }
 
-    fn repeatable(path: &Path, wrapper: Wrapper, scratch: &Path) -> Result<Self> {
+    fn repeatable(path: &Path, wrapper: Wrapper, scratch: &Path, stopper: &Stopper) -> Result<Self> {
         if wrapper == Wrapper::None {
             return Ok(Source::Plain(path.to_path_buf()));
         }
@@ -315,7 +315,7 @@ impl Source {
             return Ok(Source::Buffered(wrapper.decode(fs::read(path)?)?));
         }
 
-        let mut reader = wrapper.stream(BufReader::with_capacity(COPY_BUF, crate::utils::io::open(path)?))?;
+        let mut reader = stopper.watch(wrapper.stream(BufReader::with_capacity(COPY_BUF, crate::utils::io::open(path)?))?);
         let mut held = Vec::new();
         let mut chunk = vec![0u8; COPY_BUF];
 
@@ -796,37 +796,39 @@ fn write_bodies(source: &Source, found: &[Scanned], bodies: &[Body], options: &E
 
         reporter.start_entry(&entry.name);
         input.seek(std::io::SeekFrom::Start(entry.offset))?;
+        let mut stored = stopper.watch((&mut *input).take(entry.stored));
 
-        let produced = if let Some(recorded) = &entry.sparse {
-            let mut file = crate::utils::io::create(&body.target)?;
-            let mut stored = (&mut *input).take(entry.stored);
+        let produced = discard_if_condemned(&body.target, || {
+            if let Some(recorded) = &entry.sparse {
+                let mut file = crate::utils::io::create(&body.target)?;
 
-            let parsed;
-            let map = if recorded.in_data {
-                parsed = crate::tar::sparse::read_map(&mut stored, recorded.real_size, entry.stored, options.memory())?.0;
-                &parsed
-            } else {
-                recorded
-            };
+                let parsed;
+                let map = if recorded.in_data {
+                    parsed = crate::tar::sparse::read_map(&mut stored, recorded.real_size, entry.stored, options.memory())?.0;
+                    &parsed
+                } else {
+                    recorded
+                };
 
-            let data = map.stored_size();
-            crate::tar::sparse::restore(map, &mut stored, &mut file, buffer, |n| reporter.add_bytes(n))?;
-            file.set_len(map.real_size)?;
-            reporter.add_bytes(map.real_size - data);
-            map.real_size
-        } else {
+                let data = map.stored_size();
+                crate::tar::sparse::restore(map, &mut stored, &mut file, buffer, |n| reporter.add_bytes(n))?;
+                file.set_len(map.real_size)?;
+                reporter.add_bytes(map.real_size - data);
+                return Ok(map.real_size);
+            }
+
             let mut out = BufWriter::with_capacity(COPY_BUF, crate::utils::io::create(&body.target)?);
             let mut left = entry.stored;
             while left > 0 {
                 let want = left.min(buffer.len() as u64) as usize;
-                input.read_exact(&mut buffer[..want])?;
+                stored.read_exact(&mut buffer[..want]).map_err(|e| if e.kind() == std::io::ErrorKind::UnexpectedEof { Error::malformed(format!("tar entry {:?} ends early", entry.name)) } else { Error::from(e) })?;
                 out.write_all(&buffer[..want])?;
                 left -= want as u64;
                 reporter.add_bytes(want as u64);
             }
             out.flush()?;
-            entry.stored
-        };
+            Ok(entry.stored)
+        })?;
 
         restore.apply(&body.target, &entry.meta)?;
 
@@ -838,10 +840,20 @@ fn write_bodies(source: &Source, found: &[Scanned], bodies: &[Body], options: &E
     Ok(written.load(std::sync::atomic::Ordering::Relaxed))
 }
 
+/// Run `write`, and if it fails in a way that says the bytes are wrong,
+/// remove the file it was writing rather than leave it half made.
+fn discard_if_condemned<T>(target: &Path, write: impl FnOnce() -> Result<T>) -> Result<T> {
+    write().inspect_err(|error| {
+        if error.condemns_output() {
+            let _ = fs::remove_file(target);
+        }
+    })
+}
+
 fn write_bodies_in_order(source: &Source, found: &[Scanned], bodies: &[Body], limit: crate::utils::limits::MemoryLimit, restore: &Restore, stopper: &Stopper, reporter: &Reporter) -> Result<u64> {
     let wanted: HashMap<usize, &Body> = bodies.iter().map(|body| (body.index, body)).collect();
 
-    let mut reader = TarReader::new(source.reader()?).within(limit);
+    let mut reader = TarReader::new(stopper.watch(source.reader()?)).within(limit);
     let mut buffer = vec![0u8; COPY_BUF];
     let mut written = 0u64;
     let mut index = 0usize;
@@ -858,14 +870,16 @@ fn write_bodies_in_order(source: &Source, found: &[Scanned], bodies: &[Body], li
 
         reporter.start_entry(&entry.name);
 
-        if entry.is_sparse() {
-            let mut file = crate::utils::io::create(&body.target)?;
-            written += reader.restore_sparse(&entry, &mut file, &mut buffer, |n| reporter.add_bytes(n))?;
-        } else {
+        written += discard_if_condemned(&body.target, || {
+            if entry.is_sparse() {
+                let mut file = crate::utils::io::create(&body.target)?;
+                return reader.restore_sparse(&entry, &mut file, &mut buffer, |n| reporter.add_bytes(n));
+            }
             let mut out = BufWriter::with_capacity(COPY_BUF, crate::utils::io::create(&body.target)?);
-            written += reader.copy_data(&entry, &mut out, &mut buffer, |n| reporter.add_bytes(n))?;
+            let copied = reader.copy_data(&entry, &mut out, &mut buffer, |n| reporter.add_bytes(n))?;
             out.flush()?;
-        }
+            Ok(copied)
+        })?;
 
         restore.apply(&body.target, &found[slot].meta)?;
 
@@ -886,9 +900,9 @@ pub fn extract(archive: &Path, dest: &Path, wrapper: Wrapper, options: &ExtractO
     fs::create_dir_all(dest)?;
     let root = fs::canonicalize(dest)?;
 
-    let source = Source::repeatable(archive, wrapper, &root)?;
+    let source = Source::repeatable(archive, wrapper, &root, &stopper)?;
 
-    let found = scan(source.reader()?)?;
+    let found = scan(stopper.watch(source.reader()?))?;
     let chosen: Vec<&Scanned> = found.iter().filter(|e| layout::selected(&e.name, &options.selection)).collect();
     let strip = layout::strip_depth(chosen.iter().map(|e| e.name.as_str()), options);
 
