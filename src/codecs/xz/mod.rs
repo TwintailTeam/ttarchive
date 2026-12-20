@@ -14,6 +14,8 @@ const FOOTER_MAGIC: [u8; 2] = *b"YZ";
 
 const MAX_FILTERS: usize = 4;
 
+const FILTER_CHUNK: usize = 64 * 1024;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Check {
     None,
@@ -349,10 +351,94 @@ fn read_varint<R: Read>(input: &mut R) -> Result<(u64, usize)> {
     Err(Error::malformed("xz multibyte integer is longer than nine bytes"))
 }
 
+/// One filter to undo on the way out of a block, and the bytes it could not
+/// yet settle: a branch filter needs to see a whole instruction before it can
+/// convert it.
+struct Undo {
+    converter: bcj::Converter,
+    pending: Vec<u8>,
+}
+
+struct Block<R> {
+    lzma: Lzma2Decoder<Counting<R>>,
+    undo: Vec<Undo>,
+    ready: Vec<u8>,
+    at: usize,
+    drained: bool,
+}
+
+impl<R: Read> Block<R> {
+    fn open(inner: R, header: &BlockHeader) -> Result<Self> {
+        let (id, props) = header.filters.last().ok_or_else(|| Error::malformed("xz block declares no filters"))?;
+        if *id != bcj::LZMA2 {
+            return Err(Error::Unsupported(Unsupported::Other("an xz block whose final filter is not LZMA2")));
+        }
+        let dict = dictionary_size(*props.first().ok_or_else(|| Error::malformed("xz LZMA2 filter carries no properties"))?)?;
+
+        let mut undo = Vec::with_capacity(header.filters.len() - 1);
+        for (id, props) in header.filters[..header.filters.len() - 1].iter().rev() {
+            if *id == bcj::LZMA2 {
+                return Err(Error::malformed("xz block places LZMA2 before the end of its filter chain"));
+            }
+            undo.push(Undo { converter: bcj::Converter::decode(*id, props)?, pending: Vec::new() });
+        }
+
+        Ok(Block { lzma: Lzma2Decoder::new(Counting { inner, count: 0 }, dict), undo, ready: Vec::new(), at: 0, drained: false })
+    }
+
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.undo.is_empty() {
+            return self.lzma.read(buf);
+        }
+
+        while self.at == self.ready.len() {
+            if self.drained {
+                return Ok(0);
+            }
+            self.fill()?;
+        }
+
+        let take = (self.ready.len() - self.at).min(buf.len());
+        buf[..take].copy_from_slice(&self.ready[self.at..self.at + take]);
+        self.at += take;
+        Ok(take)
+    }
+
+    fn fill(&mut self) -> std::io::Result<()> {
+        self.ready.clear();
+        self.ready.resize(FILTER_CHUNK, 0);
+        self.at = 0;
+
+        let mut got = 0usize;
+        while got < FILTER_CHUNK {
+            match self.lzma.read(&mut self.ready[got..])? {
+                0 => {
+                    self.drained = true;
+                    break;
+                }
+                n => got += n,
+            }
+        }
+        self.ready.truncate(got);
+
+        for stage in &mut self.undo {
+            stage.pending.extend_from_slice(&self.ready);
+            let settled = stage.converter.convert(&mut stage.pending, self.drained)?;
+
+            self.ready.clear();
+            self.ready.extend_from_slice(&stage.pending[..settled]);
+            stage.pending.drain(..settled);
+        }
+        Ok(())
+    }
+
+    fn into_inner(self) -> Counting<R> { self.lzma.into_inner() }
+}
+
 enum Stage<R> {
     Header(Option<R>),
     Between(Option<R>),
-    Block(Box<Lzma2Decoder<Counting<R>>>),
+    Block(Box<Block<R>>),
     Done,
     Failed,
 }
@@ -425,32 +511,23 @@ impl<R: Read> Reader<R> {
         }
 
         let block = BlockHeader::parse(&header[1..header_len - 4])?;
-        let (id, props) = block.filters.last().ok_or_else(|| Error::malformed("xz block declares no filters"))?;
-
-        if *id != bcj::LZMA2 {
-            return Err(Error::Unsupported(Unsupported::Other("an xz block whose final filter is not LZMA2")));
-        }
-        if block.filters.len() > 1 {
-            return Err(Error::Unsupported(Unsupported::Other("reading an xz block that stacks another filter on LZMA2 a piece at a time")));
-        }
-
-        let dict = dictionary_size(*props.first().ok_or_else(|| Error::malformed("xz LZMA2 filter carries no properties"))?)?;
+        let opened = Block::open(inner, &block)?;
 
         self.checker = Checker::new(self.check);
         self.produced = 0;
         self.declared = block.uncompressed_size;
-        self.stage = Stage::Block(Box::new(Lzma2Decoder::new(Counting { inner, count: 0 }, dict)));
+        self.stage = Stage::Block(Box::new(opened));
         Ok(())
     }
 
-    fn finish_block(&mut self, decoder: Lzma2Decoder<Counting<R>>) -> Result<()> {
+    fn finish_block(&mut self, block: Block<R>) -> Result<()> {
         if let Some(want) = self.declared
             && self.produced != want
         {
             return Err(Error::malformed(format!("xz block produced {} bytes, not the {want} its header declared", self.produced)));
         }
 
-        let Counting { mut inner, count } = decoder.into_inner();
+        let Counting { mut inner, count } = block.into_inner();
 
         let padding = (4 - (count % 4) as usize) % 4;
         let mut tail = vec![0u8; padding + self.check.len()];
@@ -531,16 +608,16 @@ impl<R: Read> Reader<R> {
                     self.start_block(inner)?;
                 }
 
-                Stage::Block(decoder) => {
-                    let n = decoder.read(buf)?;
+                Stage::Block(block) => {
+                    let n = block.read(buf)?;
                     if n > 0 {
                         self.checker.update(&buf[..n]);
                         self.produced += n as u64;
                         return Ok(n);
                     }
 
-                    let Stage::Block(decoder) = std::mem::replace(&mut self.stage, Stage::Done) else { unreachable!("the stage was just matched as a block") };
-                    self.finish_block(*decoder)?;
+                    let Stage::Block(block) = std::mem::replace(&mut self.stage, Stage::Done) else { unreachable!("the stage was just matched as a block") };
+                    self.finish_block(*block)?;
                 }
             }
         }
