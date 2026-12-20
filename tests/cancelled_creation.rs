@@ -1,7 +1,7 @@
 mod common;
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::TempDir;
@@ -98,7 +98,7 @@ fn a_flag_raised_inside_one_endless_file_stops_every_format_promptly() {
         for level in [Level::Fast, Level::Default] {
             let path = dir.join(format!("endless{}", kind.extension()));
             let flag = Arc::new(AtomicBool::new(false));
-            let raised_at: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
+            let raised_at: Arc<std::sync::Mutex<Option<Instant>>> = Arc::new(std::sync::Mutex::new(None));
 
             let raise = {
                 let (flag, raised_at) = (flag.clone(), raised_at.clone());
