@@ -24,7 +24,7 @@ pub(crate) struct RangeDecoder<R> {
 impl<R: Read> RangeDecoder<R> {
     pub(crate) fn new(mut inner: R) -> Result<Self> {
         let mut header = [0u8; 4];
-        inner.read_exact(&mut header).map_err(|_| Error::malformed("ppmd stream is too short to start"))?;
+        inner.read_exact(&mut header).map_err(|e| if e.kind() == std::io::ErrorKind::UnexpectedEof { Error::malformed("ppmd stream is too short to start") } else { Error::Io(e) })?;
 
         let code = u32::from_be_bytes(header);
         if code == u32::MAX {

@@ -159,3 +159,55 @@ fn packed_bytes_are_read_in_blocks_rather_than_one_read_each() {
     assert!(is_the_text(&plain));
     assert!(reads.get() < 10, "var. I made {} reads for {} packed bytes", reads.get(), packed.len());
 }
+
+/// Hands out `data` and fails once, with `kind`, when it reaches `at`.
+struct FailsOnce<'a> {
+    data: &'a [u8],
+    pos: usize,
+    at: usize,
+    kind: std::io::ErrorKind,
+    failed: bool,
+}
+
+impl Read for FailsOnce<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if !self.failed && self.pos >= self.at {
+            self.failed = true;
+            return Err(std::io::Error::new(self.kind, "injected"));
+        }
+        let room = if self.failed { usize::MAX } else { self.at - self.pos };
+        let n = buf.len().min(self.data.len() - self.pos).min(room);
+        buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+        self.pos += n;
+        Ok(n)
+    }
+}
+
+fn read_through(variant: char, packed: &[u8], at: usize, kind: std::io::ErrorKind) -> std::io::Result<Vec<u8>> {
+    let source = FailsOnce { data: packed, pos: 0, at, kind, failed: false };
+    let mut plain = Vec::new();
+    match variant {
+        'h' => ppmd::h::Reader::new(source, PLAIN_LEN, 6, 1 << 24).map_err(std::io::Error::from)?.read_to_end(&mut plain)?,
+        _ => ppmd::i::Reader::new(source, PLAIN_LEN).read_to_end(&mut plain)?,
+    };
+    Ok(plain)
+}
+
+#[test]
+fn a_read_that_fails_is_reported_as_that_failure_from_the_first_byte_on() {
+    use std::io::ErrorKind;
+
+    for (variant, packed) in [('h', var_h()), ('i', var_i())] {
+        // The first bytes are read before any symbol is decoded: the
+        // parameter word of a ZIP entry, then the range coder's opening code.
+        for at in (0..10).chain([packed.len() / 2, packed.len() - 1]) {
+            for kind in [ErrorKind::ConnectionReset, ErrorKind::WouldBlock, ErrorKind::PermissionDenied] {
+                let error = read_through(variant, &packed, at, kind).expect_err("a failed read cannot give the text");
+                assert_eq!(error.kind(), kind, "var. {variant}, {kind:?} at packed byte {at}: reported as {error}");
+            }
+
+            let plain = read_through(variant, &packed, at, ErrorKind::Interrupted).unwrap_or_else(|e| panic!("var. {variant}, interrupted at packed byte {at}: {e}"));
+            assert!(is_the_text(&plain), "var. {variant}, interrupted at packed byte {at}");
+        }
+    }
+}
