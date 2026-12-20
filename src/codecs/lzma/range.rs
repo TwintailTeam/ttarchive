@@ -57,6 +57,13 @@ impl<R: Read> RangeDecoder<R> {
         }
     }
 
+    /// Whether the coder has come to rest on the last byte of its input.
+    ///
+    /// An encoder flushes until nothing is left to tell apart, which leaves a
+    /// decoder that has read every byte holding zero. Anything else means the
+    /// bytes read so far are not the whole of what was encoded.
+    pub(crate) fn is_settled(&self) -> bool { self.code == 0 }
+
     pub(crate) fn consumed(&self) -> usize { HEADER_LEN + self.total - (self.filled - self.pos) }
 
     pub(crate) fn into_parts(self) -> (R, Vec<u8>) {

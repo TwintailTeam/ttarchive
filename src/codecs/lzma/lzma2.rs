@@ -10,6 +10,8 @@ const CONTROL_END: u8 = 0x00;
 const CONTROL_STORED_RESET: u8 = 0x01;
 const CONTROL_STORED: u8 = 0x02;
 
+const MAX_LC_LP: u32 = 4;
+
 pub fn dictionary_size(byte: u8) -> Result<u32> {
     if byte > 40 {
         return Err(Error::malformed(format!("invalid lzma2 dictionary size byte {byte}")));
@@ -56,8 +58,7 @@ impl<R: Read> Lzma2Decoder<R> {
 
     fn chunk(&mut self) -> Result<()> {
         let Some(control) = self.byte()? else {
-            self.finished = true;
-            return Ok(());
+            return Err(Error::malformed("lzma2 stream ends without the zero byte that closes it"));
         };
 
         if control == CONTROL_END {
@@ -76,7 +77,7 @@ impl<R: Read> Lzma2Decoder<R> {
             }
 
             let len = self.u16be()? as usize + 1;
-            self.window.extend_from_reader(&mut self.inner, len)?;
+            self.window.extend_from_reader(&mut self.inner, len).map_err(|e| if e.kind() == std::io::ErrorKind::UnexpectedEof { Error::malformed("lzma2 stored chunk runs past the end of the stream") } else { Error::from(e) })?;
             self.after_stored = true;
             return Ok(());
         }
@@ -91,7 +92,11 @@ impl<R: Read> Lzma2Decoder<R> {
 
         if reset >= 2 {
             let byte = self.byte()?.ok_or_else(|| Error::malformed("lzma2 chunk claims properties but has none"))?;
-            self.props = Some(Properties::from_byte(byte, self.dict_size)?);
+            let props = Properties::from_byte(byte, self.dict_size)?;
+            if props.lc + props.lp > MAX_LC_LP {
+                return Err(Error::malformed(format!("lzma2 chunk sets lc={} and lp={}; together they may not pass {MAX_LC_LP}", props.lc, props.lp)));
+            }
+            self.props = Some(props);
         }
         let props = self.props.ok_or_else(|| Error::malformed("lzma2 chunk uses properties that were never sent"))?;
 
@@ -123,18 +128,16 @@ impl<R: Read> Lzma2Decoder<R> {
         let core = self.core.as_mut().expect("core was just created");
 
         let outcome = core.decode(&mut rc, &mut self.window, limit, limit);
+        let spent = rc.consumed() as u64;
+        let settled = rc.is_settled();
         self.spare = rc.into_buffer();
 
         if outcome? == Stop::Marker {
-            self.finished = true;
-            return Ok(());
+            return Err(Error::malformed("lzma2 chunk holds an end marker; lzma2 ends its chunks by size alone"));
         }
-
-        if self.window.total() != limit {
-            return Err(Error::malformed(format!("lzma2 chunk produced {} bytes, not the {unpacked} it declared", self.window.total() + unpacked - limit)));
+        if spent != packed || !settled {
+            return Err(Error::malformed(format!("lzma2 chunk declares {packed} packed bytes but its data ends after {spent}")));
         }
-
-        std::io::copy(&mut section, &mut std::io::sink())?;
         Ok(())
     }
 }
