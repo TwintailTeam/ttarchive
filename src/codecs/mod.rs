@@ -167,10 +167,26 @@ pub fn decoder_within<'a, R: Read + 'a>(method: Method, input: R, uncompressed_s
         Method::Deflate => Box::new(deflate::InflateReader::new(input)),
         Method::Deflate64 => Box::new(deflate::InflateReader::deflate64(input)),
         Method::Bzip2 => Box::new(bzip2::Bzip2Reader::new(input)),
-        Method::Lzma => Box::new(lzma::reader(input, Some(uncompressed_size))?),
-        Method::Zstd => Box::new(zstd::Reader::new(input, uncompressed_size)),
-        Method::Xz => Box::new(xz::Reader::new(input, uncompressed_size)),
-        Method::Ppmd => Box::new(ppmd::i::Reader::new(input, uncompressed_size)),
+        Method::Lzma => {
+            let reader = lzma::reader(input, Some(uncompressed_size))?;
+            limit.allow(reader.dictionary_size() as u64, "the dictionary an LZMA entry declares")?;
+            Box::new(reader)
+        }
+        Method::Zstd => {
+            let reader = zstd::Reader::new(input, uncompressed_size);
+            Box::new(match limit.bytes() {
+                Some(bytes) => reader.limit_window(bytes),
+                None => reader,
+            })
+        }
+        Method::Xz => {
+            let reader = xz::Reader::new(input, uncompressed_size);
+            Box::new(match limit.bytes() {
+                Some(bytes) => reader.limit_dictionary(bytes),
+                None => reader,
+            })
+        }
+        Method::Ppmd => Box::new(ppmd::i::Reader::new(input, uncompressed_size).within(limit)),
         Method::Shrink | Method::Reduce(_) | Method::Implode => unreachable!("legacy methods return early"),
     })
 }

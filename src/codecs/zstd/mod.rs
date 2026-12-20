@@ -266,7 +266,7 @@ impl<R: Read> Reader<R> {
 
         let parsed = FrameHeader::parse(&header)?;
         if parsed.window_size > self.allowed_window {
-            return Err(Error::malformed(format!("zstd frame declares a {} byte window, past the {} this reader allows", parsed.window_size, self.allowed_window)));
+            return Err(Error::MemoryLimit { needed: parsed.window_size, limit: self.allowed_window, what: "the window a zstd frame declares" });
         }
         let window_size = if parsed.window_size == 0 { 1 << 20 } else { parsed.window_size };
 

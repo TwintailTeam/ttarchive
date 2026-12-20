@@ -57,15 +57,39 @@ impl Wrapper {
         }))
     }
 
-    fn stream<'a, R: Read + 'a>(self, input: R, _limit: MemoryLimit) -> Result<Box<dyn Read + 'a>> {
+    /// A reader of the decompressed tar. A wrapper that lets the stream say
+    /// how large a dictionary to keep is held to `limit`.
+    fn stream<'a, R: Read + 'a>(self, input: R, limit: MemoryLimit) -> Result<Box<dyn Read + 'a>> {
         match self {
             Wrapper::None => Ok(Box::new(input)),
             Wrapper::Gzip => Ok(Box::new(gzip::GzipReader::new(input))),
             Wrapper::Bzip2 => Ok(Box::new(bzip2::Bzip2Reader::new(input))),
-            Wrapper::Lzma => Ok(Box::new(lzma::alone::reader(input)?)),
-            Wrapper::Xz => Ok(Box::new(xz::Reader::new(input, 0))),
-            Wrapper::Zstd => Ok(Box::new(zstd::Reader::new(input, 0))),
-            Wrapper::Lzip => Ok(Box::new(lzip::Reader::new(input))),
+            Wrapper::Lzma => {
+                let reader = lzma::alone::reader(input)?;
+                limit.allow(reader.dictionary_size() as u64, "the dictionary an LZMA stream declares")?;
+                Ok(Box::new(reader))
+            }
+            Wrapper::Xz => {
+                let reader = xz::Reader::new(input, 0);
+                Ok(Box::new(match limit.bytes() {
+                    Some(bytes) => reader.limit_dictionary(bytes),
+                    None => reader,
+                }))
+            }
+            Wrapper::Zstd => {
+                let reader = zstd::Reader::new(input, 0);
+                Ok(Box::new(match limit.bytes() {
+                    Some(bytes) => reader.limit_window(bytes),
+                    None => reader,
+                }))
+            }
+            Wrapper::Lzip => {
+                let reader = lzip::Reader::new(input);
+                Ok(Box::new(match limit.bytes() {
+                    Some(bytes) => reader.limit_dictionary(bytes),
+                    None => reader,
+                }))
+            }
             Wrapper::Compress => Ok(Box::new(compress::Reader::new(input))),
         }
     }
@@ -129,12 +153,12 @@ fn fill<R: Read>(reader: &mut R, buffer: &mut [u8]) -> Result<usize> {
     Ok(filled)
 }
 
-fn holds_a_tar(archive: &Path, wrapper: Wrapper) -> Result<bool> {
+fn holds_a_tar(archive: &Path, wrapper: Wrapper, limit: MemoryLimit) -> Result<bool> {
     if wrapper == Wrapper::None {
         return Ok(true);
     }
 
-    let mut reader = wrapper.stream(BufReader::with_capacity(COPY_BUF, crate::utils::io::open(archive)?), MemoryLimit::default())?;
+    let mut reader = wrapper.stream(BufReader::with_capacity(COPY_BUF, crate::utils::io::open(archive)?), limit)?;
     let mut block = [0u8; crate::tar::header::BLOCK];
     if fill(&mut reader, &mut block)? < block.len() {
         return Ok(false);
@@ -157,10 +181,10 @@ fn holds_a_tar(archive: &Path, wrapper: Wrapper) -> Result<bool> {
     }
 }
 
-pub(crate) fn is_bare(archive: &Path, wrapper: Wrapper) -> Result<bool> { Ok(!holds_a_tar(archive, wrapper)?) }
+pub(crate) fn is_bare(archive: &Path, wrapper: Wrapper, limit: MemoryLimit) -> Result<bool> { Ok(!holds_a_tar(archive, wrapper, limit)?) }
 
-fn bare_entries(archive: &Path, wrapper: Wrapper) -> Result<Vec<crate::pipeline::entry::Entry>> {
-    let mut reader = wrapper.stream(BufReader::with_capacity(COPY_BUF, crate::utils::io::open(archive)?), MemoryLimit::default())?;
+fn bare_entries(archive: &Path, wrapper: Wrapper, limit: MemoryLimit) -> Result<Vec<crate::pipeline::entry::Entry>> {
+    let mut reader = wrapper.stream(BufReader::with_capacity(COPY_BUF, crate::utils::io::open(archive)?), limit)?;
     let mut chunk = vec![0u8; COPY_BUF];
     let mut size = 0u64;
     loop {
@@ -177,6 +201,7 @@ fn bare_entries(archive: &Path, wrapper: Wrapper) -> Result<Vec<crate::pipeline:
 fn extract_bare(archive: &Path, dest: &Path, wrapper: Wrapper, options: &ExtractOptions, reporter: &Reporter) -> Result<ExtractSummary> {
     let restore = Restore::new(options);
     let stopper = Stopper::new(options);
+    let limit = options.memory();
     layout::check_destination(dest)?;
     fs::create_dir_all(dest)?;
     let root = fs::canonicalize(dest)?;
@@ -210,7 +235,7 @@ fn extract_bare(archive: &Path, dest: &Path, wrapper: Wrapper, options: &Extract
     reporter.set_totals(0, 1);
     reporter.start_entry(&name);
 
-    let mut reader = wrapper.stream(BufReader::with_capacity(COPY_BUF, crate::utils::io::open(archive)?), MemoryLimit::default())?;
+    let mut reader = wrapper.stream(BufReader::with_capacity(COPY_BUF, crate::utils::io::open(archive)?), limit)?;
     let mut out = BufWriter::with_capacity(COPY_BUF, crate::utils::io::create(&target)?);
     let mut chunk = vec![0u8; COPY_BUF];
 
@@ -798,7 +823,7 @@ fn discard_if_condemned<T>(target: &Path, write: impl FnOnce() -> Result<T>) -> 
 }
 
 pub fn extract(archive: &Path, dest: &Path, wrapper: Wrapper, options: &ExtractOptions, reporter: &Reporter) -> Result<ExtractSummary> {
-    if !holds_a_tar(archive, wrapper)? {
+    if !holds_a_tar(archive, wrapper, options.memory())? {
         return extract_bare(archive, dest, wrapper, options, reporter);
     }
 
@@ -1245,8 +1270,8 @@ impl Owners {
 pub fn entries(archive: &Path, wrapper: Wrapper) -> Result<Vec<crate::pipeline::entry::Entry>> { entries_within(archive, wrapper, MemoryLimit::default()) }
 
 pub fn entries_within(archive: &Path, wrapper: Wrapper, limit: MemoryLimit) -> Result<Vec<crate::pipeline::entry::Entry>> {
-    if !holds_a_tar(archive, wrapper)? {
-        return bare_entries(archive, wrapper);
+    if !holds_a_tar(archive, wrapper, limit)? {
+        return bare_entries(archive, wrapper, limit);
     }
 
     let listed = |entry: &crate::tar::TarEntry| crate::pipeline::entry::Entry { name: entry.name.clone(), size: entry.size, meta: entry.meta.clone(), detail: crate::pipeline::entry::EntryDetail::Tar(crate::pipeline::entry::TarDetail { typeflag: entry.kind.to_byte(), linkname: entry.linkname.clone(), uname: entry.uname.clone(), gname: entry.gname.clone(), devmajor: entry.devmajor, devminor: entry.devminor, sparse: entry.sparse.is_some() }) };

@@ -316,7 +316,7 @@ impl<R: Read> Block<R> {
         };
         let dict = dictionary_size(dict)?;
         if dict as u64 > allowed_dictionary {
-            return Err(Error::malformed(format!("xz block declares a {dict} byte dictionary, past the {allowed_dictionary} this reader allows")));
+            return Err(Error::MemoryLimit { needed: dict as u64, limit: allowed_dictionary, what: "the dictionary an xz block declares" });
         }
 
         let mut undo = Vec::with_capacity(header.filters.len() - 1);

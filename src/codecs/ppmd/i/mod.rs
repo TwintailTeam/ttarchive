@@ -8,7 +8,7 @@ use model::{Ppmd8, RESTORE_CUT_OFF, RESTORE_RESTART, SYM_END, SYM_ERROR};
 
 const MIN_ORDER: u32 = 2;
 
-fn start<R: Read>(mut inner: R) -> Result<Ppmd8<R>> {
+fn start<R: Read>(mut inner: R, limit: crate::utils::limits::MemoryLimit) -> Result<Ppmd8<R>> {
     let mut head = [0u8; 2];
     inner.read_exact(&mut head).map_err(|e| if e.kind() == std::io::ErrorKind::UnexpectedEof { Error::malformed("ppmd entry has no parameter word") } else { Error::Io(e) })?;
 
@@ -25,6 +25,7 @@ fn start<R: Read>(mut inner: R) -> Result<Ppmd8<R>> {
     }
     debug_assert!(restore == RESTORE_RESTART || restore == RESTORE_CUT_OFF);
 
+    limit.allow((memory_mb as u64) << 20, "the model a PPMd entry declares")?;
     Ppmd8::new(inner, memory_mb << 20, order, restore)
 }
 
@@ -44,10 +45,18 @@ pub struct Reader<R> {
     stage: Stage<R>,
     expected: u64,
     produced: u64,
+    limit: crate::utils::limits::MemoryLimit,
 }
 
 impl<R: Read> Reader<R> {
-    pub fn new(inner: R, expected: u64) -> Self { Reader { stage: Stage::Start(inner), expected, produced: 0 } }
+    pub fn new(inner: R, expected: u64) -> Self { Reader { stage: Stage::Start(inner), expected, produced: 0, limit: crate::utils::limits::MemoryLimit::UNLIMITED } }
+
+    /// Refuse an entry whose model would need more than `limit`. The format
+    /// lets an entry ask for up to 256 MiB.
+    pub fn within(mut self, limit: crate::utils::limits::MemoryLimit) -> Self {
+        self.limit = limit;
+        self
+    }
 }
 
 impl<R: Read> Read for Reader<R> {
@@ -58,7 +67,7 @@ impl<R: Read> Read for Reader<R> {
 
         if matches!(self.stage, Stage::Start(_)) {
             let Stage::Start(inner) = std::mem::replace(&mut self.stage, Stage::Done) else { unreachable!("the stage was just checked") };
-            self.stage = Stage::Running(Box::new(start(inner)?));
+            self.stage = Stage::Running(Box::new(start(inner, self.limit)?));
         }
 
         let Stage::Running(model) = &mut self.stage else { return Ok(0) };

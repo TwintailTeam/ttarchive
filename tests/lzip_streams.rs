@@ -158,7 +158,7 @@ fn an_lzip_reader_can_be_told_how_large_a_dictionary_to_accept() {
     assert!(out == data);
 
     let error = lzip::Reader::new(packed.as_slice()).limit_dictionary((1 << 26) - 1).read_to_end(&mut Vec::new()).expect_err("a 64 MiB dictionary is past the limit");
-    assert!(error.to_string().contains("this reader allows"), "{error}");
+    assert!(error.to_string().contains("over the limit of 67108863"), "{error}");
 }
 
 #[test]

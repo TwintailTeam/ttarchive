@@ -149,7 +149,7 @@ impl<R: Read> Reader<R> {
 
         let dict = dictionary_size(header[5])?;
         if dict as u64 > self.allowed_dictionary {
-            return Err(Error::malformed(format!("lzip member declares a {dict} byte dictionary, past the {} this reader allows", self.allowed_dictionary)));
+            return Err(Error::MemoryLimit { needed: dict as u64, limit: self.allowed_dictionary, what: "the dictionary an lzip member declares" });
         }
         let props = Properties { lc: LC, lp: LP, pb: PB, dict_size: dict };
 

@@ -332,7 +332,7 @@ fn an_xz_reader_can_be_told_how_large_a_dictionary_to_accept() {
     assert!(out == common::compressible(3_000));
 
     let error = xz::Reader::new(packed.as_slice(), 0).limit_dictionary(4_095).read_to_end(&mut Vec::new()).expect_err("a 4 KiB dictionary is past the limit");
-    assert!(error.to_string().contains("this reader allows"), "{error}");
+    assert!(error.to_string().contains("over the limit of 4095"), "{error}");
 }
 
 #[test]

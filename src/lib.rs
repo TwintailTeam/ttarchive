@@ -562,7 +562,7 @@ impl Archive {
     /// directory is made.
     pub fn extract(self) -> Result<ExtractSummary> {
         if let Dispatch::Tarball(wrapper) = self.resolve_for_read()?.dispatch()
-            && pipeline::tarball::is_bare(&self.path, wrapper)?
+            && pipeline::tarball::is_bare(&self.path, wrapper, self.extract_options.memory())?
         {
             let beside = self.path.parent().filter(|parent| !parent.as_os_str().is_empty()).map_or_else(|| PathBuf::from("."), Path::to_path_buf);
             return self.extract_to(beside);
