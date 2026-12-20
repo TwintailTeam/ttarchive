@@ -92,7 +92,23 @@ pub(crate) fn create<I: IntoIterator<Item = P>, P: AsRef<Path>>(archive: &Path, 
     Ok(summary)
 }
 
-type Slot = std::sync::Mutex<Option<(Vec<u8>, u32, u64)>>;
+/// One piece of a large entry, compressed on its own thread.
+struct Chunk {
+    packed: Vec<u8>,
+    crc: u32,
+    len: u64,
+
+    /// The checksum of the bytes before the piece that it was compressed
+    /// against, and of the bytes at its own end that the next piece will be.
+    /// The two are read from the file separately and have to agree.
+    behind: u32,
+    tail: u32,
+}
+
+type Slot = std::sync::Mutex<Option<Chunk>>;
+
+/// How far back a deflate match can reach.
+const WINDOW: usize = 32 * 1024;
 
 fn chosen_method(options: &CreateOptions) -> Method {
     match options.method {
@@ -170,36 +186,51 @@ fn write_large_entry<S: Sink>(writer: &mut ZipWriter<S>, source: &Source, large:
         let mut crc_total: u32 = 0;
         let mut bytes_total: u64 = 0;
         let mut next_chunk = 0usize;
+        let mut tail_before = crate::utils::crc32::checksum(&[]);
 
         while next_chunk < chunk_count {
             let wave = (chunk_count - next_chunk).min(workers);
             let slots: Vec<Slot> = (0..wave).map(|_| std::sync::Mutex::new(None)).collect();
 
-            let open = || Ok((File::open(&path)?, vec![0u8; PARALLEL_CHUNK as usize]));
+            let open = || Ok((File::open(&path)?, vec![0u8; WINDOW + PARALLEL_CHUNK as usize]));
 
             pool::for_each(wave, workers, open, |(file, buffer), slot| {
                 let index = next_chunk + slot;
                 let offset = index as u64 * PARALLEL_CHUNK;
                 let len = PARALLEL_CHUNK.min(total - offset) as usize;
 
-                file.seek(SeekFrom::Start(offset))?;
-                file.read_exact(&mut buffer[..len])?;
-                let data = &buffer[..len];
+                // Each piece is read with the end of the one before it in
+                // front, so that its matches can reach back there as they
+                // would if the file were compressed in one go.
+                let history = if method == Method::Store { 0 } else { offset.min(WINDOW as u64) as usize };
+                file.seek(SeekFrom::Start(offset - history as u64))?;
+                file.read_exact(&mut buffer[..history + len])?;
+                let (behind, data) = buffer[..history + len].split_at(history);
 
                 let crc = crate::utils::crc32::checksum(data);
                 let is_final = index + 1 == chunk_count;
                 let packed = match method {
                     Method::Store => data.to_vec(),
-                    _ => crate::codecs::deflate::compress_chunk(data, level, is_final),
+                    _ => crate::codecs::deflate::compress_chunk_after(&buffer[..history + len], history, level, is_final),
                 };
+                let tail = if method == Method::Store { &[][..] } else { &data[len.saturating_sub(WINDOW)..] };
 
                 reporter.add_bytes(len as u64);
-                *slots[slot].lock().unwrap_or_else(|p| p.into_inner()) = Some((packed, crc, len as u64));
+                *slots[slot].lock().unwrap_or_else(|p| p.into_inner()) = Some(Chunk { packed, crc, len: len as u64, behind: crate::utils::crc32::checksum(behind), tail: crate::utils::crc32::checksum(tail) });
                 Ok(())
             })?;
 
             for slot in slots {
-                let (packed, crc, len) = slot.into_inner().unwrap_or_else(|p| p.into_inner()).ok_or_else(|| Error::malformed("internal: chunk was not compressed"))?;
+                let Chunk { packed, crc, len, behind, tail } = slot.into_inner().unwrap_or_else(|p| p.into_inner()).ok_or_else(|| Error::malformed("internal: chunk was not compressed"))?;
+
+                // The piece before and the history of this one are the same
+                // bytes of the file read twice. Were the file written to in
+                // between, this piece would refer to bytes the reader of the
+                // archive never sees.
+                if behind != tail_before {
+                    return Err(Error::Io(std::io::Error::other(format!("{} changed while it was being compressed", path.display()))));
+                }
+                tail_before = tail;
 
                 sink.write_all(&packed)?;
                 crc_total = if bytes_total == 0 { crc } else { crate::utils::crc32::combine(crc_total, crc, len) };

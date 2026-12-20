@@ -250,3 +250,44 @@ fn extract_defaults_to_directory_named_after_archive() {
 
     assert_eq!(fs::read(work.join("photos/a.txt")).unwrap(), b"content");
 }
+
+#[test]
+fn a_large_entry_compressed_in_pieces_matches_across_the_joins() {
+    // An entry over 8 MiB is cut into 2 MiB pieces that are compressed on
+    // separate threads. Here every piece opens with the 30 KB the one before
+    // closed on, and is noise otherwise, so the only thing there is to find
+    // lies across a join.
+    const PIECE: usize = 2 * 1024 * 1024;
+    const ECHO: usize = 30_000;
+
+    let mut body = pseudo_random(PIECE, 3);
+    for seed in 4..8u32 {
+        let echo = body[body.len() - ECHO..].to_vec();
+        body.extend_from_slice(&echo);
+        body.extend_from_slice(&pseudo_random(PIECE - ECHO, seed));
+    }
+
+    let src = TempDir::new("joins-src");
+    let file = src.write("big.bin", &body);
+    let work = TempDir::new("joins-work");
+
+    let mut archives = Vec::new();
+    for threads in [1usize, 4] {
+        let archive = work.join(format!("t{threads}.zip"));
+        Archive::new(&archive).set_type(ArchiveType::Zip).set_threads(Some(threads)).create_from([&file]).unwrap_or_else(|e| panic!("{threads} threads: create failed: {e}"));
+
+        let dest = work.join(format!("out{threads}"));
+        Archive::new(&archive).extract_to(&dest).unwrap_or_else(|e| panic!("{threads} threads: extract failed: {e}"));
+        assert!(fs::read(dest.join("big.bin")).unwrap() == body, "{threads} threads: the entry came back different");
+
+        if common::have("unzip") {
+            let out = std::process::Command::new(common::resolve("unzip")).arg("-tq").arg(&archive).output().expect("run unzip");
+            assert!(out.status.success(), "{threads} threads: unzip -t rejected it: {}", String::from_utf8_lossy(&out.stdout));
+        }
+
+        archives.push(fs::read(&archive).unwrap());
+    }
+
+    assert!(archives[0] == archives[1], "the archive must not depend on how many threads wrote it");
+    assert!(archives[0].len() + 100_000 < body.len(), "four pieces each repeat 30 KB of the piece before; {} bytes came out as {}", body.len(), archives[0].len());
+}
