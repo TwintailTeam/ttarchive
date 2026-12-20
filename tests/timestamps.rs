@@ -264,3 +264,31 @@ fn a_pax_time_with_a_fraction_is_restored_with_it() {
 
     assert_eq!(precise_mtime(&dir.join("out/src/precise.txt")), wanted);
 }
+
+#[test]
+fn a_pax_record_with_an_empty_value_falls_back_to_the_header_field() {
+    use ttarchive::tar::header::{self, Format, Header, Kind};
+    use ttarchive::tar::pax::{self, Attributes};
+
+    let mut attributes = Attributes::default();
+    attributes.set("path", Vec::new());
+    attributes.set("linkpath", Vec::new());
+    let payload = pax::encode(&attributes);
+
+    let mut tar = Vec::new();
+    tar.extend(header::write(&Header { name: b"PaxHeaders/kept.txt".to_vec(), size: payload.len() as u64, kind: Kind::PaxNext, format: Format::Pax, ..Header::default() }));
+    tar.extend(&payload);
+    tar.resize(tar.len().div_ceil(512) * 512, 0);
+    tar.extend(header::write(&Header { name: b"kept.txt".to_vec(), size: 5, kind: Kind::Regular, format: Format::Pax, ..Header::default() }));
+    tar.extend(b"still");
+    tar.resize(tar.len().div_ceil(512) * 512 + 1024, 0);
+
+    let dir = TempDir::new("pax-empty-path");
+    let archive = dir.write("a.tar", tar);
+    let names: Vec<String> = Archive::new(&archive).entries().unwrap().into_iter().map(|e| e.name).collect();
+    assert_eq!(names, ["kept.txt"]);
+
+    let summary = Archive::new(&archive).extract_to(dir.join("out")).unwrap();
+    assert_eq!(summary.files, 1, "the entry was dropped");
+    assert_eq!(fs::read(dir.join("out/kept.txt")).unwrap(), b"still");
+}

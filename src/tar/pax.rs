@@ -11,7 +11,12 @@ pub struct Attributes {
 impl Attributes {
     pub fn is_empty(&self) -> bool { self.fields.is_empty() }
 
-    pub fn get(&self, key: &str) -> Option<&[u8]> { self.fields.get(key).map(|v| v.as_slice()) }
+    /// The value recorded for `key`.
+    ///
+    /// A record with an empty value deletes its keyword: whatever an earlier
+    /// or a global header set no longer applies, and the entry's own header
+    /// field is used. So an empty value reads as no value.
+    pub fn get(&self, key: &str) -> Option<&[u8]> { self.fields.get(key).map(|v| v.as_slice()).filter(|v| !v.is_empty()) }
 
     pub fn text(&self, key: &str) -> Option<String> { self.get(key).map(|v| String::from_utf8_lossy(v).into_owned()) }
 
