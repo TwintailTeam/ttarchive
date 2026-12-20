@@ -142,3 +142,73 @@ fn the_reference_decoder_reads_every_frame_this_encoder_writes() {
         reference_decodes(&one_shot(&source[..len], DEFAULT), &source[..len], &format!("{len} bytes of machine code"));
     }
 }
+
+/// Fixed-width records, each a copy of the one before with a single byte
+/// changed: every match is at the same distance as the last.
+fn records(count: usize) -> Vec<u8> {
+    let noise = common::pseudo_random(count + 64, 21);
+    let mut record = noise[..64].to_vec();
+    let mut data = Vec::with_capacity(count * 64);
+    for index in 0..count {
+        record[(index * 7) % 64] = noise[64 + index];
+        data.extend_from_slice(&record);
+    }
+    data
+}
+
+#[test]
+fn a_match_at_the_distance_just_used_costs_no_offset() {
+    let data = records(6_000);
+    for depth in [FAST, DEFAULT, BEST] {
+        let packed = one_shot(&data, depth);
+        assert!(packed.len() * 100 < data.len() * 3, "depth {depth}: {} bytes of near-identical records packed to {}", data.len(), packed.len());
+    }
+}
+
+#[test]
+fn a_stream_far_longer_than_the_window_keeps_finding_matches() {
+    // Three slides of the writer's buffer, with the only matches to be had
+    // three megabytes back.
+    let chunk = common::pseudo_random(3 << 20, 31);
+    let mut data = Vec::with_capacity(chunk.len() * 11);
+    for _ in 0..11 {
+        data.extend_from_slice(&chunk);
+    }
+
+    for depth in [FAST, DEFAULT, BEST] {
+        let packed = streamed(&data, depth, 1 << 20);
+        assert!(packed.len() < chunk.len() + (chunk.len() >> 3), "depth {depth}: {} bytes repeating every {} packed to {}", data.len(), chunk.len(), packed.len());
+
+        if depth == DEFAULT && common::have("zstd") {
+            reference_decodes(&packed, &data, "a stream of several windows");
+        }
+    }
+}
+
+#[test]
+fn one_call_with_more_than_a_window_of_data_still_records_its_length() {
+    let mut data = common::machine_code();
+    while data.len() < zstd::encode::WINDOW_SIZE + 300_000 {
+        data.extend_from_within(..);
+    }
+    data.truncate(zstd::encode::WINDOW_SIZE + 300_000);
+
+    let packed = one_shot(&data, DEFAULT);
+    assert_eq!(packed[4] >> 6, 2, "the frame should carry a four-byte content size");
+    assert_eq!(u32::from_le_bytes(packed[6..10].try_into().unwrap()) as usize, data.len());
+
+    if common::have("zstd") {
+        reference_decodes(&packed, &data, "one call past the window size");
+    }
+}
+
+#[test]
+fn a_deeper_search_packs_tighter() {
+    let mut data = common::machine_code();
+    data.extend_from_slice(&records(3_000));
+    data.extend_from_slice(&common::call_heavy(200_000));
+
+    let sizes: Vec<usize> = [FAST, DEFAULT, BEST].iter().map(|&depth| one_shot(&data, depth).len()).collect();
+    assert!(sizes[1] < sizes[0], "default made {} bytes and fast {}", sizes[1], sizes[0]);
+    assert!(sizes[2] < sizes[1], "best made {} bytes and default {}", sizes[2], sizes[1]);
+}

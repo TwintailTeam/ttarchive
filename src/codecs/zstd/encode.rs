@@ -1,7 +1,7 @@
 use std::io::Write;
 
-use crate::codecs::sliding::{Feed, Sliding};
-use crate::codecs::zstd::entropy::{Entropy, Seq};
+use crate::codecs::zstd::entropy::Entropy;
+use crate::codecs::zstd::matcher::{Matcher, Parsed};
 use crate::utils::error::Result;
 use crate::utils::xxhash::XxHash64;
 
@@ -16,15 +16,20 @@ const COMPRESSED_BLOCK: u32 = 2;
 const WINDOW_LOG: u32 = 23;
 pub const WINDOW_SIZE: usize = 1 << WINDOW_LOG;
 
-const MIN_MATCH: usize = 3;
-const SKIP_SHIFT: u32 = 6;
-const HASH_LOG: u32 = 17;
-const NO_POSITION: u32 = u32::MAX;
+/// How much a [`Writer`] holds before it drops the oldest window's worth:
+/// two windows, the block being filled, and one more block of slack.
+const HELD_MAX: usize = 2 * WINDOW_SIZE + 2 * BLOCK_MAX;
 
 pub const DEFAULT_DEPTH: usize = 32;
 
-fn write_frame_header(out: &mut Vec<u8>, len: u64, checksum: bool) {
+fn write_frame_header(out: &mut Vec<u8>, len: Option<u64>, checksum: bool) {
     out.extend_from_slice(&MAGIC);
+
+    let Some(len) = len else {
+        out.push(u8::from(checksum) << 2);
+        out.push(((WINDOW_LOG - 10) << 3) as u8);
+        return;
+    };
 
     let single = len <= WINDOW_SIZE as u64;
 
@@ -63,246 +68,179 @@ fn rle_byte(block: &[u8]) -> Option<u8> {
     if block.iter().all(|&b| b == first) { Some(first) } else { None }
 }
 
-struct Finder {
-    head: Vec<u32>,
-    chain: Vec<u32>,
-    mask: usize,
-    depth: usize,
+/// Everything that carries over from one block of a frame to the next.
+struct Blocks {
+    matcher: Matcher,
+    parsed: Parsed,
+    entropy: Entropy,
 }
 
-impl Finder {
-    fn new(len: usize, depth: usize) -> Self {
-        let wanted = len.clamp(1, WINDOW_SIZE);
-        let span = 1usize << (usize::BITS - 1 - wanted.leading_zeros());
-        Finder { head: vec![NO_POSITION; 1 << HASH_LOG], chain: vec![NO_POSITION; span], mask: span - 1, depth: depth.max(1) }
-    }
+impl Blocks {
+    fn new(depth: usize, bytes: usize) -> Self { Blocks { matcher: Matcher::new(depth, bytes, WINDOW_LOG), parsed: Parsed::new(), entropy: Entropy::new() } }
 
-    fn hash(feed: &Feed, at: usize) -> usize {
-        let value = u32::from(feed.get(at)) | (u32::from(feed.get(at + 1)) << 8) | (u32::from(feed.get(at + 2)) << 16);
-        (value.wrapping_mul(2_654_435_761) >> (32 - HASH_LOG)) as usize
-    }
+    /// Append `buf[start..end]` to `out` as one block, in whichever of the
+    /// three forms is smallest.
+    ///
+    /// Everything before `start` is earlier data from the same frame, and
+    /// matches may reach back into it as far as `max_distance`.
+    fn write(&mut self, buf: &[u8], start: usize, end: usize, max_distance: usize, last: bool, out: &mut Vec<u8>) {
+        let block = &buf[start..end];
 
-    fn insert(&mut self, feed: &Feed, at: usize) {
-        if at + MIN_MATCH > feed.end() {
+        if let Some(byte) = rle_byte(block) {
+            write_block_header(out, RLE_BLOCK, block.len(), last);
+            out.push(byte);
             return;
         }
-        let slot = Self::hash(feed, at);
-        self.chain[at & self.mask] = self.head[slot];
-        self.head[slot] = at as u32;
-    }
 
-    fn find(&self, feed: &Feed, at: usize, max_len: usize) -> Option<(usize, usize)> {
-        if max_len < MIN_MATCH || at + MIN_MATCH > feed.end() {
-            return None;
+        let repeats = self.parsed.repeats;
+        self.parsed.clear();
+        self.matcher.parse(buf, start, end, max_distance, &mut self.parsed);
+
+        let mark = out.len();
+        out.extend_from_slice(&[0; 3]);
+        self.entropy.encode_block(&self.parsed.literals, &self.parsed.sequences, out);
+        let size = out.len() - mark - 3;
+
+        if size < block.len() {
+            self.entropy.commit();
+            let value = u32::from(last) | (COMPRESSED_BLOCK << 1) | ((size as u32) << 3);
+            out[mark..mark + 3].copy_from_slice(&value.to_le_bytes()[..3]);
+        } else {
+            // A decoder sees no sequences in a raw block, so its tables and
+            // repeat offsets stay as the block before left them.
+            self.entropy.discard();
+            self.parsed.repeats = repeats;
+            out.truncate(mark);
+            write_block_header(out, RAW_BLOCK, block.len(), last);
+            out.extend_from_slice(block);
         }
-
-        let earliest = at.saturating_sub(WINDOW_SIZE.min(self.chain.len())).max(feed.base());
-        let mut candidate = self.head[Self::hash(feed, at)];
-        let mut tries = self.depth;
-        let mut best = (0usize, 0usize);
-
-        while candidate != NO_POSITION && tries > 0 {
-            let position = candidate as usize;
-            if position < earliest {
-                break;
-            }
-            tries -= 1;
-
-            if feed.get(position + best.0) == feed.get(at + best.0) {
-                let mut length = 0usize;
-                while length < max_len && feed.get(position + length) == feed.get(at + length) {
-                    length += 1;
-                }
-                if length > best.0 {
-                    best = (length, at - position);
-                    if length == max_len {
-                        break;
-                    }
-                }
-            }
-
-            candidate = self.chain[position & self.mask];
-        }
-
-        if best.0 >= MIN_MATCH { Some(best) } else { None }
     }
 }
 
-fn worth_coding(length: usize, distance: usize) -> bool {
-    match length {
-        3 => distance < 1024,
-        4 => distance < 65_536,
-        _ => true,
-    }
-}
-
-fn tokenise(feed: &Feed, start: usize, finder: &mut Finder, literals: &mut Vec<u8>, sequences: &mut Vec<Seq>) -> usize {
-    literals.clear();
-    sequences.clear();
-
-    let mut at = start;
-    let mut pending = 0u32;
-    let mut barren = 0usize;
-
-    while at < feed.end() && at - start < BLOCK_MAX {
-        let room = BLOCK_MAX - (at - start);
-        let max_len = room.min(feed.end() - at);
-
-        match finder.find(feed, at, max_len).filter(|&(length, distance)| worth_coding(length, distance)) {
-            Some((length, distance)) => {
-                sequences.push(Seq { lit_len: pending, match_len: length as u32, offset: distance as u32 + 3 });
-                pending = 0;
-
-                for step in 0..length {
-                    finder.insert(feed, at + step);
-                }
-                at += length;
-                barren = 0;
-            }
-            None => {
-                let step = 1 + (barren >> SKIP_SHIFT);
-                for offset in 0..step.min(feed.end() - at).min(BLOCK_MAX - (at - start)) {
-                    literals.push(feed.get(at + offset));
-                    pending += 1;
-                    finder.insert(feed, at + offset);
-                }
-                at += step.min(feed.end() - at).min(BLOCK_MAX - (at - start)).max(1);
-                barren += 1;
-            }
-        }
-    }
-
-    at
-}
-
+/// Compresses a stream of unknown length into one zstd frame.
+///
+/// The writer holds the last [`WINDOW_SIZE`] bytes it was given, which is as
+/// far back as its matches reach, and up to as much again before it drops the
+/// oldest. Match positions are kept relative to what is held, so the stream
+/// may be any length.
 pub struct Writer<W: Write> {
     out: W,
-    entropy: Entropy,
-    finder: Finder,
-    window: Sliding,
-    literals: Vec<u8>,
-    sequences: Vec<Seq>,
+    blocks: Blocks,
+    held: Vec<u8>,
+    done: usize,
+    framed: Vec<u8>,
     digest: XxHash64,
-    at: usize,
     checksum: bool,
 }
 
 impl<W: Write> Writer<W> {
-    pub fn new(mut out: W, checksum: bool, depth: usize) -> Result<Self> {
-        let mut header = Vec::with_capacity(8);
-        header.extend_from_slice(&MAGIC);
-        header.push(u8::from(checksum) << 2);
-        header.push(((WINDOW_LOG - 10) << 3) as u8);
+    /// Start a frame on `out`.
+    ///
+    /// `depth` picks the match finder as
+    /// [`Level::search_depth`](crate::codecs::Level::search_depth) numbers
+    /// them: 8 or less is the fastest, up to 32 the default, and anything
+    /// above searches half that many candidates at every position.
+    pub fn new(out: W, checksum: bool, depth: usize) -> Result<Self> { Self::start(out, checksum, depth, None) }
+
+    fn start(mut out: W, checksum: bool, depth: usize, len: Option<u64>) -> Result<Self> {
+        let mut header = Vec::with_capacity(14);
+        write_frame_header(&mut header, len, checksum);
         out.write_all(&header)?;
 
-        Ok(Writer { out, entropy: Entropy::new(), finder: Finder::new(usize::MAX, depth), window: Sliding::new(WINDOW_SIZE + BLOCK_MAX), literals: Vec::with_capacity(BLOCK_MAX), sequences: Vec::new(), digest: XxHash64::new(0), at: 0, checksum })
+        Ok(Writer { out, blocks: Blocks::new(depth, usize::MAX), held: Vec::new(), done: 0, framed: Vec::with_capacity(BLOCK_MAX + 16), digest: XxHash64::new(0), checksum })
     }
 
     pub fn push(&mut self, bytes: &[u8]) -> Result<()> {
         self.digest.update(bytes);
-        self.window.push(bytes);
 
-        while self.window.end() - self.at >= BLOCK_MAX + MIN_MATCH {
-            self.block()?;
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            let take = rest.len().min(HELD_MAX - self.held.len());
+            self.reserve(take);
+            self.held.extend_from_slice(&rest[..take]);
+            rest = &rest[take..];
+
+            // The newest block is kept back until more arrives, so the one
+            // that turns out to be the last can be marked as such.
+            while self.held.len() - self.done > BLOCK_MAX {
+                self.block(false)?;
+            }
+
+            if self.done >= 2 * WINDOW_SIZE {
+                self.held.drain(..WINDOW_SIZE);
+                self.done -= WINDOW_SIZE;
+                self.blocks.matcher.slide(WINDOW_SIZE);
+            }
         }
-
-        self.window.retain(self.at, WINDOW_SIZE + MIN_MATCH);
         Ok(())
     }
 
     pub fn finish(mut self) -> Result<W> {
-        while self.at < self.window.end() {
-            self.block()?;
+        self.framed.clear();
+        if self.done < self.held.len() {
+            self.block(true)?;
+            self.framed.clear();
+        } else {
+            write_block_header(&mut self.framed, RAW_BLOCK, 0, true);
         }
 
-        let mut tail = Vec::with_capacity(8);
-        write_block_header(&mut tail, RAW_BLOCK, 0, true);
         if self.checksum {
-            tail.extend_from_slice(&(self.digest.finish() as u32).to_le_bytes());
+            self.framed.extend_from_slice(&(self.digest.finish() as u32).to_le_bytes());
         }
 
-        self.out.write_all(&tail)?;
+        self.out.write_all(&self.framed)?;
         self.out.flush()?;
         Ok(self.out)
     }
 
-    fn block(&mut self) -> Result<()> {
-        let Writer { out, entropy, finder, window, literals, sequences, at, .. } = self;
-
-        let feed = window.feed();
-        let end = tokenise(&feed, *at, finder, literals, sequences);
-        let block = feed.slice(*at, end);
-
-        let mut framed = Vec::with_capacity(block.len() + 16);
-        match rle_byte(block) {
-            Some(byte) => {
-                write_block_header(&mut framed, RLE_BLOCK, block.len(), false);
-                framed.push(byte);
-            }
-            None => {
-                let mut body = Vec::with_capacity(block.len() / 2 + 64);
-                entropy.encode_block(literals, sequences, &mut body);
-
-                if body.len() < block.len() {
-                    entropy.commit();
-                    write_block_header(&mut framed, COMPRESSED_BLOCK, body.len(), false);
-                    framed.extend_from_slice(&body);
-                } else {
-                    entropy.discard();
-                    write_block_header(&mut framed, RAW_BLOCK, block.len(), false);
-                    framed.extend_from_slice(block);
-                }
-            }
+    /// Grow the buffer for `more` bytes, doubling up to the most it may ever
+    /// hold rather than past it.
+    fn reserve(&mut self, more: usize) {
+        let needed = self.held.len() + more;
+        if needed > self.held.capacity() {
+            let target = needed.next_power_of_two().clamp(BLOCK_MAX, HELD_MAX);
+            self.held.reserve_exact(target - self.held.len());
         }
+    }
 
-        out.write_all(&framed)?;
-        *at = end;
+    fn block(&mut self, last: bool) -> Result<()> {
+        let end = (self.done + BLOCK_MAX).min(self.held.len());
+
+        self.framed.clear();
+        self.blocks.write(&self.held, self.done, end, WINDOW_SIZE, last, &mut self.framed);
+        self.out.write_all(&self.framed)?;
+
+        self.done = end;
         Ok(())
     }
 }
 
 pub fn compress(data: &[u8], checksum: bool) -> Result<Vec<u8>> { compress_at(data, checksum, DEFAULT_DEPTH) }
 
+/// Compress `data` into one frame that records its length.
+///
+/// `depth` picks the match finder, as for [`Writer::new`].
 pub fn compress_at(data: &[u8], checksum: bool, depth: usize) -> Result<Vec<u8>> {
-    let mut out = Vec::with_capacity(data.len() / 3 + 64);
-    write_frame_header(&mut out, data.len() as u64, checksum);
+    let out = Vec::with_capacity(data.len() / 3 + 64);
+
+    if data.len() > WINDOW_SIZE {
+        let mut writer = Writer::start(out, checksum, depth, Some(data.len() as u64))?;
+        writer.push(data)?;
+        return writer.finish();
+    }
+
+    let mut out = out;
+    write_frame_header(&mut out, Some(data.len() as u64), checksum);
 
     if data.is_empty() {
         write_block_header(&mut out, RAW_BLOCK, 0, true);
     } else {
-        let mut entropy = Entropy::new();
-        let mut finder = Finder::new(data.len(), depth);
-        let mut literals = Vec::with_capacity(BLOCK_MAX);
-        let mut sequences = Vec::new();
-        let feed = Feed::whole(data);
+        let mut blocks = Blocks::new(depth, data.len());
 
         let mut at = 0usize;
         while at < data.len() {
-            let end = tokenise(&feed, at, &mut finder, &mut literals, &mut sequences);
-            let block = &data[at..end];
-            let last = end == data.len();
-
-            match rle_byte(block) {
-                Some(byte) => {
-                    write_block_header(&mut out, RLE_BLOCK, block.len(), last);
-                    out.push(byte);
-                }
-                None => {
-                    let mut body = Vec::with_capacity(block.len() / 2 + 64);
-                    entropy.encode_block(&literals, &sequences, &mut body);
-
-                    if body.len() < block.len() {
-                        entropy.commit();
-                        write_block_header(&mut out, COMPRESSED_BLOCK, body.len(), last);
-                        out.extend_from_slice(&body);
-                    } else {
-                        entropy.discard();
-                        write_block_header(&mut out, RAW_BLOCK, block.len(), last);
-                        out.extend_from_slice(block);
-                    }
-                }
-            }
-
+            let end = (at + BLOCK_MAX).min(data.len());
+            blocks.write(data, at, end, data.len(), end == data.len(), &mut out);
             at = end;
         }
     }
