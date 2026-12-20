@@ -150,14 +150,15 @@ impl<W: Write> RangeEncoder<W> {
         let value = *prob as u32;
         let bound = (self.range >> PROB_BITS) * value;
 
-        if bit == 0 {
-            self.range = bound;
-            *prob = (value + (((1 << PROB_BITS) - value) >> MOVE_BITS)) as Prob;
-        } else {
-            self.low += bound as u64;
-            self.range -= bound;
-            *prob = (value - (value >> MOVE_BITS)) as Prob;
-        }
+        // The two outcomes are told apart by a mask and not by a branch. A
+        // bit of incompressible data is a coin toss, and a branch on it is
+        // mispredicted half the time, eight times for every literal.
+        let one = 0u32.wrapping_sub(bit);
+        self.low += (bound & one) as u64;
+        self.range = (bound & !one) | (self.range.wrapping_sub(bound) & one);
+        let up = ((1 << PROB_BITS) - value) >> MOVE_BITS;
+        let down = value >> MOVE_BITS;
+        *prob = (value + (up & !one) - (down & one)) as Prob;
 
         while self.range < TOP {
             self.range <<= 8;
