@@ -481,11 +481,16 @@ struct Parallel {
 impl Parallel {
     const PIECE: usize = 2 << 20;
 
+    /// What the workers together may hold. A bzip2 worker at its largest
+    /// block size needs about 26 MiB, so this is room for twenty of them;
+    /// the budget the rest of the pipeline works to would leave it two.
+    const BUDGET: usize = 512 << 20;
+
     fn new(out: BufWriter<File>, wrapper: Wrapper, level: Level, threads: Option<usize>) -> Self {
         let wanted = thread_count(threads, usize::MAX);
 
         let each = 2 * Self::PIECE + wrapper.worker_memory(level);
-        let threads = ((MEMORY_BUDGET as usize / each).max(1)).min(wanted);
+        let threads = ((Self::BUDGET / each).max(1)).min(wanted);
 
         Parallel { out, wrapper, level, filling: Vec::with_capacity(Self::PIECE), queued: Vec::new(), chunk: Self::PIECE, threads }
     }
