@@ -3,10 +3,14 @@ pub(crate) mod range;
 
 use std::io::Read;
 
-use crate::utils::error::{Error, Result};
+use crate::utils::error::{Error, Result, Unsupported};
+use crate::utils::limits::MemoryLimit;
 use model::{Ppmd7, SYM_END, SYM_ERROR};
 
 pub const MIN_MEM_SIZE: u32 = 2048;
+
+/// The largest sub-allocator the format has: 4 GiB less three of its units.
+pub const MAX_MEM_SIZE: u32 = u32::MAX - 12 * 3;
 
 pub fn from_properties<R: Read>(inner: R, properties: &[u8], expected: u64) -> Result<Reader<R>> {
     let props: [u8; 5] = properties.try_into().map_err(|_| Error::malformed(format!("7z PPMd coder carries {} property bytes; the format has 5", properties.len())))?;
@@ -16,13 +20,27 @@ pub fn from_properties<R: Read>(inner: R, properties: &[u8], expected: u64) -> R
     Reader::new(inner, expected, order, mem_size)
 }
 
+enum Stage<R> {
+    Start(R),
+    Running(Box<Ppmd7<R>>),
+    Done,
+}
+
 pub struct Reader<R> {
-    model: Option<Box<Ppmd7<R>>>,
+    stage: Stage<R>,
+    order: u32,
+    mem_size: u32,
     expected: u64,
     produced: u64,
+    limit: MemoryLimit,
 }
 
 impl<R: Read> Reader<R> {
+    /// A reader for a stream of the given order and sub-allocator size.
+    ///
+    /// Only what the format itself rules out is refused here. Nothing is set
+    /// aside until the first read, so [`Reader::within`] can still say how
+    /// much the stream may ask for.
     pub fn new(inner: R, expected: u64, order: u32, mem_size: u32) -> Result<Self> {
         if !(model::MIN_ORDER..=model::MAX_ORDER).contains(&order) {
             return Err(Error::malformed(format!("ppmd var. H declares order {order}, outside {}..={}", model::MIN_ORDER, model::MAX_ORDER)));
@@ -30,9 +48,18 @@ impl<R: Read> Reader<R> {
         if mem_size < MIN_MEM_SIZE {
             return Err(Error::malformed(format!("ppmd var. H declares a {mem_size} byte sub-allocator, below the {MIN_MEM_SIZE} byte minimum")));
         }
-        crate::utils::limits::codec_memory(mem_size, "a PPMd coder asking for more memory than this build will set aside")?;
+        if mem_size > MAX_MEM_SIZE {
+            return Err(Error::Unsupported(Unsupported::Other("a PPMd coder declaring a larger sub-allocator than the format has")));
+        }
 
-        Ok(Reader { model: Some(Box::new(Ppmd7::new(inner, mem_size, order)?)), expected, produced: 0 })
+        Ok(Reader { stage: Stage::Start(inner), order, mem_size, expected, produced: 0, limit: MemoryLimit::UNLIMITED })
+    }
+
+    /// Refuse a stream whose model would need more than `limit`. The format
+    /// lets a coder ask for almost 4 GiB.
+    pub fn within(mut self, limit: MemoryLimit) -> Self {
+        self.limit = limit;
+        self
     }
 }
 
@@ -41,7 +68,12 @@ impl<R: Read> Read for Reader<R> {
         if buf.is_empty() {
             return Ok(0);
         }
-        let Some(model) = &mut self.model else { return Ok(0) };
+        if matches!(self.stage, Stage::Start(_)) {
+            let Stage::Start(inner) = std::mem::replace(&mut self.stage, Stage::Done) else { unreachable!("the stage was just checked") };
+            self.limit.allow(self.mem_size as u64, "the model a PPMd coder declares")?;
+            self.stage = Stage::Running(Box::new(Ppmd7::new(inner, self.mem_size, self.order)?));
+        }
+        let Stage::Running(model) = &mut self.stage else { return Ok(0) };
 
         let mut filled = 0usize;
         let mut produced = self.produced;
@@ -70,11 +102,11 @@ impl<R: Read> Read for Reader<R> {
         self.produced = produced;
 
         if let Some(failure) = model.take_failure() {
-            self.model = None;
+            self.stage = Stage::Done;
             return Err(failure);
         }
         if ran_dry {
-            self.model = None;
+            self.stage = Stage::Done;
             return Err(Error::malformed(format!("ppmd var. H folder runs out of packed bytes after {produced} of the {} it declares", self.expected)).into());
         }
 
@@ -83,7 +115,7 @@ impl<R: Read> Read for Reader<R> {
         }
 
         if produced >= self.expected {
-            self.model = None;
+            self.stage = Stage::Done;
             if !finished {
                 return Err(Error::malformed("ppmd var. H folder does not end where its range coder does").into());
             }

@@ -261,12 +261,14 @@ fn a_coder_asking_for_more_memory_than_the_limit_is_refused_by_name_and_allowed_
 
         // The dictionary is only ever as large as what has been decoded, so
         // lifting the limit costs nothing for five bytes. PPMd sets its whole
-        // model aside at once and keeps a ceiling of its own.
+        // model aside at once, but as zeroed pages it never touches, which
+        // costs address space and not memory. A system that will not promise
+        // even that says so, which is no longer a refusal by size.
         let lifted = Archive::new(&archive).set_memory_limit(None).extract_to(dir.join("lifted"));
-        if name.starts_with("ppmd") {
-            assert!(lifted.is_err_and(|error| error.is_unsupported()), "{name}");
-        } else {
-            assert_eq!(lifted.unwrap_or_else(|e| panic!("{name}: {e}")).bytes, 5, "{name}");
+        match lifted {
+            Ok(summary) => assert_eq!(summary.bytes, 5, "{name}"),
+            Err(Error::Malformed { detail, .. }) if name.starts_with("ppmd") && detail.contains("cannot set aside") => {}
+            Err(other) => panic!("{name}: {other}"),
         }
     }
 }

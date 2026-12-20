@@ -75,19 +75,28 @@ fn an_allocation_the_machine_cannot_make_is_an_error_rather_than_an_abort() {
 }
 
 #[test]
-fn a_ppmd_coder_asking_for_four_gigabytes_is_refused_before_anything_is_allocated() {
+fn a_ppmd_coder_asking_for_more_than_it_may_have_is_refused_before_anything_is_allocated() {
+    use std::io::Read;
+    use ttarchive::utils::limits::MemoryLimit;
+
     let stream = [0u8; 64];
 
-    for mem_size in [MAX_CODEC_MEMORY + 1, u32::MAX] {
-        let started = Instant::now();
-        let error = ppmd::h::Reader::new(&stream[..], 1_000, 6, mem_size).err().expect("refused");
-        assert!(error.is_unsupported(), "{mem_size}: {error}");
-        assert!(started.elapsed() < Duration::from_millis(50), "refusing took {:?}, as if it had allocated first", started.elapsed());
+    // The format's own ceiling is a few bytes short of 4 GiB, and a coder
+    // past it is refused outright.
+    let error = ppmd::h::Reader::new(&stream[..], 1_000, 6, u32::MAX).err().expect("refused");
+    assert!(error.is_unsupported(), "{error}");
+    let mut properties = vec![6u8];
+    properties.extend_from_slice(&u32::MAX.to_le_bytes());
+    let error = ppmd::h::from_properties(&stream[..], &properties, 1_000).err().expect("refused");
+    assert!(error.is_unsupported(), "{error}");
 
-        let mut properties = vec![6u8];
-        properties.extend_from_slice(&mem_size.to_le_bytes());
-        let error = ppmd::h::from_properties(&stream[..], &properties, 1_000).err().expect("refused");
-        assert!(error.is_unsupported(), "{mem_size}: {error}");
+    // Below that it is the caller's limit that decides, at the first read.
+    for mem_size in [MAX_CODEC_MEMORY + 1, ppmd::h::MAX_MEM_SIZE] {
+        let started = Instant::now();
+        let mut reader = ppmd::h::Reader::new(&stream[..], 1_000, 6, mem_size).expect("the format allows it").within(MemoryLimit::default());
+        let error = Error::from(reader.read(&mut [0u8; 16]).expect_err("over the limit"));
+        assert!(matches!(error, Error::MemoryLimit { needed, limit: 0x4000_0000, .. } if needed == mem_size as u64), "{mem_size}: {error}");
+        assert!(started.elapsed() < Duration::from_millis(50), "refusing took {:?}, as if it had allocated first", started.elapsed());
     }
 }
 
