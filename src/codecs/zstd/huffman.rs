@@ -13,6 +13,13 @@ pub(crate) struct Table {
 
 impl Table {
     fn from_weights(weights: &[u8]) -> Result<Self> {
+        // A weight is a code length counted from the far end, so none can
+        // pass the longest code. An FSE-coded description can name any value
+        // up to 255, which would not even fit the sum below.
+        if let Some(&weight) = weights.iter().find(|&&w| u32::from(w) > MAX_BITS) {
+            return Err(Error::malformed(format!("zstd huffman weight {weight} exceeds the {MAX_BITS} the format allows")));
+        }
+
         let total: u32 = weights.iter().map(|&w| if w > 0 { 1u32 << (w - 1) } else { 0 }).sum();
         if total == 0 {
             return Err(Error::malformed("zstd huffman table has no symbols"));

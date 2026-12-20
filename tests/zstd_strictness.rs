@@ -51,6 +51,12 @@ fn huffman_weights_that_give_no_two_symbols_the_longest_code_are_refused() {
 }
 
 #[test]
+fn a_huffman_weight_past_the_longest_code_is_an_error_rather_than_a_panic() {
+    let message = refused("weight_of_40.zst");
+    assert!(message.contains("weight 40 exceeds the 11"), "{message}");
+}
+
+#[test]
 fn an_offset_table_finer_than_the_format_allows_is_refused() {
     let message = refused("offset_table_log_9.zst");
     assert!(message.contains("table log 9 exceeds the 8"), "{message}");
