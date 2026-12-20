@@ -2,7 +2,7 @@ use std::io::{Read, Seek};
 
 use crate::codecs::{self, Method};
 use crate::crypto::Password;
-use crate::crypto::stream::DecryptReader;
+use crate::crypto::stream::{DecryptReader, Rest};
 use crate::crypto::winzip_aes::Strength;
 use crate::pipeline::entry::{Entry, ZipDetail};
 use crate::utils::error::{Error, Result, Unsupported};
@@ -132,10 +132,10 @@ impl<R: Read + Seek> ZipReader<R> {
         let range = self.entry_range(index)?;
 
         let section = SectionReader::new(&mut self.source, range.offset, range.compressed_size)?;
-        let plain = open_decrypted(section, &range, password)?;
+        let (plain, rest) = open_decrypted(section, &range, password)?;
         let decoded = codecs::decoder(method, plain, entry.size, range.flags)?;
 
-        Ok(EntryReader { inner: CrcReader::new(decoded), expected_crc: range.crc32, expected_size: entry.size, name: entry.name, verify_crc: range.verify_crc, finished: false })
+        Ok(EntryReader { inner: CrcReader::new(decoded), rest, expected_crc: range.crc32, expected_size: entry.size, name: entry.name, verify_crc: range.verify_crc, finished: false })
     }
 }
 
@@ -161,6 +161,7 @@ pub enum EntryEncryption {
 
 pub struct EntryReader<'a> {
     inner: CrcReader<Box<dyn Read + 'a>>,
+    rest: Rest<'a>,
     expected_crc: u32,
     expected_size: u64,
     name: String,
@@ -174,6 +175,11 @@ impl EntryReader<'_> {
             return Ok(());
         }
         self.finished = true;
+
+        // Before anything else is said about the entry: a decoder that
+        // stopped short of the entry's end has not yet reached the code that
+        // says whether its bytes are the ones that were encrypted.
+        self.rest.settle()?;
 
         let found = self.inner.count();
         if found != self.expected_size {
@@ -206,7 +212,7 @@ pub fn read_range<R: Read + Seek>(source: R, range: &EntryRange, name: &str, out
 pub fn read_range_within<R: Read + Seek>(source: R, range: &EntryRange, name: &str, out: &mut impl std::io::Write, reporter: &Reporter, buffer: &mut [u8], password: Option<&Password>, limit: crate::utils::limits::MemoryLimit) -> Result<()> {
     let method = Method::from_code(range.method_code)?;
     let section = SectionReader::new(source, range.offset, range.compressed_size)?;
-    let plain = open_decrypted(section, range, password)?;
+    let (plain, mut rest) = open_decrypted(section, range, password)?;
     let mut decoded = CrcReader::new(codecs::decoder_within(method, plain, range.uncompressed_size, range.flags, limit)?);
 
     let mut written = 0u64;
@@ -225,6 +231,11 @@ pub fn read_range_within<R: Read + Seek>(source: R, range: &EntryRange, name: &s
         reporter.add_bytes(n as u64);
     }
 
+    // The decoder has stopped where its stream ends, which need not be where
+    // the entry does. An AES entry's authentication code follows its last
+    // byte, so the rest is read here for the code to be reached and checked.
+    rest.settle()?;
+
     if written != range.uncompressed_size {
         return Err(Error::SizeMismatch { entry: name.to_owned(), expected: range.uncompressed_size, found: written });
     }
@@ -237,18 +248,19 @@ pub fn read_range_within<R: Read + Seek>(source: R, range: &EntryRange, name: &s
     Ok(())
 }
 
-fn open_decrypted<'a, R: Read + 'a>(source: R, range: &EntryRange, password: Option<&Password>) -> Result<Box<dyn Read + 'a>> {
+fn open_decrypted<'a, R: Read + 'a>(source: R, range: &EntryRange, password: Option<&Password>) -> Result<(Box<dyn Read + 'a>, Rest<'a>)> {
     match range.encryption {
-        EntryEncryption::None => Ok(Box::new(source)),
+        EntryEncryption::None => Ok((Box::new(source), Rest::none())),
 
         EntryEncryption::ZipCrypto => {
             let password = password.ok_or(Error::WrongPassword)?;
-            Ok(Box::new(DecryptReader::zipcrypto(source, password, range.compressed_size, range.check_byte)?))
+            Ok((Box::new(DecryptReader::zipcrypto(source, password, range.compressed_size, range.check_byte)?), Rest::none()))
         }
 
         EntryEncryption::Aes(strength) => {
             let password = password.ok_or(Error::WrongPassword)?;
-            Ok(Box::new(DecryptReader::winzip_aes(source, password, range.compressed_size, strength)?))
+            let (lent, rest) = Rest::of(DecryptReader::winzip_aes(source, password, range.compressed_size, strength)?);
+            Ok((Box::new(lent), rest))
         }
     }
 }
