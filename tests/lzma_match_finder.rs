@@ -175,3 +175,59 @@ fn encodes_a_span_that_starts_at_the_feed_base() {
         assert!(!packed.is_empty(), "base {base} produced nothing");
     }
 }
+
+fn noise(len: usize, mut seed: u32) -> Vec<u8> {
+    let mut out = Vec::with_capacity(len);
+    while out.len() < len {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        out.push((seed >> 11) as u8);
+    }
+    out
+}
+
+fn xz_tool_size(data: &[u8], preset: &str) -> Option<usize> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new("xz").args([preset, "-T1", "-c"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut stdin = child.stdin.take()?;
+    let input = data.to_vec();
+    let feeder = std::thread::spawn(move || stdin.write_all(&input));
+    let out = child.wait_with_output().ok()?;
+    feeder.join().ok()?.ok()?;
+    out.status.success().then_some(out.stdout.len())
+}
+
+#[test]
+fn a_repeat_far_back_in_an_input_that_is_not_a_power_of_two_long_is_found() {
+    // Noise, then the start of it again. Nothing but that one long match can
+    // make the output smaller than the noise, and it lies further back than
+    // the largest power of two below the input's length.
+    for (far, again) in [(5usize << 19, 1usize << 19), ((1 << 21) + 1, 300_000), (3 << 20, 1 << 20)] {
+        let mut data = noise(far, 7);
+        let head = data[..again].to_vec();
+        data.extend_from_slice(&head);
+        let found = far + far / 25 + 8192;
+        assert!(found < data.len(), "the bound has to tell a found repeat from a missed one");
+
+        for level in [Level::Default, Level::Best] {
+            let depth = level.search_depth();
+
+            let packed = alone::compress_at(&data, depth, level).unwrap();
+            assert!(packed.len() < found, "lzma, {far} + {again}, {level:?}: {} bytes, so the repeat {far} bytes back was not found", packed.len());
+            assert!(alone::decompress(&packed, data.len()).unwrap() == data);
+
+            let packed = xz::encode::compress_at(&data, depth, level).unwrap();
+            assert!(packed.len() < found, "xz, {far} + {again}, {level:?}: {} bytes, so the repeat {far} bytes back was not found", packed.len());
+            assert!(xz::decompress(&packed, data.len()).unwrap() == data);
+
+            if level == Level::Default
+                && let Some(reference) = xz_tool_size(&data, "-6")
+            {
+                assert!(packed.len() < reference + reference / 50 + 4096, "xz, {far} + {again}: {} bytes where the xz tool needs {reference}", packed.len());
+            }
+        }
+    }
+}

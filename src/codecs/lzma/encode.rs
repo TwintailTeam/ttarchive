@@ -186,8 +186,12 @@ pub struct Finder {
 
 impl Finder {
     pub fn new(len: usize, window: usize, depth: usize) -> Self {
+        // The chain is indexed by the low bits of a position, so its length
+        // is a power of two; it has to be the one at or above what it must
+        // cover. The one below left the far end of an input that is not
+        // itself a power of two out of reach.
         let wanted = len.clamp(1, window.max(1));
-        let span = 1usize << (usize::BITS - 1 - wanted.leading_zeros());
+        let span = wanted.checked_next_power_of_two().unwrap_or(1 << (usize::BITS - 1));
         Finder { head: vec![NONE; HASH_SIZE], chain: vec![NONE; span], mask: span - 1, depth, base: 0 }
     }
 
