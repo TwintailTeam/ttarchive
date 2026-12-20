@@ -162,6 +162,24 @@ fn an_lzip_reader_can_be_told_how_large_a_dictionary_to_accept() {
 }
 
 #[test]
+fn an_lzip_dictionary_smaller_than_the_format_allows_is_refused() {
+    let data = common::compressible(2_000);
+    let mut packed = member(&data);
+
+    packed[5] = 12;
+    assert!(decoded("the smallest dictionary, 4 KiB", &packed).unwrap() == data);
+
+    packed[5] = 13 | (7 << 5);
+    assert!(decoded("8 KiB less seven sixteenths", &packed).unwrap() == data);
+
+    for wedges in 1..=7u8 {
+        packed[5] = 12 | (wedges << 5);
+        let error = decoded("4 KiB with wedges taken off", &packed).expect_err("nothing below 4 KiB is a dictionary size");
+        assert!(error.to_string().contains("below the 4096"), "{error}");
+    }
+}
+
+#[test]
 fn a_tar_lz_with_bytes_after_it_lists_and_extracts_alike() {
     let dir = common::TempDir::new("lz-trailing");
     dir.write("tree/a.txt", common::compressible(40_000));

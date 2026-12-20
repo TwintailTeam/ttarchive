@@ -10,6 +10,8 @@ pub const MAGIC: [u8; 4] = *b"LZIP";
 const HEADER_LEN: usize = 6;
 const TRAILER_LEN: usize = 20;
 
+const MIN_DICTIONARY: u32 = 1 << 12;
+
 const LC: u32 = 3;
 const LP: u32 = 0;
 const PB: u32 = 2;
@@ -33,6 +35,9 @@ fn dictionary_size(coded: u8) -> Result<u32> {
 
     let base = 1u32 << exponent;
     let subtract = (base / 16) * ((coded >> 5) & 7) as u32;
+    if base - subtract < MIN_DICTIONARY {
+        return Err(Error::malformed(format!("lzip dictionary of {} bytes is below the {MIN_DICTIONARY} the format starts at", base - subtract)));
+    }
     Ok(base - subtract)
 }
 
