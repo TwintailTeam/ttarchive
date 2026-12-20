@@ -68,8 +68,15 @@ fn codec_memory_past_the_ceiling_is_refused_as_unsupported() {
 
 #[test]
 fn an_allocation_the_machine_cannot_make_is_an_error_rather_than_an_abort() {
-    let error = zeroed(usize::MAX / 2).unwrap_err();
+    // Half the address space is out of reach where pointers are 64 bits wide.
+    // A 32-bit process may well be given it, so there a second half is asked
+    // for while the first is held, and the two together cannot be had.
+    let error = match zeroed(usize::MAX / 2) {
+        Err(error) => error,
+        Ok(_held) => zeroed(usize::MAX / 2).map(|granted| granted.len()).unwrap_err(),
+    };
     assert!(matches!(error, Error::Malformed { .. }), "{error}");
+    assert!(matches!(zeroed(usize::MAX), Err(Error::Malformed { .. })));
 
     assert_eq!(zeroed(64).unwrap(), vec![0u8; 64]);
 }
