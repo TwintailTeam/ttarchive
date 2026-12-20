@@ -185,8 +185,9 @@ impl ArchiveType {
 
     /// Identify the format from the leading bytes of a file.
     ///
-    /// A compressed tarball is recognised by its wrapper. A bare tar needs at
-    /// least 265 bytes, where its magic sits.
+    /// A compressed tarball is recognised by its wrapper, and so is a
+    /// compressed file that holds no tar: it reads as an archive of that one
+    /// file. A bare tar needs at least 265 bytes, where its magic sits.
     pub fn from_magic(prefix: &[u8]) -> Option<Self> {
         if zip::is_zip(prefix) {
             return Some(ArchiveType::Zip);
@@ -501,6 +502,10 @@ impl Archive {
     ///
     /// ZIP and 7z both keep an index, so listing them is cheap. Tar keeps none,
     /// so a compressed tarball has to be decompressed to be listed.
+    ///
+    /// A gzip, bzip2, xz, Zstandard, LZMA, lzip or compress file that holds no
+    /// tar is listed as the one file it is, named after the compressed file
+    /// without its last suffix: `notes.txt.gz` holds `notes.txt`.
     pub fn entries(&self) -> Result<Vec<Entry>> {
         let kind = self.resolve_for_read()?;
 
@@ -541,7 +546,18 @@ impl Archive {
     ///
     /// `photos.zip` extracts into `photos/`, and so do `photos.tar.gz` and
     /// `photos.7z.001`.
+    ///
+    /// A compressed file that holds no archive, such as `notes.txt.gz`, has
+    /// only itself to unpack, so `notes.txt` is written beside it and no
+    /// directory is made.
     pub fn extract(self) -> Result<ExtractSummary> {
+        if let Dispatch::Tarball(wrapper) = self.resolve_for_read()?.dispatch()
+            && pipeline::tarball::is_bare(&self.path, wrapper)?
+        {
+            let beside = self.path.parent().filter(|parent| !parent.as_os_str().is_empty()).map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+            return self.extract_to(beside);
+        }
+
         let dest = self.default_destination();
         self.extract_to(dest)
     }
@@ -654,12 +670,20 @@ impl Archive {
             }
         }
 
-        ArchiveType::from_extension(&self.path).ok_or_else(|| {
-            if self.path.exists() {
-                return Error::UnknownFormat { path: Some(self.path.clone()) };
-            }
-            Error::Io(std::io::Error::new(std::io::ErrorKind::NotFound, format!("{}: no such archive", self.path.display())))
-        })
+        if let Some(kind) = ArchiveType::from_extension(&self.path) {
+            return Ok(kind);
+        }
+
+        // Raw LZMA has no magic number, so a bare `.lzma` file is known only
+        // by its name.
+        if self.path.is_file() && self.path.extension().is_some_and(|suffix| suffix.eq_ignore_ascii_case("lzma")) {
+            return Ok(ArchiveType::TarLzma);
+        }
+
+        if self.path.exists() {
+            return Err(Error::UnknownFormat { path: Some(self.path.clone()) });
+        }
+        Err(Error::Io(std::io::Error::new(std::io::ErrorKind::NotFound, format!("{}: no such archive", self.path.display()))))
     }
 
     fn resolve_for_write(&self) -> Result<ArchiveType> { self.kind.or_else(|| ArchiveType::from_extension(&self.path)).ok_or_else(|| Error::UnknownFormat { path: Some(self.path.clone()) }) }

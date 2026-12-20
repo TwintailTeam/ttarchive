@@ -114,6 +114,161 @@ impl Wrapper {
     }
 }
 
+const BARE_SUFFIXES: [(&str, &str); 20] = [(".tgz", ".tar"), (".taz", ".tar"), (".tbz2", ".tar"), (".tbz", ".tar"), (".tb2", ".tar"), (".txz", ".tar"), (".tzst", ".tar"), (".tlz", ".tar"), (".tarz", ".tar"), (".tz", ".tar"), (".gzip", ""), (".gz", ""), (".bz2", ""), (".bz", ""), (".xz", ""), (".zstd", ""), (".zst", ""), (".lzma", ""), (".lz", ""), (".z", "")];
+
+const EMPTY_TAR_LIMIT: usize = 1 << 20;
+
+fn bare_name(archive: &Path) -> String {
+    let name = archive.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let lower = name.to_ascii_lowercase();
+
+    for (suffix, replacement) in BARE_SUFFIXES {
+        if lower.len() > suffix.len() && lower.ends_with(suffix) && name.is_char_boundary(name.len() - suffix.len()) {
+            return format!("{}{replacement}", &name[..name.len() - suffix.len()]);
+        }
+    }
+    format!("{name}.out")
+}
+
+fn bare_meta(archive: &Path) -> EntryMeta {
+    let mtime = fs::metadata(archive).ok().and_then(|md| md.modified().ok()).and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).map(|since| since.as_secs() as i64);
+    EntryMeta { mtime, ..EntryMeta::file() }
+}
+
+fn fill<R: Read>(reader: &mut R, buffer: &mut [u8]) -> Result<usize> {
+    let mut filled = 0usize;
+    while filled < buffer.len() {
+        match reader.read(&mut buffer[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(Error::from(e)),
+        }
+    }
+    Ok(filled)
+}
+
+fn holds_a_tar(archive: &Path, wrapper: Wrapper) -> Result<bool> {
+    if wrapper == Wrapper::None {
+        return Ok(true);
+    }
+
+    let mut reader = wrapper.stream(BufReader::with_capacity(COPY_BUF, crate::utils::io::open(archive)?))?;
+    let mut block = [0u8; crate::tar::header::BLOCK];
+    if fill(&mut reader, &mut block)? < block.len() {
+        return Ok(false);
+    }
+    if !crate::tar::header::is_zero_block(&block) {
+        return Ok(crate::tar::header::parse(&block).is_ok());
+    }
+
+    let mut seen = block.len();
+    let mut chunk = vec![0u8; COPY_BUF];
+    loop {
+        let n = fill(&mut reader, &mut chunk)?;
+        if n == 0 {
+            return Ok(seen.is_multiple_of(block.len()));
+        }
+        seen += n;
+        if seen > EMPTY_TAR_LIMIT || !crate::tar::header::is_zero_block(&chunk[..n]) {
+            return Ok(false);
+        }
+    }
+}
+
+pub(crate) fn is_bare(archive: &Path, wrapper: Wrapper) -> Result<bool> { Ok(!holds_a_tar(archive, wrapper)?) }
+
+fn bare_entries(archive: &Path, wrapper: Wrapper) -> Result<Vec<crate::pipeline::entry::Entry>> {
+    let mut reader = wrapper.stream(BufReader::with_capacity(COPY_BUF, crate::utils::io::open(archive)?))?;
+    let mut chunk = vec![0u8; COPY_BUF];
+    let mut size = 0u64;
+    loop {
+        let n = fill(&mut reader, &mut chunk)?;
+        if n == 0 {
+            break;
+        }
+        size += n as u64;
+    }
+
+    Ok(vec![crate::pipeline::entry::Entry { name: bare_name(archive), size, meta: bare_meta(archive), detail: crate::pipeline::entry::EntryDetail::Bare }])
+}
+
+fn extract_bare(archive: &Path, dest: &Path, wrapper: Wrapper, options: &ExtractOptions, reporter: &Reporter) -> Result<ExtractSummary> {
+    let restore = Restore::new(options);
+    let stopper = Stopper::new(options);
+    layout::check_destination(dest)?;
+    fs::create_dir_all(dest)?;
+    let root = fs::canonicalize(dest)?;
+
+    let name = bare_name(archive);
+    let meta = bare_meta(archive);
+    let mut summary = ExtractSummary { volumes: vec![archive.to_path_buf()], ..ExtractSummary::default() };
+
+    if !layout::selected(&name, &options.selection) {
+        reporter.finish();
+        return Ok(summary);
+    }
+
+    let mut rejected = Rejected::default();
+    let strip = layout::strip_depth(std::iter::once(name.as_str()), options);
+    let placed = layout::place(&name, strip, options, &mut rejected)?;
+    summary.refused = rejected.refused;
+    summary.skipped = rejected.skipped();
+
+    let Some(relative) = placed else {
+        reporter.finish();
+        return Ok(summary);
+    };
+    let target = root.join(&relative);
+    if !layout::should_write(&target, options.overwrite)? {
+        summary.skipped += 1;
+        reporter.finish();
+        return Ok(summary);
+    }
+
+    reporter.set_totals(0, 1);
+    reporter.start_entry(&name);
+
+    let mut reader = wrapper.stream(BufReader::with_capacity(COPY_BUF, crate::utils::io::open(archive)?))?;
+    let mut out = BufWriter::with_capacity(COPY_BUF, crate::utils::io::create(&target)?);
+    let mut chunk = vec![0u8; COPY_BUF];
+
+    let copied = (|| -> Result<u64> {
+        let mut written = 0u64;
+        loop {
+            stopper.check()?;
+            let n = fill(&mut reader, &mut chunk)?;
+            if n == 0 {
+                out.flush()?;
+                return Ok(written);
+            }
+            out.write_all(&chunk[..n])?;
+            written += n as u64;
+            reporter.add_bytes(n as u64);
+        }
+    })();
+
+    drop(out);
+    let written = match copied {
+        Ok(written) => written,
+        Err(error) => {
+            if error.condemns_output() {
+                let _ = fs::remove_file(&target);
+            }
+            return Err(error);
+        }
+    };
+
+    restore.apply(&target, &meta)?;
+    reporter.finish_entry();
+
+    summary.files = 1;
+    summary.bytes = written;
+    summary.owners_not_restored = restore.refused();
+    reporter.finish();
+    Ok(summary)
+}
+
 const SPARSE_MINIMUM: u64 = 1 << 20;
 
 struct Scratch {
@@ -716,6 +871,10 @@ fn write_bodies_in_order(source: &Source, found: &[Scanned], bodies: &[Body], re
 }
 
 pub fn extract(archive: &Path, dest: &Path, wrapper: Wrapper, options: &ExtractOptions, reporter: &Reporter) -> Result<ExtractSummary> {
+    if !holds_a_tar(archive, wrapper)? {
+        return extract_bare(archive, dest, wrapper, options, reporter);
+    }
+
     let restore = Restore::new(options);
     let stopper = Stopper::new(options);
     layout::check_destination(dest)?;
@@ -911,6 +1070,10 @@ impl Owners {
 }
 
 pub fn entries(archive: &Path, wrapper: Wrapper) -> Result<Vec<crate::pipeline::entry::Entry>> {
+    if !holds_a_tar(archive, wrapper)? {
+        return bare_entries(archive, wrapper);
+    }
+
     let source = Source::once(archive, wrapper)?;
 
     let mut reader = TarReader::new(source.reader()?);

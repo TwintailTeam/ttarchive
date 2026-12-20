@@ -28,6 +28,9 @@ pub enum EntryDetail {
     Tar(TarDetail),
     /// The entry came from a 7z.
     SevenZ(SevenZDetail),
+    /// The entry is the whole of a compressed file that holds no archive,
+    /// such as `notes.txt.gz`.
+    Bare,
 }
 
 impl Entry {
