@@ -17,6 +17,13 @@ const STREAM_THRESHOLD: u64 = 8 * 1024 * 1024;
 
 const PARALLEL_CHUNK: u64 = 2 * 1024 * 1024;
 
+/// How many small files each worker is handed per round of threads.
+///
+/// Workers are started afresh for every round, so a round of one file per
+/// worker starts a thread for every file in the archive. The round is still
+/// cut short by the memory budget, which is what bounds it for larger files.
+const WAVE_PER_THREAD: usize = 256;
+
 pub(crate) struct Source {
     pub(crate) path: PathBuf,
     pub(crate) name: String,
@@ -230,7 +237,7 @@ impl<'a> Batch<'a> {
     fn fill(&mut self) -> Result<()> {
         let mut wave = 0usize;
         let mut bytes = 0u64;
-        while self.next + wave < self.indices.len() && wave < self.threads {
+        while self.next + wave < self.indices.len() && wave < self.threads * WAVE_PER_THREAD {
             let size = self.sources[self.indices[self.next + wave]].size;
             if wave > 0 && bytes + size > MEMORY_BUDGET {
                 break;
