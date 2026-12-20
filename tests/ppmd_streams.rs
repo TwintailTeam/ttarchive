@@ -51,3 +51,81 @@ fn a_7z_ppmd_model_over_a_gibibyte_is_decoded_once_the_limit_is_lifted() {
         Err(other) => panic!("{other}"),
     }
 }
+
+fn read_i(packed: &[u8]) -> Result<Vec<u8>, Error> { ppmd::i::decompress(packed, PLAIN_LEN) }
+
+/// Ways to damage a stream past its last data symbol. Each leaves every byte
+/// of the text decodable, so a reader that stops at the declared size sees
+/// nothing wrong.
+fn bent_tails(packed: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let mut bent = Vec::new();
+    for cut in 1..=4 {
+        bent.push((format!("the last {cut} bytes cut off"), packed[..packed.len() - cut].to_vec()));
+    }
+    for extra in [&[0u8][..], &[0, 0, 0, 0], &[0x55], &[0xff, 0xff, 0xff]] {
+        bent.push((format!("{extra:02x?} added"), [packed, extra].concat()));
+    }
+    bent
+}
+
+#[test]
+fn a_zip_ppmd_entry_must_end_with_its_end_mark_on_its_last_packed_byte() {
+    let packed = var_i();
+    assert!(is_the_text(&read_i(&packed).unwrap()));
+
+    for (label, bent) in bent_tails(&packed) {
+        let error = read_i(&bent).expect_err(&format!("{label}: accepted"));
+        assert!(matches!(error, Error::Malformed { .. }), "{label}: {error}");
+    }
+
+    // The last three bytes flush the range coder and hold no symbol, so
+    // changing one changes nothing that is decoded. 7-Zip refuses each.
+    for back in 1..=3 {
+        let mut bent = packed.clone();
+        let at = bent.len() - back;
+        bent[at] ^= 0x01;
+        read_i(&bent).expect_err(&format!("a flipped bit {back} bytes from the end was accepted"));
+    }
+}
+
+#[test]
+fn a_zip_ppmd_entry_holding_more_or_less_than_it_declares_is_refused() {
+    let packed = var_i();
+
+    let error = ppmd::i::decompress(&packed, PLAIN_LEN - 1).unwrap_err();
+    assert!(error.to_string().contains("does not end after the 3999 bytes"), "{error}");
+
+    let error = ppmd::i::decompress(&packed, PLAIN_LEN + 1).unwrap_err();
+    assert!(error.to_string().contains("ends after 4000 bytes, not the 4001"), "{error}");
+}
+
+#[test]
+fn a_7z_ppmd_folder_must_come_to_rest_on_its_last_packed_byte() {
+    let packed = var_h();
+
+    for (label, bent) in bent_tails(&packed) {
+        let error = read_h(&bent, 1 << 24, MemoryLimit::default()).expect_err(&format!("{label}: accepted"));
+        assert!(matches!(error, Error::Malformed { .. }), "{label}: {error}");
+    }
+    let error = read_h(&[&packed[..], &[0]].concat(), 1 << 24, MemoryLimit::default()).unwrap_err();
+    assert!(error.to_string().contains("left over"), "{error}");
+}
+
+#[test]
+fn a_ppmd_reader_that_has_failed_keeps_failing() {
+    let mut cut_h = var_h();
+    cut_h.truncate(cut_h.len() - 2);
+    let mut reader = ppmd::h::Reader::new(cut_h.as_slice(), PLAIN_LEN, 6, 1 << 24).unwrap();
+    reader.read_to_end(&mut Vec::new()).expect_err("a folder cut short was accepted");
+    for attempt in 0..3 {
+        assert!(reader.read(&mut [0u8; 64]).is_err(), "var. H: read {attempt} after the failure did not report it again");
+    }
+
+    let mut cut_i = var_i();
+    cut_i.truncate(cut_i.len() - 2);
+    let mut reader = ppmd::i::Reader::new(cut_i.as_slice(), PLAIN_LEN);
+    reader.read_to_end(&mut Vec::new()).expect_err("an entry cut short was accepted");
+    for attempt in 0..3 {
+        assert!(reader.read(&mut [0u8; 64]).is_err(), "var. I: read {attempt} after the failure did not report it again");
+    }
+}

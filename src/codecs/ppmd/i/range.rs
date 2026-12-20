@@ -40,6 +40,33 @@ impl<R: Read> RangeDecoder<R> {
     /// failing disk reads as a corrupt archive.
     pub(crate) fn take_failure(&mut self) -> Option<std::io::Error> { self.failure.take() }
 
+    /// Whether the coder has come to rest, as it must once the end mark has
+    /// been decoded.
+    pub(crate) fn is_finished(&self) -> bool { self.code == 0 }
+
+    /// Whether decoding has asked for bytes the input did not have.
+    pub(crate) fn ran_dry(&self) -> bool { self.exhausted }
+
+    /// Whether every byte of the input has been used.
+    ///
+    /// A coder that stops with packed bytes still unread was not given the
+    /// stream it was written for. Finding out takes one more read, so this
+    /// is for the end of decoding only.
+    pub(crate) fn at_end(&mut self) -> std::io::Result<bool> {
+        if self.exhausted {
+            return Ok(true);
+        }
+        let mut byte = [0u8; 1];
+        loop {
+            match self.inner.read(&mut byte) {
+                Ok(0) => return Ok(true),
+                Ok(_) => return Ok(false),
+                Err(ref error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
     fn byte(&mut self) -> u8 {
         if self.exhausted {
             return 0;

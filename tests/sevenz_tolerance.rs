@@ -263,12 +263,14 @@ fn a_coder_asking_for_more_memory_than_the_limit_is_refused_by_name_and_allowed_
         // lifting the limit costs nothing for five bytes. PPMd sets its whole
         // model aside at once, but as zeroed pages it never touches, which
         // costs address space and not memory. A system that will not promise
-        // even that says so, which is no longer a refusal by size.
+        // even that says so. Either way the size is no longer what refuses
+        // it: the PPMd fixture's sixteen packed zeros are more than its five
+        // bytes use, and it is that the decoder objects to.
         let lifted = Archive::new(&archive).set_memory_limit(None).extract_to(dir.join("lifted"));
         match lifted {
-            Ok(summary) => assert_eq!(summary.bytes, 5, "{name}"),
-            Err(Error::Malformed { detail, .. }) if name.starts_with("ppmd") && detail.contains("cannot set aside") => {}
-            Err(other) => panic!("{name}: {other}"),
+            Ok(summary) if !name.starts_with("ppmd") => assert_eq!(summary.bytes, 5, "{name}"),
+            Err(Error::Malformed { detail, .. }) if name.starts_with("ppmd") && (detail.contains("left over") || detail.contains("cannot set aside")) => {}
+            other => panic!("{name}: {other:?}"),
         }
     }
 }

@@ -24,6 +24,7 @@ enum Stage<R> {
     Start(R),
     Running(Box<Ppmd7<R>>),
     Done,
+    Failed,
 }
 
 pub struct Reader<R> {
@@ -63,11 +64,8 @@ impl<R: Read> Reader<R> {
     }
 }
 
-impl<R: Read> Read for Reader<R> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if buf.is_empty() {
-            return Ok(0);
-        }
+impl<R: Read> Reader<R> {
+    fn decode(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         if matches!(self.stage, Stage::Start(_)) {
             let Stage::Start(inner) = std::mem::replace(&mut self.stage, Stage::Done) else { unreachable!("the stage was just checked") };
             self.limit.allow(self.mem_size as u64, "the model a PPMd coder declares")?;
@@ -102,11 +100,9 @@ impl<R: Read> Read for Reader<R> {
         self.produced = produced;
 
         if let Some(failure) = model.take_failure() {
-            self.stage = Stage::Done;
             return Err(failure);
         }
         if ran_dry {
-            self.stage = Stage::Done;
             return Err(Error::malformed(format!("ppmd var. H folder runs out of packed bytes after {produced} of the {} it declares", self.expected)).into());
         }
 
@@ -115,11 +111,34 @@ impl<R: Read> Read for Reader<R> {
         }
 
         if produced >= self.expected {
-            self.stage = Stage::Done;
             if !finished {
                 return Err(Error::malformed("ppmd var. H folder does not end where its range coder does").into());
             }
+            // A folder is packed without an end mark, so the coder coming to
+            // rest on the last packed byte is all that marks the end. Bytes
+            // past that belong to no symbol; 7-Zip refuses such a folder.
+            if !model.at_end()? {
+                return Err(Error::malformed("ppmd var. H folder has packed bytes left over after its last symbol").into());
+            }
+            self.stage = Stage::Done;
         }
         Ok(filled)
+    }
+}
+
+impl<R: Read> Read for Reader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if matches!(self.stage, Stage::Failed) {
+            return Err(Error::malformed("the ppmd stream already failed and cannot be read further").into());
+        }
+
+        let result = self.decode(buf);
+        if result.is_err() {
+            self.stage = Stage::Failed;
+        }
+        result
     }
 }

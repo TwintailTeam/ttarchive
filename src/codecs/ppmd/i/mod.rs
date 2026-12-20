@@ -39,6 +39,7 @@ enum Stage<R> {
     Start(R),
     Running(Box<Ppmd8<R>>),
     Done,
+    Failed,
 }
 
 pub struct Reader<R> {
@@ -57,14 +58,8 @@ impl<R: Read> Reader<R> {
         self.limit = limit;
         self
     }
-}
 
-impl<R: Read> Read for Reader<R> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if buf.is_empty() {
-            return Ok(0);
-        }
-
+    fn decode(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         if matches!(self.stage, Stage::Start(_)) {
             let Stage::Start(inner) = std::mem::replace(&mut self.stage, Stage::Done) else { unreachable!("the stage was just checked") };
             self.stage = Stage::Running(Box::new(start(inner, self.limit)?));
@@ -73,7 +68,7 @@ impl<R: Read> Read for Reader<R> {
         let Stage::Running(model) = &mut self.stage else { return Ok(0) };
 
         let mut filled = 0usize;
-        while filled < buf.len() && self.produced < self.expected {
+        while filled < buf.len() && self.produced + (filled as u64) < self.expected {
             let symbol = model.decode_symbol();
             if symbol < 0 {
                 if let Some(failure) = model.take_failure() {
@@ -83,20 +78,64 @@ impl<R: Read> Read for Reader<R> {
                     return Err(Error::malformed("ppmd stream is corrupt").into());
                 }
                 debug_assert_eq!(symbol, SYM_END);
-                self.stage = Stage::Done;
-                return Ok(filled);
+                return Err(Error::malformed(format!("ppmd entry ends after {} bytes, not the {} it declares", self.produced + filled as u64, self.expected)).into());
             }
             buf[filled] = symbol as u8;
             filled += 1;
-            self.produced += 1;
         }
+        self.produced += filled as u64;
 
         if let Some(failure) = model.take_failure() {
             return Err(failure);
         }
         if self.produced >= self.expected {
+            finish(model, self.expected)?;
             self.stage = Stage::Done;
         }
         Ok(filled)
+    }
+}
+
+/// Hold the end of an entry to what its writer must have put there.
+///
+/// The entry's size says where the data stops, but the stream goes on: an
+/// end mark, coded like any symbol, and then the bytes that flush the range
+/// coder. A stream cut short, padded, or damaged past its last data symbol
+/// still yields every byte of the data, so only looking at the end shows it.
+/// 7-Zip asks the same four things of a ZIP entry.
+fn finish<R: Read>(model: &mut Ppmd8<R>, expected: u64) -> std::io::Result<()> {
+    let symbol = model.decode_symbol();
+    if let Some(failure) = model.take_failure() {
+        return Err(failure);
+    }
+    if symbol != SYM_END {
+        return Err(Error::malformed(format!("ppmd entry does not end after the {expected} bytes it declares")).into());
+    }
+    if model.ran_dry() {
+        return Err(Error::malformed("ppmd entry runs out of packed bytes before its end mark").into());
+    }
+    if !model.is_finished() {
+        return Err(Error::malformed("ppmd entry does not end where its range coder does").into());
+    }
+    if !model.at_end()? {
+        return Err(Error::malformed("ppmd entry has packed bytes left over after its end mark").into());
+    }
+    Ok(())
+}
+
+impl<R: Read> Read for Reader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if matches!(self.stage, Stage::Failed) {
+            return Err(Error::malformed("the ppmd stream already failed and cannot be read further").into());
+        }
+
+        let result = self.decode(buf);
+        if result.is_err() {
+            self.stage = Stage::Failed;
+        }
+        result
     }
 }
