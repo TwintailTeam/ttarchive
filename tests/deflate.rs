@@ -175,6 +175,92 @@ fn text_with_nothing_to_match_is_still_huffman_coded() {
     assert!(packed.len() <= noise.len() + noise.len() / 1000 + 64, "bytes with nothing to gain must not grow: {} -> {}", noise.len(), packed.len());
 }
 
+fn noise(len: usize, seed: u32) -> Vec<u8> {
+    let mut state = seed | 1;
+    (0..len)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            (state >> 11) as u8
+        })
+        .collect()
+}
+
+fn streamed(data: &[u8], level: Level, piece: usize) -> Vec<u8> {
+    let mut encoder = DeflateEncoder::new(Vec::new(), level);
+    for part in data.chunks(piece) {
+        encoder.write_all(part).unwrap();
+    }
+    encoder.finish_inner().unwrap()
+}
+
+#[test]
+fn a_block_can_match_what_the_block_before_it_held() {
+    // One block of noise, then the end of it three times over. The copies
+    // start a new block, and cost almost nothing only if that block can
+    // point back into the one before.
+    let mut data = noise(262_144, 7);
+    let tail = data[262_144 - 30_000..].to_vec();
+    for _ in 0..3 {
+        data.extend_from_slice(&tail);
+    }
+
+    for level in [Level::Fast, Level::Default, Level::Best] {
+        let packed = compress(&data, level);
+        assert_eq!(decompress(&packed, data.len()).unwrap(), data, "{level:?}");
+        assert!(packed.len() < 262_144 + 4_000, "{level:?}: 90 KB repeating the block before should cost next to nothing, but {} bytes came out as {}", data.len(), packed.len());
+
+        let packed = streamed(&data, level, 10_000);
+        assert_eq!(decompress(&packed, data.len()).unwrap(), data, "{level:?}, streamed");
+        assert!(packed.len() < 262_144 + 4_000, "{level:?}, streamed: {} bytes came out as {}", data.len(), packed.len());
+    }
+}
+
+#[test]
+fn a_stream_written_in_pieces_is_the_one_compressed_whole() {
+    for len in [65_536usize, 262_144, 524_288, 700_001] {
+        let data = prose(len);
+        for level in [Level::None, Level::Fast, Level::Default, Level::Best] {
+            let whole = compress(&data, level);
+            for piece in [1_000usize, 65_536, 262_144, 300_000, len] {
+                assert!(streamed(&data, level, piece) == whole, "{len} bytes at {level:?} in writes of {piece} differ from the same bytes compressed at once");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_piece_compressed_after_its_history_refers_back_into_it() {
+    use ttarchive::codecs::deflate::{compress_chunk, compress_chunk_after};
+
+    let mut data = noise(100_000, 21);
+    let tail = data[100_000 - 20_000..].to_vec();
+    data.extend_from_slice(&tail);
+    data.extend_from_slice(&prose(150_000));
+
+    for level in [Level::Fast, Level::Default, Level::Best] {
+        for piece in [100_000usize, 50_000, 7_001] {
+            let (mut alone, mut after) = (Vec::new(), Vec::new());
+            let mut start = 0;
+            while start < data.len() {
+                let end = (start + piece).min(data.len());
+                alone.extend_from_slice(&compress_chunk(&data[start..end], level, end == data.len()));
+                after.extend_from_slice(&compress_chunk_after(&data[..end], start, level, end == data.len()));
+                start = end;
+            }
+
+            assert_eq!(decompress(&alone, data.len()).unwrap(), data, "{level:?}, pieces of {piece}, each alone");
+            assert_eq!(decompress(&after, data.len()).unwrap(), data, "{level:?}, pieces of {piece}, each after its history");
+            assert!(after.len() + 15_000 < alone.len(), "{level:?}, pieces of {piece}: the 20 KB that repeats across the first join should be found, but {} bytes with history is no better than {} without", after.len(), alone.len());
+        }
+    }
+
+    let nothing_new = compress_chunk_after(&data, data.len(), Level::Default, true);
+    assert_eq!(decompress(&nothing_new, 0).unwrap(), b"");
+    assert_eq!(compress_chunk_after(&data, 0, Level::Default, true), compress(&data, Level::Default));
+}
+
 #[test]
 fn round_trips_multi_block_input() {
     let mut data = Vec::with_capacity(1_500_000);

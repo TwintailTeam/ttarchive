@@ -1,9 +1,9 @@
 use std::io::{self, Write};
 
 use crate::codecs::deflate::bitwriter::BitWriter;
-use crate::codecs::deflate::huffman::MAX_BITS;
+use crate::codecs::deflate::huffman::{MAX_BITS, fixed_distance_lengths, fixed_literal_lengths};
 use crate::codecs::deflate::inflate::{CODE_LENGTH_ORDER, DIST_BASE, DIST_EXTRA, LENGTH_BASE, LENGTH_EXTRA};
-use crate::codecs::deflate::lz77::{MAX_MATCH, MatchFinder, Token};
+use crate::codecs::deflate::lz77::{MAX_DISTANCE, MAX_MATCH, MatchFinder, Token};
 use crate::codecs::lengths::assign_lengths;
 use crate::codecs::{Encoder, Level};
 use crate::utils::error::Result;
@@ -265,32 +265,62 @@ impl DynamicHeader {
     }
 }
 
+static FIXED_LIT_LENGTHS: [u8; NUM_LITERAL] = fixed_literal_lengths();
+static FIXED_DIST_LENGTHS: [u8; 32] = fixed_distance_lengths();
+static FIXED_LIT_CODES: [u16; NUM_LITERAL] = fixed_codes(&FIXED_LIT_LENGTHS);
+static FIXED_DIST_CODES: [u16; 32] = fixed_codes(&FIXED_DIST_LENGTHS);
+
+const fn fixed_codes<const N: usize>(lengths: &[u8; N]) -> [u16; N] {
+    let mut next_code = [0u16; MAX_BITS + 2];
+    let mut len = 2;
+    while len <= MAX_BITS {
+        let mut shorter = 0u16;
+        let mut i = 0;
+        while i < N {
+            if lengths[i] as usize == len - 1 {
+                shorter += 1;
+            }
+            i += 1;
+        }
+        next_code[len] = (next_code[len - 1] + shorter) << 1;
+        len += 1;
+    }
+
+    let mut codes = [0u16; N];
+    let mut i = 0;
+    while i < N {
+        let l = lengths[i] as usize;
+        if l > 0 {
+            codes[i] = next_code[l].reverse_bits() >> (16 - l);
+            next_code[l] += 1;
+        }
+        i += 1;
+    }
+    codes
+}
+
 struct BlockWriter {
     bits: BitWriter,
     finder: MatchFinder,
     tokens: Vec<Token>,
-    fixed_lit_lengths: Vec<u8>,
-    fixed_dist_lengths: Vec<u8>,
-    fixed_lit_codes: Vec<u16>,
-    fixed_dist_codes: Vec<u16>,
 }
 
 impl BlockWriter {
+    /// A writer for a stream of `len` bytes in all, history included.
     fn for_input(level: Level, len: usize) -> Self { BlockWriter::holding(MatchFinder::for_input(level, len)) }
 
     fn new(level: Level) -> Self { BlockWriter::holding(MatchFinder::new(level)) }
 
-    fn holding(finder: MatchFinder) -> Self {
-        let fixed_lit_lengths = crate::codecs::deflate::huffman::fixed_literal_lengths().to_vec();
-        let fixed_dist_lengths = crate::codecs::deflate::huffman::fixed_distance_lengths().to_vec();
-        let fixed_lit_codes = canonical_codes(&fixed_lit_lengths);
-        let fixed_dist_codes = canonical_codes(&fixed_dist_lengths);
+    fn holding(finder: MatchFinder) -> Self { BlockWriter { bits: BitWriter::with_capacity(BLOCK_SIZE / 2), finder, tokens: Vec::new() } }
 
-        BlockWriter { bits: BitWriter::with_capacity(BLOCK_SIZE / 2), finder, tokens: Vec::new(), fixed_lit_lengths, fixed_dist_lengths, fixed_lit_codes, fixed_dist_codes }
-    }
+    /// Write `data[start..end]` as one block.
+    ///
+    /// `data[..start]` is the stream just before it, as much as the caller
+    /// still holds, and the block's matches may reach back into it.
+    fn write_block(&mut self, data: &[u8], start: usize, end: usize, is_final: bool, level: Level) {
+        let block = &data[start..end];
 
-    fn write_block(&mut self, data: &[u8], is_final: bool, level: Level) {
-        if data.is_empty() {
+        if block.is_empty() {
             if is_final {
                 self.write_fixed(&[], true);
             }
@@ -298,16 +328,16 @@ impl BlockWriter {
         }
 
         if level == Level::None {
-            self.write_stored(data, is_final);
+            self.write_stored(block, is_final);
             return;
         }
 
-        let BlockWriter { finder, tokens, .. } = self;
-        let mut finder = std::mem::replace(finder, MatchFinder::sized_placeholder());
-        let mut tokens = std::mem::take(tokens);
+        let mut tokens = std::mem::take(&mut self.tokens);
+        tokens.clear();
 
-        if data.len() >= PROBE_SIZE * 2 {
-            finder.tokenize(&data[..PROBE_SIZE], &mut tokens);
+        let mut from = start;
+        if block.len() >= PROBE_SIZE * 2 {
+            from = self.finder.tokenize(data, start, start + PROBE_SIZE, end, &mut tokens);
             let matched: usize = tokens
                 .iter()
                 .map(|t| match t {
@@ -317,27 +347,26 @@ impl BlockWriter {
                 .sum();
 
             if matched * 100 < PROBE_SIZE * INCOMPRESSIBLE_PERCENT {
-                self.finder = finder;
+                self.finder.skip(end - from);
                 self.tokens = tokens;
-                self.write_unmatched(data, is_final);
+                self.write_unmatched(block, is_final);
                 return;
             }
         }
 
-        finder.tokenize(data, &mut tokens);
-        self.finder = finder;
+        self.finder.tokenize(data, from, end, end, &mut tokens);
 
         let freqs = Freqs::count(&tokens);
 
-        let fixed_bits = 3 + payload_bits(&tokens, &self.fixed_lit_lengths, &self.fixed_dist_lengths);
+        let fixed_bits = 3 + payload_bits(&tokens, &FIXED_LIT_LENGTHS, &FIXED_DIST_LENGTHS);
 
         let dynamic = DynamicHeader::build(&freqs);
         let dynamic_bits = 3 + dynamic.header_bits() + payload_bits(&tokens, &dynamic.lit_lengths, &dynamic.dist_lengths);
 
-        let stored_bits = stored_bits(data.len());
+        let stored_bits = stored_bits(block.len());
 
         if stored_bits <= fixed_bits && stored_bits <= dynamic_bits {
-            self.write_stored(data, is_final);
+            self.write_stored(block, is_final);
         } else if fixed_bits <= dynamic_bits {
             self.write_fixed(&tokens, is_final);
         } else {
@@ -394,18 +423,7 @@ impl BlockWriter {
     fn write_fixed(&mut self, tokens: &[Token], is_final: bool) {
         self.bits.write_bits(is_final as u32, 1);
         self.bits.write_bits(1, 2);
-
-        let lit_codes = std::mem::take(&mut self.fixed_lit_codes);
-        let lit_lengths = std::mem::take(&mut self.fixed_lit_lengths);
-        let dist_codes = std::mem::take(&mut self.fixed_dist_codes);
-        let dist_lengths = std::mem::take(&mut self.fixed_dist_lengths);
-
-        emit_tokens(&mut self.bits, tokens, &lit_codes, &lit_lengths, &dist_codes, &dist_lengths);
-
-        self.fixed_lit_codes = lit_codes;
-        self.fixed_lit_lengths = lit_lengths;
-        self.fixed_dist_codes = dist_codes;
-        self.fixed_dist_lengths = dist_lengths;
+        emit_tokens(&mut self.bits, tokens, &FIXED_LIT_CODES, &FIXED_LIT_LENGTHS, &FIXED_DIST_CODES, &FIXED_DIST_LENGTHS);
     }
 
     fn write_dynamic(&mut self, tokens: &[Token], header: &DynamicHeader, is_final: bool) {
@@ -474,31 +492,46 @@ pub struct DeflateEncoder<W: Write> {
     inner: W,
     level: Level,
     blocks: BlockWriter,
-    pending: Vec<u8>,
+
+    /// The window that was last compressed, then the bytes waiting to be.
+    buffer: Vec<u8>,
+
+    /// How much of the front of `buffer` is that window.
+    history: usize,
+
     written: u64,
 }
 
 impl<W: Write> DeflateEncoder<W> {
-    pub fn new(inner: W, level: Level) -> Self { DeflateEncoder { inner, level, blocks: BlockWriter::new(level), pending: Vec::with_capacity(BLOCK_SIZE), written: 0 } }
+    pub fn new(inner: W, level: Level) -> Self { DeflateEncoder { inner, level, blocks: BlockWriter::new(level), buffer: Vec::with_capacity(BLOCK_SIZE + MAX_DISTANCE), history: 0, written: 0 } }
 
     pub fn finish_inner(mut self) -> Result<W> {
-        let block = std::mem::take(&mut self.pending);
-        let level = self.level;
-        self.blocks.write_block(&block, true, level);
+        self.write_last_block()?;
+        Ok(self.inner)
+    }
+
+    fn write_last_block(&mut self) -> io::Result<()> {
+        self.blocks.write_block(&self.buffer, self.history, self.buffer.len(), true, self.level);
 
         let bytes = self.blocks.bits.take();
         if !bytes.is_empty() {
             self.inner.write_all(&bytes)?;
             self.written += bytes.len() as u64;
         }
-        Ok(self.inner)
+        Ok(())
     }
 
+    /// Compress the waiting bytes as a block, and keep the end of them as the
+    /// window the next block may match against.
     fn emit_pending(&mut self) -> io::Result<()> {
-        let block = std::mem::take(&mut self.pending);
-        self.blocks.write_block(&block, false, self.level);
-        self.pending = block;
-        self.pending.clear();
+        self.blocks.write_block(&self.buffer, self.history, self.buffer.len(), false, self.level);
+
+        let keep = if self.level == Level::None { 0 } else { self.buffer.len().min(MAX_DISTANCE) };
+        let from = self.buffer.len() - keep;
+        self.buffer.copy_within(from.., 0);
+        self.buffer.truncate(keep);
+        self.history = keep;
+
         self.flush_bits()
     }
 
@@ -521,11 +554,11 @@ impl<W: Write> Write for DeflateEncoder<W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let mut rest = buf;
         while !rest.is_empty() {
-            if self.pending.len() == BLOCK_SIZE {
+            if self.buffer.len() - self.history == BLOCK_SIZE {
                 self.emit_pending()?;
             }
-            let (now, later) = rest.split_at(rest.len().min(BLOCK_SIZE - self.pending.len()));
-            self.pending.extend_from_slice(now);
+            let (now, later) = rest.split_at(rest.len().min(BLOCK_SIZE - (self.buffer.len() - self.history)));
+            self.buffer.extend_from_slice(now);
             rest = later;
         }
         Ok(buf.len())
@@ -536,35 +569,45 @@ impl<W: Write> Write for DeflateEncoder<W> {
 
 impl<W: Write> Encoder for DeflateEncoder<W> {
     fn finish(mut self: Box<Self>) -> Result<u64> {
-        let block = std::mem::take(&mut self.pending);
-        let level = self.level;
-        self.blocks.write_block(&block, true, level);
-
-        let bytes = self.blocks.bits.take();
-        if !bytes.is_empty() {
-            self.inner.write_all(&bytes)?;
-            self.written += bytes.len() as u64;
-        }
+        self.write_last_block()?;
         self.inner.flush()?;
         Ok(self.written)
     }
 }
 
-pub fn compress_chunk(data: &[u8], level: Level, is_final: bool) -> Vec<u8> {
+/// Compress one piece of a stream that is being compressed in pieces.
+///
+/// Each piece ends on a byte boundary, so the pieces can be produced in any
+/// order, or at once, and joined afterwards. Only the one made with
+/// `is_final` ends the stream.
+pub fn compress_chunk(data: &[u8], level: Level, is_final: bool) -> Vec<u8> { compress_chunk_after(data, 0, level, is_final) }
+
+/// Compress `data[history..]` as one piece of a stream, with `data[..history]`
+/// being the bytes of the stream just before it.
+///
+/// The piece may refer back into that history, as it could if the stream were
+/// compressed in one go, so cutting a stream into pieces costs almost nothing
+/// in size. Only the last 32 KiB of history can be reached; passing more is
+/// harmless. Whoever decodes the piece must have decoded the history first,
+/// which joining the pieces in order takes care of.
+pub fn compress_chunk_after(data: &[u8], history: usize, level: Level, is_final: bool) -> Vec<u8> {
+    let reach = history.min(MAX_DISTANCE);
+    let data = &data[history - reach..];
+
     let mut blocks = BlockWriter::for_input(level, data.len());
     let mut out = Vec::new();
 
-    let mut offset = 0;
+    let mut offset = reach;
     while offset < data.len() {
         let end = (offset + BLOCK_SIZE).min(data.len());
         let last = is_final && end == data.len();
-        blocks.write_block(&data[offset..end], last, level);
+        blocks.write_block(data, offset, end, last, level);
         out.extend_from_slice(&blocks.bits.drain_complete_bytes());
         offset = end;
     }
 
-    if data.is_empty() && is_final {
-        blocks.write_block(&[], true, level);
+    if data.len() == reach && is_final {
+        blocks.write_block(data, reach, reach, true, level);
     }
 
     if !is_final {
@@ -575,21 +618,4 @@ pub fn compress_chunk(data: &[u8], level: Level, is_final: bool) -> Vec<u8> {
     out
 }
 
-pub fn compress(data: &[u8], level: Level) -> Vec<u8> {
-    let mut blocks = BlockWriter::for_input(level, data.len());
-    let mut out = Vec::new();
-
-    let mut offset = 0;
-    while offset < data.len() {
-        let end = (offset + BLOCK_SIZE).min(data.len());
-        blocks.write_block(&data[offset..end], end == data.len(), level);
-        out.extend_from_slice(&blocks.bits.drain_complete_bytes());
-        offset = end;
-    }
-    if data.is_empty() {
-        blocks.write_block(&[], true, level);
-    }
-
-    out.extend_from_slice(&blocks.bits.take());
-    out
-}
+pub fn compress(data: &[u8], level: Level) -> Vec<u8> { compress_chunk_after(data, 0, level, true) }

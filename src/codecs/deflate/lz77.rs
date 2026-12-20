@@ -7,7 +7,11 @@ pub(crate) const MAX_DISTANCE: usize = 32_768;
 const HASH_BITS: u32 = 16;
 
 const HASH_BYTES: usize = 4;
-const NIL: i32 = i32::MIN;
+const NIL: i32 = -1;
+
+/// Where stream positions stop fitting an `i32` comfortably, and the tables
+/// are rebuilt from the window to start counting again.
+const REBASE_AT: usize = 1 << 30;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Token {
@@ -35,13 +39,24 @@ impl Config {
     }
 }
 
+/// Finds matches by hash chain, across calls as well as within one.
+///
+/// Every position is known by its place in the stream rather than in the
+/// slice it arrived in, so a caller may hand over the stream in pieces, each
+/// with the window before it still in front, and matches reach back across
+/// the joins.
 pub(crate) struct MatchFinder {
     head: Vec<i32>,
     prev: Vec<i32>,
     config: Config,
-    base: i32,
-    span: i32,
     hash_bits: u32,
+    mask: usize,
+
+    /// The stream position of the next byte to be tokenized.
+    next: usize,
+
+    /// The first stream position not yet entered in the hash table.
+    hashed: usize,
 }
 
 impl MatchFinder {
@@ -52,6 +67,8 @@ impl MatchFinder {
         MatchFinder::sized(level, HASH_BITS, MAX_DISTANCE)
     }
 
+    /// A finder for a stream of `len` bytes in all, with smaller tables when
+    /// the stream is too short to fill the usual ones.
     pub(crate) fn for_input(level: Level, len: usize) -> Self {
         if level == Level::None {
             return MatchFinder::sized_placeholder();
@@ -60,27 +77,9 @@ impl MatchFinder {
         MatchFinder::sized(level, wanted.max(10), MAX_DISTANCE.min(len.max(256).next_power_of_two()))
     }
 
-    pub(crate) fn sized_placeholder() -> Self { MatchFinder { head: Vec::new(), prev: Vec::new(), config: Config::for_level(Level::None), base: 0, span: 0, hash_bits: 0 } }
+    pub(crate) fn sized_placeholder() -> Self { MatchFinder { head: Vec::new(), prev: Vec::new(), config: Config::for_level(Level::None), hash_bits: 0, mask: 0, next: 0, hashed: 0 } }
 
-    fn sized(level: Level, hash_bits: u32, chain: usize) -> Self { MatchFinder { head: vec![NIL; 1usize << hash_bits], prev: vec![NIL; chain], config: Config::for_level(level), base: 0, span: 0, hash_bits } }
-
-    fn begin_block(&mut self, len: usize) {
-        let advance = self.span as i64 + 1;
-        if self.base as i64 + advance >= i32::MAX as i64 {
-            self.head.fill(NIL);
-            self.prev.fill(NIL);
-            self.base = 0;
-        } else {
-            self.base += advance as i32;
-        }
-        self.span = len as i32;
-    }
-
-    #[inline]
-    fn hash(&self, data: &[u8], pos: usize) -> usize {
-        let key = u32::from_le_bytes(data[pos..pos + HASH_BYTES].try_into().unwrap());
-        ((key.wrapping_mul(0x9E37_79B1)) >> (32 - self.hash_bits)) as usize
-    }
+    fn sized(level: Level, hash_bits: u32, window: usize) -> Self { MatchFinder { head: vec![NIL; 1usize << hash_bits], prev: vec![NIL; window], config: Config::for_level(level), hash_bits, mask: window - 1, next: 0, hashed: 0 } }
 
     #[inline]
     fn match_length(data: &[u8], a: usize, b: usize, limit: usize) -> usize {
@@ -99,31 +98,27 @@ impl MatchFinder {
         n
     }
 
-    fn find(&self, data: &[u8], pos: usize, min_len: usize, start: i32) -> Option<(usize, usize)> {
-        let limit = (data.len() - pos).min(MAX_MATCH);
+    /// The longest match for `data[pos..end]` that beats `min_len`, walking
+    /// the chain that starts at `candidate`.
+    ///
+    /// `offset` is what turns a place in `data` into a stream position.
+    #[inline]
+    fn find(&self, data: &[u8], pos: usize, end: usize, min_len: usize, mut candidate: i32, offset: isize) -> Option<(usize, usize)> {
+        let limit = (end - pos).min(MAX_MATCH);
         let mut best_len = min_len.max(MIN_MATCH - 1);
-        if limit < MIN_MATCH || best_len >= limit {
+        if best_len >= limit {
             return None;
         }
 
-        let earliest = pos.saturating_sub(MAX_DISTANCE);
-        let mut candidate = start;
+        let here = pos as isize + offset;
+        let lowest = (here - self.prev.len() as isize).max(offset).max(0) as i32;
         let mut best_dist = 0usize;
         let mut want = data[pos + best_len];
 
         let mut chain = if best_len >= self.config.good_length { (self.config.max_chain / 4).max(1) } else { self.config.max_chain };
 
-        while chain > 0 {
-            if candidate < self.base {
-                break;
-            }
-
-            let cpos = (candidate - self.base) as usize;
-            if cpos < earliest {
-                break;
-            }
-
-            candidate = self.prev[cpos % MAX_DISTANCE];
+        while candidate >= lowest && chain > 0 {
+            let cpos = (candidate as isize - offset) as usize;
 
             if data[cpos + best_len] == want {
                 let len = Self::match_length(data, cpos, pos, limit);
@@ -140,44 +135,101 @@ impl MatchFinder {
                 }
             }
 
+            // A chain only ever leads backwards. A link that does not was
+            // overwritten by a position one window later, and what it held is
+            // out of reach anyway.
+            let older = self.prev[candidate as usize & self.mask];
+            if older >= candidate {
+                break;
+            }
+            candidate = older;
             chain -= 1;
         }
 
-        if best_len >= MIN_MATCH && best_dist > 0 { Some((best_len, best_dist)) } else { None }
+        if best_dist == 0 {
+            return None;
+        }
+        Some((best_len, best_dist))
     }
 
+    /// Enter `pos` in the table, and return the head of the chain of earlier
+    /// positions that share its hash.
     #[inline]
-    fn insert(&mut self, data: &[u8], pos: usize) -> i32 {
-        let h = self.hash(data, pos);
-        let previous = self.head[h];
-        self.prev[pos % MAX_DISTANCE] = previous;
-        self.head[h] = self.base + pos as i32;
+    fn insert(&mut self, data: &[u8], pos: usize, offset: isize) -> i32 {
+        let key = u32::from_le_bytes(data[pos..pos + HASH_BYTES].try_into().unwrap());
+        let here = (pos as isize + offset) as i32;
+
+        let slot = (key.wrapping_mul(0x9E37_79B1) >> (32 - self.hash_bits)) as usize;
+        let previous = std::mem::replace(&mut self.head[slot], here);
+        self.prev[here as usize & self.mask] = previous;
         previous
     }
 
-    pub(crate) fn tokenize(&mut self, data: &[u8], out: &mut Vec<Token>) {
-        out.clear();
-        self.begin_block(data.len());
+    /// Pass over `count` bytes without looking for matches in them.
+    ///
+    /// They are entered in the table by the next call that tokenizes, as far
+    /// as they are still within its window.
+    pub(crate) fn skip(&mut self, count: usize) { self.next += count; }
 
-        if self.config.max_chain == 0 {
-            out.extend(data.iter().map(|&b| Token::Literal(b)));
-            return;
+    /// Work out where `data[start]` sits in the stream, and enter whatever
+    /// lies before it that has not been entered yet.
+    fn resume(&mut self, data: &[u8], start: usize, end: usize) -> isize {
+        let window = self.prev.len();
+
+        if self.next < start.min(window) {
+            // A fresh finder given history: the stream is taken to begin
+            // where the slice does.
+            self.next = start;
+        }
+        if self.next + (end - start) >= REBASE_AT {
+            self.head.fill(NIL);
+            self.prev.fill(NIL);
+            self.next = start.min(window);
+            self.hashed = 0;
         }
 
-        let mut pos = 0usize;
-        let hash_end = data.len().saturating_sub(HASH_BYTES - 1);
+        let offset = self.next as isize - start as isize;
+        let behind = self.next - start.min(window).min(self.next);
+        let mut at = self.hashed.max(behind);
+        while at < self.next {
+            let pos = (at as isize - offset) as usize;
+            if pos + HASH_BYTES > end {
+                break;
+            }
+            self.insert(data, pos, offset);
+            at += 1;
+        }
+        self.hashed = at;
 
-        while pos < data.len() {
+        offset
+    }
+
+    /// Turn `data[start..]` into tokens, stopping at the first token boundary
+    /// at or past `stop`, and say where that was.
+    ///
+    /// `data[..start]` is the stream just before, as much of it as the caller
+    /// kept; matches reach into it. None runs past `end`, which is where the
+    /// caller's block ends, so a match may carry the position beyond `stop`
+    /// but never beyond `end`.
+    pub(crate) fn tokenize(&mut self, data: &[u8], start: usize, stop: usize, end: usize, out: &mut Vec<Token>) -> usize {
+        if self.config.max_chain == 0 {
+            out.extend(data[start..stop].iter().map(|&b| Token::Literal(b)));
+            return stop;
+        }
+
+        let offset = self.resume(data, start, end);
+        let hash_end = end.saturating_sub(HASH_BYTES - 1);
+        let mut pos = start;
+
+        while pos < stop {
             if pos >= hash_end {
                 out.push(Token::Literal(data[pos]));
                 pos += 1;
                 continue;
             }
 
-            let candidate = self.insert(data, pos);
-            let found = self.find(data, pos, MIN_MATCH - 1, candidate);
-
-            let Some((mut len, mut dist)) = found else {
+            let candidate = self.insert(data, pos, offset);
+            let Some((mut len, mut dist)) = self.find(data, pos, end, MIN_MATCH - 1, candidate, offset) else {
                 out.push(Token::Literal(data[pos]));
                 pos += 1;
                 continue;
@@ -185,9 +237,9 @@ impl MatchFinder {
 
             let mut probed = 0usize;
             if self.config.lazy && len < self.config.nice_length && pos + 1 < hash_end {
-                let next_candidate = self.insert(data, pos + 1);
+                let next_candidate = self.insert(data, pos + 1, offset);
                 probed = 1;
-                if let Some((next_len, next_dist)) = self.find(data, pos + 1, len, next_candidate) {
+                if let Some((next_len, next_dist)) = self.find(data, pos + 1, end, len, next_candidate, offset) {
                     out.push(Token::Literal(data[pos]));
                     pos += 1;
                     probed = 0;
@@ -198,17 +250,27 @@ impl MatchFinder {
 
             out.push(Token::Match { len: len as u16, dist: dist as u16 });
 
-            let end = pos + len;
+            let match_end = pos + len;
             if self.config.insert_all {
                 let mut p = pos + 1 + probed;
-                while p < end && p < hash_end {
-                    self.insert(data, p);
+                let last = match_end.min(hash_end);
+                while p < last {
+                    self.insert(data, p, offset);
                     p += 1;
                 }
-            } else if end > 0 && end - 1 < hash_end {
-                self.insert(data, end - 1);
+            } else if probed == 0 && match_end - 1 < hash_end {
+                self.insert(data, match_end - 1, offset);
             }
-            pos = end;
+            pos = match_end;
         }
+
+        // When nothing here could be hashed, `hashed` stays where the
+        // catching up left it, short of `start` perhaps, and the next call
+        // takes it from there. Nothing is ever entered twice.
+        self.next = (pos as isize + offset) as usize;
+        if hash_end > start {
+            self.hashed = (pos.min(hash_end) as isize + offset) as usize;
+        }
+        pos
     }
 }

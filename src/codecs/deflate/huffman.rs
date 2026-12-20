@@ -126,13 +126,18 @@ impl Decoder {
 #[inline]
 fn reverse_bits(v: u32, n: u32) -> u32 { v.reverse_bits() >> (32 - n) }
 
-pub(crate) fn fixed_literal_lengths() -> [u8; 288] {
-    let mut l = [0u8; 288];
-    l[0..144].fill(8);
-    l[144..256].fill(9);
-    l[256..280].fill(7);
-    l[280..288].fill(8);
+pub(crate) const fn fixed_literal_lengths() -> [u8; 288] {
+    let mut l = [8u8; 288];
+    let mut i = 144;
+    while i < 256 {
+        l[i] = 9;
+        i += 1;
+    }
+    while i < 280 {
+        l[i] = 7;
+        i += 1;
+    }
     l
 }
 
-pub(crate) fn fixed_distance_lengths() -> [u8; 32] { [5u8; 32] }
+pub(crate) const fn fixed_distance_lengths() -> [u8; 32] { [5u8; 32] }
