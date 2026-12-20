@@ -1,6 +1,7 @@
 pub mod alone;
 pub mod decode;
 pub mod encode;
+pub(crate) mod finder;
 pub mod lzma2;
 pub(crate) mod range;
 pub(crate) mod window;
