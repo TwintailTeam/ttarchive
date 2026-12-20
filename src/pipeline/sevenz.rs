@@ -239,9 +239,10 @@ pub fn extract(archive: &Path, dest: &Path, options: &ExtractOptions, reporter: 
 
 fn apply_deletions(root: &Path, plan: &[Planned], mut anti: Vec<Planned>, options: &ExtractOptions, summary: &mut ExtractSummary) -> Result<()> {
     anti.sort_by_key(|item| std::cmp::Reverse(item.path.components().count()));
+    let written: std::collections::HashSet<&Path> = if anti.is_empty() { Default::default() } else { plan.iter().map(|item| item.path.as_path()).collect() };
 
     for item in anti {
-        if plan.iter().any(|written| written.path == item.path) {
+        if written.contains(item.path.as_path()) {
             continue;
         }
 
@@ -302,13 +303,15 @@ fn resolves_inside(root: &Path, target: &Path) -> Result<bool> {
 
 fn group_by_folder(plan: &[Planned]) -> Vec<(usize, Vec<usize>)> {
     let mut groups: Vec<(usize, Vec<usize>)> = Vec::new();
+    let mut group_of: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
 
     for (slot, item) in plan.iter().enumerate() {
         let Some(location) = &item.location else { continue };
-        match groups.iter_mut().find(|(folder, _)| *folder == location.folder) {
-            Some((_, slots)) => slots.push(slot),
-            None => groups.push((location.folder, vec![slot])),
-        }
+        let group = *group_of.entry(location.folder).or_insert_with(|| {
+            groups.push((location.folder, Vec::new()));
+            groups.len() - 1
+        });
+        groups[group].1.push(slot);
     }
 
     for (_, slots) in &mut groups {

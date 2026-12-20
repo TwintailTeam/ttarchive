@@ -38,6 +38,7 @@ pub struct SevenZReader<S> {
     password: Option<Password>,
     limit: MemoryLimit,
     base: u64,
+    pack_starts: Vec<u64>,
 }
 
 impl SevenZReader<ArchiveSource> {
@@ -60,7 +61,7 @@ impl<S: Source> SevenZReader<S> {
         let (base, signature) = locate(&source)?;
 
         if signature.is_empty() {
-            return Ok(SevenZReader { source, signature, header: ArchiveHeader::default(), password, limit, base });
+            return Ok(SevenZReader { source, signature, header: ArchiveHeader::default(), password, limit, base, pack_starts: Vec::new() });
         }
 
         let mut budget = limit.budget();
@@ -90,7 +91,8 @@ impl<S: Source> SevenZReader<S> {
             }
         };
 
-        Ok(SevenZReader { source, signature, header, password, limit, base })
+        let pack_starts = starts_of(&header.streams.pack)?;
+        Ok(SevenZReader { source, signature, header, password, limit, base, pack_starts })
     }
 
     pub fn header(&self) -> &ArchiveHeader { &self.header }
@@ -103,9 +105,9 @@ impl<S: Source> SevenZReader<S> {
     /// program comes first.
     pub fn base(&self) -> u64 { self.base }
 
-    pub fn packed_stream_at(&self, index: usize) -> Result<u64> { packed_offset(&self.header.streams, index, self.base) }
+    pub fn packed_stream_at(&self, index: usize) -> Result<u64> { packed_offset(&self.header.streams, Some(&self.pack_starts), index, self.base) }
 
-    pub fn folder_reader(&self, index: usize) -> Result<Stream<'_>> { open_folder(&self.source, &self.header.streams, index, &chain::Context { password: self.password.as_ref(), limit: self.limit }, self.base) }
+    pub fn folder_reader(&self, index: usize) -> Result<Stream<'_>> { open_folder(&self.source, &self.header.streams, index, &chain::Context { password: self.password.as_ref(), limit: self.limit }, self.base, Some(&self.pack_starts)) }
 
     pub fn locations(&self) -> Result<Vec<Location>> {
         let streams = &self.header.streams;
@@ -187,13 +189,34 @@ fn locate<S: Source>(source: &S) -> Result<(u64, SignatureHeader)> {
 /// self-extracting archive does behind its program.
 pub fn starts_late(path: &Path) -> bool { crate::sevenz::source::FileSource::new(path).ok().and_then(|source| locate(&source).ok()).is_some_and(|(base, _)| base > 0) }
 
-fn packed_offset(streams: &StreamsInfo, index: usize, base: u64) -> Result<u64> { streams.pack.offset_of(index)?.checked_add(spec::SIGNATURE_HEADER_LEN as u64).and_then(|at| at.checked_add(base)).ok_or_else(|| Error::malformed("7z packed stream lies past the end of the file")) }
+/// Where each packed stream starts, counted once.
+///
+/// Packed streams lie end to end, so a stream's place is the sum of the sizes
+/// before it. Adding those up afresh for every folder makes opening them all
+/// take time that grows with the square of their number.
+fn starts_of(pack: &header::PackInfo) -> Result<Vec<u64>> {
+    let mut starts = Vec::with_capacity(pack.sizes.len());
+    let mut at = pack.pos;
+    for size in &pack.sizes {
+        starts.push(at);
+        at = at.checked_add(*size).ok_or_else(|| Error::malformed("7z packed stream offsets overflow"))?;
+    }
+    Ok(starts)
+}
+
+fn packed_offset(streams: &StreamsInfo, starts: Option<&[u64]>, index: usize, base: u64) -> Result<u64> {
+    let within = match starts {
+        Some(starts) => *starts.get(index).ok_or_else(|| Error::malformed("7z folder references a packed stream the archive does not have"))?,
+        None => streams.pack.offset_of(index)?,
+    };
+    within.checked_add(spec::SIGNATURE_HEADER_LEN as u64).and_then(|at| at.checked_add(base)).ok_or_else(|| Error::malformed("7z packed stream lies past the end of the file"))
+}
 
 pub fn folder_stream<'a, S: Source>(source: &'a S, streams: &StreamsInfo, index: usize, password: Option<&Password>) -> Result<Stream<'a>> { folder_stream_within(source, streams, index, &chain::Context { password, ..chain::Context::default() }) }
 
-pub fn folder_stream_within<'a, S: Source>(source: &'a S, streams: &StreamsInfo, index: usize, context: &chain::Context<'_>) -> Result<Stream<'a>> { open_folder(source, streams, index, context, 0) }
+pub fn folder_stream_within<'a, S: Source>(source: &'a S, streams: &StreamsInfo, index: usize, context: &chain::Context<'_>) -> Result<Stream<'a>> { open_folder(source, streams, index, context, 0, None) }
 
-fn open_folder<'a, S: Source>(source: &'a S, streams: &StreamsInfo, index: usize, context: &chain::Context<'_>, base: u64) -> Result<Stream<'a>> {
+fn open_folder<'a, S: Source>(source: &'a S, streams: &StreamsInfo, index: usize, context: &chain::Context<'_>, base: u64, starts: Option<&[u64]>) -> Result<Stream<'a>> {
     let folder = streams.folders.get(index).ok_or_else(|| Error::malformed(format!("7z archive has no folder {index}")))?;
     let first = *streams.folder_first_pack.get(index).ok_or_else(|| Error::malformed("7z folder has no packed streams assigned to it"))?;
 
@@ -201,7 +224,7 @@ fn open_folder<'a, S: Source>(source: &'a S, streams: &StreamsInfo, index: usize
     for offset in 0..folder.packed_indices.len() {
         let stream = first + offset;
         let size = *streams.pack.sizes.get(stream).ok_or_else(|| Error::malformed("7z folder references a packed stream the archive does not have"))?;
-        packed.push(source.open(packed_offset(streams, stream, base)?, size)?);
+        packed.push(source.open(packed_offset(streams, starts, stream, base)?, size)?);
     }
 
     chain::decoder_within(folder, packed, context)
@@ -219,7 +242,7 @@ fn decode_header<S: Source>(source: &S, streams: &StreamsInfo, context: &chain::
     budget.charge(size, "the decoded 7z header")?;
 
     let mut bytes = Vec::with_capacity(size.min(1 << 24) as usize);
-    open_folder(source, streams, 0, context, base)?.read_to_end(&mut bytes)?;
+    open_folder(source, streams, 0, context, base, None)?.read_to_end(&mut bytes)?;
     if bytes.len() as u64 != size {
         return Err(Error::malformed(format!("7z encoded header decoded to {} bytes, not the {size} it declares", bytes.len())));
     }

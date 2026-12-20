@@ -39,6 +39,64 @@ fn a_coder_nothing_knows_is_named_by_its_id() {
     assert_eq!(Codec::recognise(CoderId::new(&[0x21]).unwrap()), Codec::Lzma2);
 }
 
+/// An archive of `count` one-byte files, each stored in a folder of its own.
+fn many_folders(path: &Path, count: usize) {
+    use ttarchive::sevenz::writer::{Item, Options, Packing, SevenZWriter};
+
+    let out = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
+    let mut writer = SevenZWriter::new(out, Options { packing: Packing::Copy, block_size: Some(0), ..Options::default() }).unwrap();
+    for index in 0..count {
+        writer.add_file(&Item { name: format!("d{}/f{index}", index % 100), mtime: Some(1_700_000_000), mtime_nanos: 0, attributes: Some(0x20) }, &[index as u8]).unwrap();
+    }
+    writer.finish().unwrap();
+}
+
+/// Open the archive and read every entry through its own folder, then plan
+/// an extraction of them all, which is everything short of writing files.
+fn open_and_read_everything(archive: &Path, count: usize) -> std::time::Duration {
+    use std::io::Read;
+
+    let started = std::time::Instant::now();
+
+    let reader = ttarchive::sevenz::SevenZReader::open(archive).unwrap();
+    let locations = reader.locations().unwrap();
+    assert_eq!(locations.len(), count);
+
+    let mut byte = [0u8; 1];
+    for location in &locations {
+        reader.entry_reader(location).unwrap().read_exact(&mut byte).unwrap();
+        assert_eq!(byte[0], location.file as u8);
+    }
+
+    let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let raise = cancelled.clone();
+    let planned = Archive::new(archive).with_cancel(cancelled).on_progress(move |_| raise.store(true, std::sync::atomic::Ordering::SeqCst)).extract_to(archive.with_extension("out"));
+    assert!(matches!(planned, Err(ttarchive::Error::Cancelled)), "{planned:?}");
+
+    started.elapsed()
+}
+
+#[test]
+fn an_archive_of_many_folders_opens_in_time_proportional_to_their_number() {
+    let dir = TempDir::new("7z-many-folders");
+    let (small, large) = (25_000, 200_000);
+
+    let few = dir.join("few.7z");
+    let many = dir.join("many.7z");
+    many_folders(&few, small);
+    many_folders(&many, large);
+
+    // Warm the cache and the allocator, then take the better of two runs.
+    open_and_read_everything(&few, small);
+    let quick = (0..2).map(|_| open_and_read_everything(&few, small)).min().unwrap();
+    let slow = (0..2).map(|_| open_and_read_everything(&many, large)).min().unwrap();
+    eprintln!("{small} folders: {quick:?}; {large} folders: {slow:?}");
+
+    // Eight times the folders should cost about eight times the work. Work
+    // that grows with the square would cost sixty-four times.
+    assert!(slow < quick * 24 + std::time::Duration::from_millis(250), "{small} folders took {quick:?} and {large} took {slow:?}");
+}
+
 /// A stand-in for a self-extractor's program: bytes that are not an archive,
 /// with the 7z signature turning up in them where no archive starts.
 fn stub(len: usize) -> Vec<u8> {
