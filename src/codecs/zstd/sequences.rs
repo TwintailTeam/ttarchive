@@ -144,7 +144,11 @@ pub(crate) fn execute(data: &[u8], literals: &[u8], target: &mut Target<'_>, tab
             return Err(outside_alphabet());
         }
 
+        bits.refill();
         let raw_offset = (1u64 << offset_code) + bits.bits(offset_code);
+        if offset_code > 24 {
+            bits.refill();
+        }
         let match_length = MATCH_LENGTH_BASE[match_code] as u64 + bits.bits(MATCH_LENGTH_EXTRA[match_code] as u32);
         let literal_length = LITERAL_LENGTH_BASE[literal_code] as u64 + bits.bits(LITERAL_LENGTH_EXTRA[literal_code] as u32);
 
@@ -159,6 +163,7 @@ pub(crate) fn execute(data: &[u8], literals: &[u8], target: &mut Target<'_>, tab
         emit(out, literals, &mut literal_pos, &piece, window_size)?;
 
         if index + 1 < count {
+            bits.refill();
             literal_state.advance(literal_table, &mut bits);
             match_state.advance(match_table, &mut bits);
             offset_state.advance(offset_table, &mut bits);
@@ -193,6 +198,7 @@ fn sequence_count(data: &[u8]) -> Result<(usize, usize)> {
     Ok((second + (third << 8) + 0x7F00, 3))
 }
 
+#[inline(always)]
 fn resolve_offset(raw: u64, literal_length: u64, repeats: &mut [u32; 3]) -> Result<usize> {
     if raw > 3 {
         let distance = (raw - 3) as u32;

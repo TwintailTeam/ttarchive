@@ -45,6 +45,25 @@ impl<'a> BackwardBits<'a> {
         }
     }
 
+    /// Top the container up from the stream.
+    ///
+    /// Reading never needs this, since a short container refills itself. A
+    /// hot loop calls it at a point of its choosing so the reads that follow
+    /// all find their bits already there.
+    #[inline(always)]
+    pub fn refill(&mut self) {
+        if self.held <= 55 && self.next >= 8 {
+            // One bit short of full, so a read of no bits at all never has
+            // to shift the container by its whole width.
+            let whole = (63 - self.held) / 8;
+            let window: [u8; 8] = self.data[self.next - 8..self.next].try_into().unwrap_or([0; 8]);
+            let group = u64::from_le_bytes(window) >> ((8 - whole) * 8);
+            self.container = self.container.checked_shl(8 * whole).unwrap_or(0) | group;
+            self.held += 8 * whole;
+            self.next -= whole as usize;
+        }
+    }
+
     pub fn is_exhausted(&self) -> bool { self.overrun }
 
     /// Whether every bit was read and none was asked for past the start.
