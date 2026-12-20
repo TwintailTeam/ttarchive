@@ -306,3 +306,22 @@ fn listing_a_plain_tar_reads_its_headers_and_not_the_data_between_them() {
     Archive::new(&cut).entries().expect_err("a tar that ends inside its first entry listed cleanly");
     Archive::new(&cut).extract_to(dir.join("out")).expect_err("a tar that ends inside its first entry extracted cleanly");
 }
+
+#[test]
+fn a_damaged_tail_after_the_tar_has_ended_is_noticed_when_listing_and_either_way_of_extracting() {
+    let dir = TempDir::new("single-pass-tail");
+    let archive = tarball(&dir, "a.tar.gz", &[Piece::File("a.bin", &pseudo_random(300_000, 1)), Piece::File("b.txt", b"b")]);
+
+    // The last eight bytes of a gzip stream are its checksum and length,
+    // well past the marker that ends the tar inside it.
+    let mut bytes = std::fs::read(&archive).unwrap();
+    let checksum = bytes.len() - 8;
+    bytes[checksum] ^= 0x55;
+    let damaged = dir.write("damaged.tar.gz", bytes);
+
+    Archive::new(&damaged).entries().expect_err("listing passed over a gzip stream that fails its checksum");
+    for (way, limit) in [("planned", None), ("in one pass", Some(700))] {
+        let result = Archive::new(&damaged).set_memory_limit(limit).extract_to(dir.join(way.replace(' ', "-")));
+        assert!(matches!(result, Err(Error::ChecksumMismatch { .. })), "{way}: {result:?}");
+    }
+}

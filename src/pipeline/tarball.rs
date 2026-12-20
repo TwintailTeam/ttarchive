@@ -1188,6 +1188,8 @@ fn extract_in_passing<R: Read>(mut reader: TarReader<R>, root: &Path, strip: usi
         }
     }
 
+    read_out(reader.into_inner())?;
+
     symlinks.retain(|link| slots[link.slot].turn == link.turn);
     let planned_links: crate::platform::policy::PlannedLinks = symlinks.iter().map(|link| root.join(&link.relative)).collect();
 
@@ -1295,7 +1297,20 @@ pub fn entries_within(archive: &Path, wrapper: Wrapper, limit: MemoryLimit) -> R
         out.push(listed(&entry));
         reader.skip_data(&entry)?;
     }
+    read_out(reader.into_inner())?;
     Ok(out)
+}
+
+/// Read what is left of a decompressor once the tar inside it has ended.
+///
+/// A tar ends at its marker, but the stream around it goes on: padding, and
+/// then the checksum and sizes the wrapper closes with. Those are only
+/// checked when the decoder reaches them, so stopping at the marker would
+/// let a damaged tail go unnoticed.
+fn read_out<R: Read>(mut rest: R) -> Result<()> {
+    let mut chunk = vec![0u8; COPY_BUF];
+    while fill(&mut rest, &mut chunk)? > 0 {}
+    Ok(())
 }
 
 /// Move past an entry's data in a tar `len` bytes long without reading it.
