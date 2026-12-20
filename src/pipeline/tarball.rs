@@ -680,7 +680,7 @@ where
                     let mut written = 0u64;
 
                     while written < *size {
-                        let want = ((*size - written) as usize).min(buffer.len());
+                        let want = crate::utils::io::at_most(buffer.len(), *size - written);
                         let n = file.read(&mut buffer[..want])?;
                         if n == 0 {
                             break;
@@ -690,8 +690,17 @@ where
                         reporter.add_bytes(n as u64);
                     }
 
+                    // A file that shrank while it was read. Its header has
+                    // already promised the size it had, so the rest is made
+                    // up in zeros, as GNU tar does, a buffer at a time: what
+                    // is missing can be the whole of a very large file.
                     if written < *size {
-                        tar.write_data(&vec![0u8; (*size - written) as usize])?;
+                        buffer.fill(0);
+                        while written < *size {
+                            let want = crate::utils::io::at_most(buffer.len(), *size - written);
+                            tar.write_data(&buffer[..want])?;
+                            written += want as u64;
+                        }
                     }
 
                     tar.finish_entry(*size)?;
