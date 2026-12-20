@@ -74,6 +74,13 @@ pub fn from_dos(dt: DosDateTime) -> i64 {
 
 pub fn unix_from_filetime(ticks: u64) -> i64 { (ticks / 10_000_000) as i64 - 11_644_473_600 }
 
+/// The part of a FILETIME below a second, in nanoseconds.
+pub fn nanos_of_filetime(ticks: u64) -> u32 { (ticks % 10_000_000) as u32 * 100 }
+
+/// A FILETIME from seconds and the nanoseconds past them, to the 100 ns the
+/// format keeps.
+pub fn filetime_from_unix_nanos(secs: i64, nanos: u32) -> u64 { filetime_from_unix(secs).saturating_add(nanos.min(999_999_999) as u64 / 100) }
+
 pub fn filetime_from_unix(secs: i64) -> u64 {
     let shifted = secs.saturating_add(11_644_473_600).max(0) as u64;
     shifted.saturating_mul(10_000_000)

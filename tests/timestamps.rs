@@ -203,3 +203,64 @@ fn a_zip_carries_times_past_2038_through_its_own_round_trip() {
     assert_eq!(mtime(&dir.join("out/src/near.txt")), IN_2040, "2040 does not fit a signed 32-bit time, and must not come back as 1904");
     assert_eq!(mtime(&dir.join("out/src/far.txt")), IN_2100);
 }
+
+fn precise_mtime(path: &Path) -> Duration { fs::metadata(path).unwrap().modified().unwrap().duration_since(UNIX_EPOCH).unwrap() }
+
+fn keeps_nanoseconds(dir: &TempDir) -> bool {
+    let probe = dir.write("probe", b"");
+    let wanted = UNIX_EPOCH + Duration::new(1_600_000_000, 123_456_700);
+    File::options().write(true).open(&probe).unwrap().set_times(FileTimes::new().set_modified(wanted)).unwrap();
+    fs::metadata(&probe).unwrap().modified().unwrap() == wanted
+}
+
+#[test]
+fn a_7z_keeps_the_part_of_a_time_below_a_second() {
+    let dir = TempDir::new("times-subsecond-7z");
+    if !keeps_nanoseconds(&dir) {
+        eprintln!("skipping: this file system keeps whole seconds only");
+        return;
+    }
+
+    let file = dir.write("src/precise.txt", b"when exactly");
+    let wanted = Duration::new(1_700_000_000, 987_654_300);
+    File::options().write(true).open(&file).unwrap().set_times(FileTimes::new().set_modified(UNIX_EPOCH + wanted)).unwrap();
+
+    let archive = dir.join("a.7z");
+    Archive::new(&archive).create_from([dir.join("src")]).unwrap();
+    Archive::new(&archive).extract_to(dir.join("out")).unwrap();
+
+    assert_eq!(precise_mtime(&dir.join("out/src/precise.txt")), wanted, "7z stores times to 100 ns and should give them back");
+}
+
+#[test]
+fn a_pax_time_with_a_fraction_is_restored_with_it() {
+    use ttarchive::tar::pax::Attributes;
+
+    let mut attributes = Attributes::default();
+    for (key, value) in [("mtime", "1700000000.123456789"), ("atime", "1700000001.5"), ("ctime", "-1.25")] {
+        attributes.set(key, value.as_bytes().to_vec());
+    }
+    assert_eq!(attributes.time("mtime"), Some((1_700_000_000, 123_456_789)));
+    assert_eq!(attributes.time("atime"), Some((1_700_000_001, 500_000_000)));
+    assert_eq!(attributes.time("ctime"), Some((-2, 750_000_000)), "a fraction counts forwards even before 1970");
+    assert_eq!(attributes.seconds("mtime"), Some(1_700_000_000));
+
+    if !have("tar") {
+        return common::skip("tar");
+    }
+    let dir = TempDir::new("times-subsecond-pax");
+    if !keeps_nanoseconds(&dir) {
+        eprintln!("skipping: this file system keeps whole seconds only");
+        return;
+    }
+
+    let file = dir.write("src/precise.txt", b"when exactly");
+    let wanted = Duration::new(1_700_000_000, 123_456_789);
+    File::options().write(true).open(&file).unwrap().set_times(FileTimes::new().set_modified(UNIX_EPOCH + wanted)).unwrap();
+
+    let made = Command::new("tar").args(["--format=pax", "-cf", "a.tar", "src"]).current_dir(dir.path()).status().unwrap();
+    assert!(made.success());
+    Archive::new(dir.join("a.tar")).extract_to(dir.join("out")).unwrap();
+
+    assert_eq!(precise_mtime(&dir.join("out/src/precise.txt")), wanted);
+}

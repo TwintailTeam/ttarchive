@@ -56,6 +56,13 @@ pub struct EntryMeta {
     pub mtime: Option<i64>,
     pub atime: Option<i64>,
     pub ctime: Option<i64>,
+    /// The part of `mtime` below a second, in nanoseconds. Zero when the
+    /// source recorded whole seconds only.
+    pub mtime_nanos: u32,
+    /// The part of `atime` below a second, in nanoseconds.
+    pub atime_nanos: u32,
+    /// The part of `ctime` below a second, in nanoseconds.
+    pub ctime_nanos: u32,
     pub uid: Option<u32>,
     pub gid: Option<u32>,
     pub user: Option<std::sync::Arc<str>>,
@@ -63,7 +70,7 @@ pub struct EntryMeta {
 }
 
 impl EntryMeta {
-    pub fn file() -> Self { EntryMeta { kind: EntryKind::File, unix_mode: None, dos_attrs: None, mtime: None, atime: None, ctime: None, uid: None, gid: None, user: None, group: None } }
+    pub fn file() -> Self { EntryMeta { kind: EntryKind::File, unix_mode: None, dos_attrs: None, mtime: None, atime: None, ctime: None, mtime_nanos: 0, atime_nanos: 0, ctime_nanos: 0, uid: None, gid: None, user: None, group: None } }
 
     pub fn directory() -> Self { EntryMeta { kind: EntryKind::Directory, ..EntryMeta::file() } }
 
@@ -95,17 +102,18 @@ impl EntryMeta {
 }
 
 pub(crate) fn file_times(meta: &EntryMeta) -> Option<std::fs::FileTimes> {
-    let modified = meta.mtime.and_then(system_time)?;
+    let modified = meta.mtime.and_then(|seconds| system_time(seconds, meta.mtime_nanos))?;
     let times = std::fs::FileTimes::new().set_modified(modified);
-    Some(match meta.atime.and_then(system_time) {
+    Some(match meta.atime.and_then(|seconds| system_time(seconds, meta.atime_nanos)) {
         Some(accessed) => times.set_accessed(accessed),
         None => times,
     })
 }
 
-fn system_time(seconds: i64) -> Option<std::time::SystemTime> {
+fn system_time(seconds: i64, nanos: u32) -> Option<std::time::SystemTime> {
     let offset = std::time::Duration::from_secs(seconds.unsigned_abs());
-    if seconds >= 0 { std::time::UNIX_EPOCH.checked_add(offset) } else { std::time::UNIX_EPOCH.checked_sub(offset) }
+    let whole = if seconds >= 0 { std::time::UNIX_EPOCH.checked_add(offset) } else { std::time::UNIX_EPOCH.checked_sub(offset) };
+    whole?.checked_add(std::time::Duration::from_nanos(nanos.min(999_999_999) as u64))
 }
 
 pub(crate) fn times_not_representable(error: &std::io::Error) -> bool { matches!(error.kind(), std::io::ErrorKind::InvalidInput | std::io::ErrorKind::Unsupported) }

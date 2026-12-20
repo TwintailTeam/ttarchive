@@ -193,7 +193,7 @@ fn every_filter_we_can_write_is_read_back_by_the_cli() {
         let options = Options { filter: Some(filter), ..Options::default() };
 
         let mut writer = SevenZWriter::new(fs::File::create(dir.join(&name)).unwrap(), options).unwrap();
-        writer.add_file(&Item { name: "code.bin".into(), mtime: None, attributes: Some(0x20) }, &code).unwrap();
+        writer.add_file(&Item { name: "code.bin".into(), mtime: None, mtime_nanos: 0, attributes: Some(0x20) }, &code).unwrap();
         writer.finish().unwrap();
 
         let (ok, text) = run(dir.path(), "7z", &["t", &name]);

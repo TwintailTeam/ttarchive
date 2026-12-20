@@ -17,10 +17,27 @@ impl Attributes {
 
     pub fn number(&self, key: &str) -> Option<u64> { self.text(key).and_then(|v| v.parse().ok()) }
 
-    pub fn seconds(&self, key: &str) -> Option<i64> {
+    pub fn seconds(&self, key: &str) -> Option<i64> { self.time(key).map(|(seconds, _)| seconds) }
+
+    /// A time as whole seconds and the nanoseconds past them.
+    ///
+    /// pax writes times as decimal fractions, `1700000000.123456789`. The
+    /// fraction always counts forwards, so a time before 1970 such as `-1.5`
+    /// is two seconds back and half a second on.
+    pub fn time(&self, key: &str) -> Option<(i64, u32)> {
         let text = self.text(key)?;
-        let whole = text.split_once('.').map_or(text.as_str(), |(head, _)| head);
-        whole.parse().ok()
+        let Some((whole, fraction)) = text.split_once('.') else { return text.parse().ok().map(|seconds| (seconds, 0)) };
+
+        let seconds: i64 = if whole.is_empty() || whole == "-" { 0 } else { whole.parse().ok()? };
+        if !fraction.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let mut nanos = 0u32;
+        for index in 0..9 {
+            nanos = nanos * 10 + fraction.as_bytes().get(index).map_or(0, |digit| (digit - b'0') as u32);
+        }
+
+        if whole.starts_with('-') && nanos > 0 { Some((seconds.checked_sub(1)?, 1_000_000_000 - nanos)) } else { Some((seconds, nanos)) }
     }
 
     pub fn set(&mut self, key: &str, value: impl Into<Vec<u8>>) {

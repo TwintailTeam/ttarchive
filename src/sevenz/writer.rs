@@ -10,7 +10,7 @@ use crate::crypto::sevenz_aes;
 use crate::sevenz::number::{put_bits, put_defined_bits, put_number};
 use crate::sevenz::spec;
 use crate::utils::crc32::Crc32;
-use crate::utils::datetime::filetime_from_unix;
+use crate::utils::datetime::filetime_from_unix_nanos;
 use crate::utils::error::{Error, Result, Unsupported};
 use crate::utils::io::COPY_BUF;
 
@@ -26,6 +26,9 @@ const AES_ID: &[u8] = &[0x06, 0xF1, 0x07, 0x01];
 pub struct Item {
     pub name: String,
     pub mtime: Option<i64>,
+    /// The part of `mtime` below a second, in nanoseconds. 7z keeps it to
+    /// the nearest 100.
+    pub mtime_nanos: u32,
     pub attributes: Option<u32>,
 }
 
@@ -170,6 +173,7 @@ struct FileRecord {
     is_empty_file: bool,
     is_anti: bool,
     mtime: Option<i64>,
+    mtime_nanos: u32,
     attributes: Option<u32>,
 }
 
@@ -202,7 +206,7 @@ impl<W: Write + Seek> SevenZWriter<W> {
         Ok(SevenZWriter { out, options, position: 0, folders: Vec::new(), files: Vec::new(), open: None })
     }
 
-    pub fn add_directory(&mut self, item: &Item) { self.files.push(FileRecord { name: item.name.clone(), has_stream: false, is_empty_file: false, is_anti: false, mtime: item.mtime, attributes: item.attributes }); }
+    pub fn add_directory(&mut self, item: &Item) { self.files.push(FileRecord { name: item.name.clone(), has_stream: false, is_empty_file: false, is_anti: false, mtime: item.mtime, mtime_nanos: item.mtime_nanos, attributes: item.attributes }); }
 
     pub fn add_file(&mut self, item: &Item, data: &[u8]) -> Result<()> {
         if data.is_empty() {
@@ -252,9 +256,9 @@ impl<W: Write + Seek> SevenZWriter<W> {
         Ok(())
     }
 
-    pub fn add_anti(&mut self, item: &Item) { self.files.push(FileRecord { name: item.name.clone(), has_stream: false, is_empty_file: true, is_anti: true, mtime: item.mtime, attributes: item.attributes }); }
+    pub fn add_anti(&mut self, item: &Item) { self.files.push(FileRecord { name: item.name.clone(), has_stream: false, is_empty_file: true, is_anti: true, mtime: item.mtime, mtime_nanos: item.mtime_nanos, attributes: item.attributes }); }
 
-    fn record(&mut self, item: &Item, has_stream: bool, is_empty_file: bool) { self.files.push(FileRecord { name: item.name.clone(), has_stream, is_empty_file, is_anti: false, mtime: item.mtime, attributes: item.attributes }); }
+    fn record(&mut self, item: &Item, has_stream: bool, is_empty_file: bool) { self.files.push(FileRecord { name: item.name.clone(), has_stream, is_empty_file, is_anti: false, mtime: item.mtime, mtime_nanos: item.mtime_nanos, attributes: item.attributes }); }
 
     fn begin(&mut self, size: u64) -> Result<&mut OpenFolder> {
         let block = self.options.block_size.unwrap_or(0);
@@ -517,7 +521,7 @@ impl<W: Write + Seek> SevenZWriter<W> {
             put_defined_bits(&mut body, &defined);
             body.push(0);
             for file in self.files.iter().filter(|f| f.mtime.is_some()) {
-                body.extend_from_slice(&filetime_from_unix(file.mtime.expect("a defined time")).to_le_bytes());
+                body.extend_from_slice(&filetime_from_unix_nanos(file.mtime.expect("a defined time"), file.mtime_nanos).to_le_bytes());
             }
             put_property(out, spec::property::MTIME, &body);
         }

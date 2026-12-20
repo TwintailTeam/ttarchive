@@ -215,7 +215,8 @@ impl<R: Read> TarReader<R> {
         let linkname = attributes.text("linkpath").or_else(|| long_link.map(|raw| String::from_utf8_lossy(&raw).into_owned())).unwrap_or_else(|| String::from_utf8_lossy(&head.linkname).into_owned());
 
         let size = sane_size(attributes.number("size").unwrap_or(head.size))?;
-        let mtime = attributes.seconds("mtime").unwrap_or(head.mtime);
+        let (mtime, mtime_nanos) = attributes.time("mtime").unwrap_or((head.mtime, 0));
+        let (atime, ctime) = (attributes.time("atime"), attributes.time("ctime"));
         let uid = attributes.number("uid").unwrap_or(head.uid) as u32;
         let gid = attributes.number("gid").unwrap_or(head.gid) as u32;
 
@@ -246,7 +247,7 @@ impl<R: Read> TarReader<R> {
         let uname = attributes.text("uname").unwrap_or_else(|| String::from_utf8_lossy(&head.uname).into_owned());
         let gname = attributes.text("gname").unwrap_or_else(|| String::from_utf8_lossy(&head.gname).into_owned());
 
-        let meta = EntryMeta { kind: entry_kind, unix_mode: Some(head.mode), dos_attrs: None, mtime: Some(mtime), atime: attributes.seconds("atime"), ctime: attributes.seconds("ctime"), uid: Some(uid), gid: Some(gid), user: (!uname.is_empty()).then(|| std::sync::Arc::from(uname.as_str())), group: (!gname.is_empty()).then(|| std::sync::Arc::from(gname.as_str())) };
+        let meta = EntryMeta { kind: entry_kind, unix_mode: Some(head.mode), dos_attrs: None, mtime: Some(mtime), atime: atime.map(|(seconds, _)| seconds), ctime: ctime.map(|(seconds, _)| seconds), mtime_nanos, atime_nanos: atime.map_or(0, |(_, nanos)| nanos), ctime_nanos: ctime.map_or(0, |(_, nanos)| nanos), uid: Some(uid), gid: Some(gid), user: (!uname.is_empty()).then(|| std::sync::Arc::from(uname.as_str())), group: (!gname.is_empty()).then(|| std::sync::Arc::from(gname.as_str())) };
 
         Ok(TarEntry { name, size, meta, kind, linkname, uname, gname, devmajor: head.devmajor, devminor: head.devminor, format: head.format, sparse, data_offset: self.position })
     }

@@ -22,6 +22,8 @@ fn unix_time(ticks: u64) -> Option<i64> {
     Some(crate::utils::datetime::unix_from_filetime(ticks))
 }
 
+fn below_a_second(ticks: u64) -> u32 { crate::utils::datetime::nanos_of_filetime(ticks) }
+
 pub fn describe(md: &fs::Metadata) -> Result<EntryMeta> {
     let attrs = md.file_attributes();
 
@@ -57,7 +59,7 @@ pub fn describe(md: &fs::Metadata) -> Result<EntryMeta> {
         EntryKind::File => mode::S_IFREG | if readonly { 0o444 } else { mode::DEFAULT_FILE },
     };
 
-    Ok(EntryMeta { kind, unix_mode: Some(unix_mode), dos_attrs: Some(dos_attrs), mtime: unix_time(md.last_write_time()), atime: unix_time(md.last_access_time()), ctime: unix_time(md.creation_time()), uid: None, gid: None, user: None, group: None })
+    Ok(EntryMeta { kind, unix_mode: Some(unix_mode), dos_attrs: Some(dos_attrs), mtime: unix_time(md.last_write_time()), atime: unix_time(md.last_access_time()), ctime: unix_time(md.creation_time()), mtime_nanos: below_a_second(md.last_write_time()), atime_nanos: below_a_second(md.last_access_time()), ctime_nanos: below_a_second(md.creation_time()), uid: None, gid: None, user: None, group: None })
 }
 
 pub fn identity(_md: &fs::Metadata) -> Option<(u64, u64)> { None }

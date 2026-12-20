@@ -12,9 +12,9 @@ use ttarchive::sevenz::spec::Branch;
 use ttarchive::sevenz::spec::attribute;
 use ttarchive::sevenz::writer::{Filter, Item, Options, SevenZWriter};
 
-fn file(name: &str) -> Item { Item { name: name.into(), mtime: Some(1_700_000_000), attributes: Some(0x20) } }
+fn file(name: &str) -> Item { Item { name: name.into(), mtime: Some(1_700_000_000), mtime_nanos: 0, attributes: Some(0x20) } }
 
-fn directory(name: &str) -> Item { Item { name: name.into(), mtime: Some(1_700_000_000), attributes: Some(attribute::DIRECTORY) } }
+fn directory(name: &str) -> Item { Item { name: name.into(), mtime: Some(1_700_000_000), mtime_nanos: 0, attributes: Some(attribute::DIRECTORY) } }
 
 fn sample() -> Vec<(Item, Vec<u8>)> { vec![(file("readme.txt"), b"hello world".to_vec()), (file("prose.txt"), compressible(40_000)), (file("nested/noise.bin"), pseudo_random(30_000, 9)), (file("empty.txt"), Vec::new()), (file("unicode-\u{00e9}\u{672c}.txt"), b"non-ascii name".to_vec())] }
 

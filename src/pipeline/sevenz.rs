@@ -17,7 +17,7 @@ use crate::sevenz::spec::attribute;
 use crate::sevenz::volumes::VolumeSink;
 use crate::sevenz::writer::{DEFAULT_BLOCK_SIZE, Item, Options, Packing, SevenZWriter};
 use crate::utils::crc32::Crc32;
-use crate::utils::datetime::unix_from_filetime;
+use crate::utils::datetime::{nanos_of_filetime, unix_from_filetime};
 use crate::utils::error::{Error, PathRejection, Result, Unsupported};
 use crate::utils::io::COPY_BUF;
 use crate::utils::progress::Reporter;
@@ -48,7 +48,7 @@ fn meta_of(file: &FileEntry) -> EntryMeta {
         EntryKind::File
     };
 
-    EntryMeta { kind, unix_mode, dos_attrs: file.attributes.map(|a| a as u8), mtime: file.mtime.map(unix_from_filetime), atime: file.atime.map(unix_from_filetime), ctime: file.ctime.map(unix_from_filetime), uid: None, gid: None, user: None, group: None }
+    EntryMeta { kind, unix_mode, dos_attrs: file.attributes.map(|a| a as u8), mtime: file.mtime.map(unix_from_filetime), atime: file.atime.map(unix_from_filetime), ctime: file.ctime.map(unix_from_filetime), mtime_nanos: file.mtime.map_or(0, nanos_of_filetime), atime_nanos: file.atime.map_or(0, nanos_of_filetime), ctime_nanos: file.ctime.map_or(0, nanos_of_filetime), uid: None, gid: None, user: None, group: None }
 }
 
 struct Planned {
@@ -484,7 +484,7 @@ fn packing_for(options: &CreateOptions) -> Result<Packing> {
 
 fn write_options(options: &CreateOptions, packing: Packing) -> Options { Options { level: options.level, packing, filter: None, block_size: Some(DEFAULT_BLOCK_SIZE), compress_header: true, encrypt_header: options.password.is_some(), password: options.password.clone() } }
 
-fn item(source: &create::Source, attributes: u32) -> Item { Item { name: source.name.trim_end_matches('/').to_string(), mtime: source.meta.mtime, attributes: Some(attributes) } }
+fn item(source: &create::Source, attributes: u32) -> Item { Item { name: source.name.trim_end_matches('/').to_string(), mtime: source.meta.mtime, mtime_nanos: source.meta.mtime_nanos, attributes: Some(attributes) } }
 
 fn attributes_of(meta: &EntryMeta) -> u32 {
     let kind = match meta.kind {

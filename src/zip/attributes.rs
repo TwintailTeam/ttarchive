@@ -17,7 +17,7 @@ pub(crate) fn decode(external: u32, version_made_by: u16, name_is_dir: bool, ext
 
     let permissions = unix_mode & mode::PERM_MASK;
 
-    EntryMeta { kind, unix_mode: if unix_mode != 0 { Some(permissions) } else { None }, dos_attrs: if dos_attrs != 0 { Some(dos_attrs) } else { None }, mtime: extra.mtime.or(Some(dos_mtime)), atime: extra.atime, ctime: extra.ctime, uid: extra.uid, gid: extra.gid, user: None, group: None }
+    EntryMeta { kind, unix_mode: if unix_mode != 0 { Some(permissions) } else { None }, dos_attrs: if dos_attrs != 0 { Some(dos_attrs) } else { None }, mtime: extra.mtime.or(Some(dos_mtime)), atime: extra.atime, ctime: extra.ctime, mtime_nanos: extra.mtime_nanos, atime_nanos: extra.atime_nanos, ctime_nanos: extra.ctime_nanos, uid: extra.uid, gid: extra.gid, user: None, group: None }
 }
 
 pub(crate) fn encode(meta: &EntryMeta, host_system: u8) -> u32 {

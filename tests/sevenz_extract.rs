@@ -333,7 +333,7 @@ fn listing_an_archive_gives_the_sizes_and_kinds_the_cli_reports() {
 fn anti_archive(path: &Path, items: &[(&str, Option<&[u8]>)]) {
     use ttarchive::sevenz::writer::{Item, Options, SevenZWriter};
 
-    let named = |name: &str| Item { name: name.into(), mtime: Some(1_700_000_000), attributes: Some(0x20) };
+    let named = |name: &str| Item { name: name.into(), mtime: Some(1_700_000_000), mtime_nanos: 0, attributes: Some(0x20) };
     let mut writer = SevenZWriter::new(fs::File::create(path).unwrap(), Options::default()).unwrap();
 
     for (name, data) in items {
@@ -410,8 +410,8 @@ fn a_windows_reparse_point_is_passed_over_rather_than_written_as_its_own_buffer(
     let archive = dir.join("reparse.7z");
 
     let mut writer = SevenZWriter::new(fs::File::create(&archive).unwrap(), Options::default()).unwrap();
-    writer.add_file(&Item { name: "src/ordinary.txt".into(), mtime: None, attributes: Some(0x20) }, b"plain bytes").unwrap();
-    writer.add_file(&Item { name: "src/junction".into(), mtime: None, attributes: Some(attribute::REPARSE_POINT | 0x20) }, &[0x0c, 0x00, 0x00, 0xa0, 0x10, 0x00, 0x00, 0x00]).unwrap();
+    writer.add_file(&Item { name: "src/ordinary.txt".into(), mtime: None, mtime_nanos: 0, attributes: Some(0x20) }, b"plain bytes").unwrap();
+    writer.add_file(&Item { name: "src/junction".into(), mtime: None, mtime_nanos: 0, attributes: Some(attribute::REPARSE_POINT | 0x20) }, &[0x0c, 0x00, 0x00, 0xa0, 0x10, 0x00, 0x00, 0x00]).unwrap();
     writer.finish().unwrap();
 
     let out = dir.join("out");
@@ -433,8 +433,8 @@ fn a_reparse_point_with_a_unix_mode_is_still_read_as_the_link_it_describes() {
 
     let attributes = attribute::REPARSE_POINT | attribute::UNIX_EXTENSION | ((0o120_777u32) << 16);
     let mut writer = SevenZWriter::new(fs::File::create(&archive).unwrap(), Options::default()).unwrap();
-    writer.add_file(&Item { name: "src/target.txt".into(), mtime: None, attributes: Some(0x20) }, b"pointed at").unwrap();
-    writer.add_file(&Item { name: "src/link.txt".into(), mtime: None, attributes: Some(attributes) }, b"target.txt").unwrap();
+    writer.add_file(&Item { name: "src/target.txt".into(), mtime: None, mtime_nanos: 0, attributes: Some(0x20) }, b"pointed at").unwrap();
+    writer.add_file(&Item { name: "src/link.txt".into(), mtime: None, mtime_nanos: 0, attributes: Some(attributes) }, b"target.txt").unwrap();
     writer.finish().unwrap();
 
     let out = dir.join("out");

@@ -13,6 +13,9 @@ pub(crate) struct ExtraFields {
     pub mtime: Option<i64>,
     pub atime: Option<i64>,
     pub ctime: Option<i64>,
+    pub mtime_nanos: u32,
+    pub atime_nanos: u32,
+    pub ctime_nanos: u32,
 
     pub uid: Option<u32>,
     pub gid: Option<u32>,
@@ -126,6 +129,7 @@ fn parse_ntfs(block: &[u8], out: &mut ExtraFields) {
                 out.mtime = Some(datetime::unix_from_filetime(m));
                 out.atime = Some(datetime::unix_from_filetime(a));
                 out.ctime = Some(datetime::unix_from_filetime(cr));
+                (out.mtime_nanos, out.atime_nanos, out.ctime_nanos) = (datetime::nanos_of_filetime(m), datetime::nanos_of_filetime(a), datetime::nanos_of_filetime(cr));
             }
         }
     }

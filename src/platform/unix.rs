@@ -20,7 +20,7 @@ pub fn describe(md: &fs::Metadata) -> Result<EntryMeta> {
         }
     };
 
-    Ok(EntryMeta { kind, unix_mode: Some(raw), dos_attrs: None, mtime: Some(md.mtime()), atime: Some(md.atime()), ctime: Some(md.ctime()), uid: Some(md.uid()), gid: Some(md.gid()), user: None, group: None })
+    Ok(EntryMeta { kind, unix_mode: Some(raw), dos_attrs: None, mtime: Some(md.mtime()), atime: Some(md.atime()), ctime: Some(md.ctime()), mtime_nanos: md.mtime_nsec() as u32, atime_nanos: md.atime_nsec() as u32, ctime_nanos: md.ctime_nsec() as u32, uid: Some(md.uid()), gid: Some(md.gid()), user: None, group: None })
 }
 
 pub fn identity(md: &fs::Metadata) -> Option<(u64, u64)> { if md.nlink() < 2 { None } else { Some((md.dev(), md.ino())) } }
