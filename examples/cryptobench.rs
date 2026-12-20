@@ -97,6 +97,14 @@ fn main() {
         });
     }
 
+    let start = Instant::now();
+    for round in 0..20_000u32 {
+        let mut varied = key;
+        varied[..4].copy_from_slice(&round.to_le_bytes());
+        std::hint::black_box(AesCtr::new(&varied).expect("256 bit key"));
+    }
+    println!("{:<34} {:>8.2} us   (per key, counter mode ready to use)", "aes-256 key setup", start.elapsed().as_secs_f64() * 1e6 / 20_000.0);
+
     println!();
     println!("WITHOUT THE CPU'S AES INSTRUCTIONS");
     let small = BYTES / 8;

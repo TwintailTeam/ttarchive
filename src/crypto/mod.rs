@@ -1,4 +1,5 @@
 pub mod aes;
+pub(crate) mod aes_ct;
 pub(crate) mod aes_ni;
 pub mod hmac;
 pub mod md5;
