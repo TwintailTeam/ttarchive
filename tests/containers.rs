@@ -491,7 +491,7 @@ fn trailing_zeros_after_a_bzip2_stream_are_tolerated() {
 }
 
 #[test]
-fn garbage_after_a_bzip2_stream_is_reported() {
+fn garbage_after_a_bzip2_stream_is_passed_over_as_bzip2_itself_does() {
     if !have("bzip2") {
         eprintln!("skipping: bzip2 not installed");
         return;
@@ -502,7 +502,8 @@ fn garbage_after_a_bzip2_stream_is_reported() {
     let mut packed = run("bzip2", &["-c"], &plain, &dir);
     packed.extend_from_slice(b"not another stream");
 
-    assert!(ttarchive::codecs::bzip2::decompress(&packed, 0).is_err(), "trailing garbage must not be mistaken for a second stream");
+    let out = ttarchive::codecs::bzip2::decompress(&packed, 0).unwrap();
+    assert!(out == plain, "trailing garbage must neither fail the stream nor be mistaken for a second one");
 }
 
 #[test]
