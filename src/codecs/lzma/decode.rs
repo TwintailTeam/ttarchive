@@ -92,6 +92,9 @@ pub enum Stop {
 }
 
 #[cold]
+fn unclean_start() -> Error { Error::malformed("lzma stream does not open with the zero byte every range coder writes first") }
+
+#[cold]
 fn past_dictionary(distance: u32, dictionary: u32) -> Error { Error::malformed(format!("lzma match distance {distance} exceeds the declared {dictionary} byte dictionary")) }
 
 pub struct LzmaCore {
@@ -119,6 +122,27 @@ impl LzmaCore {
         let outcome = self.run(&mut hot, window, limit, end);
         hot.commit();
         outcome
+    }
+
+    /// Settle a stream whose declared size has all been produced.
+    ///
+    /// An encoder that stops there flushes, which leaves the decoder at rest.
+    /// One that writes an end marker as well, as the LZMA SDK does when asked
+    /// to, leaves exactly that marker to read. Anything else means the size
+    /// in the header is not the size of what was encoded.
+    pub(crate) fn close<R: Read>(&mut self, rc: &mut RangeDecoder<R>, window: &mut Window) -> Result<()> {
+        if rc.is_starved() {
+            return Err(rc.starvation());
+        }
+        if rc.is_settled() {
+            return Ok(());
+        }
+
+        let size = window.total();
+        match self.decode(rc, window, size + 1, size)? {
+            Stop::Marker => Ok(()),
+            Stop::Limit => Err(Error::malformed("lzma stream carries more data than the size it declares")),
+        }
     }
 
     fn run<R: Read>(&mut self, rc: &mut Hot<'_, R>, window: &mut Window, limit: u64, end: u64) -> Result<Stop> {
@@ -176,6 +200,9 @@ impl LzmaCore {
                 if distance == END_MARKER {
                     if rc.is_starved() {
                         return Err(rc.starvation());
+                    }
+                    if !rc.is_settled() {
+                        return Err(Error::malformed("lzma end marker is not where the encoded data ends"));
                     }
                     return Ok(Stop::Marker);
                 }
@@ -285,7 +312,36 @@ impl<R: Read> LzmaDecoder<R> {
 
     pub fn into_parts(self) -> (R, Vec<u8>) { self.rc.into_parts() }
 
-    pub fn new(inner: R, props: Properties, expected: Option<u64>) -> Result<Self> { Ok(LzmaDecoder { rc: RangeDecoder::new(inner)?, core: LzmaCore::new(props), window: Window::new(props.dict_size as usize), expected, finished: false, failed: false }) }
+    pub fn new(inner: R, props: Properties, expected: Option<u64>) -> Result<Self> {
+        let rc = RangeDecoder::new(inner)?;
+        if !rc.starts_clean() {
+            return Err(unclean_start());
+        }
+        Ok(LzmaDecoder { rc, core: LzmaCore::new(props), window: Window::new(props.dict_size as usize), expected, finished: false, failed: false })
+    }
+
+    fn step(&mut self) -> Result<()> {
+        let produced = self.window.total();
+        let limit = match self.expected {
+            Some(want) if produced >= want => {
+                self.core.close(&mut self.rc, &mut self.window)?;
+                self.finished = true;
+                return Ok(());
+            }
+            Some(want) => want.min(produced + OUT_CHUNK as u64),
+            None => produced + OUT_CHUNK as u64,
+        };
+
+        if self.core.decode(&mut self.rc, &mut self.window, limit, self.expected.unwrap_or(u64::MAX))? == Stop::Marker {
+            if let Some(want) = self.expected
+                && self.window.total() != want
+            {
+                return Err(Error::malformed(format!("lzma stream ends after {} bytes, short of the {want} it declares", self.window.total())));
+            }
+            self.finished = true;
+        }
+        Ok(())
+    }
 
     /// The dictionary the stream declares, in bytes.
     ///
@@ -307,23 +363,9 @@ impl<R: Read> Read for LzmaDecoder<R> {
 
         while self.window.pending() == 0 && !self.finished {
             self.window.drain();
-
-            let limit = match self.expected {
-                Some(want) if self.window.total() >= want => {
-                    self.finished = true;
-                    break;
-                }
-                Some(want) => want.min(self.window.total() + OUT_CHUNK as u64),
-                None => self.window.total() + OUT_CHUNK as u64,
-            };
-
-            match self.core.decode(&mut self.rc, &mut self.window, limit, self.expected.unwrap_or(u64::MAX)) {
-                Ok(Stop::Marker) => self.finished = true,
-                Ok(Stop::Limit) => {}
-                Err(error) => {
-                    self.failed = true;
-                    return Err(error.into());
-                }
+            if let Err(error) = self.step() {
+                self.failed = true;
+                return Err(error.into());
             }
         }
 

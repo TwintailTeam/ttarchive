@@ -133,6 +133,10 @@ impl<R: Read> Lzma2Decoder<R> {
         let mut section = (&mut self.inner).take(packed);
         let spare = std::mem::take(&mut self.spare);
         let mut rc = RangeDecoder::with_buffer(&mut section, spare)?;
+        if !rc.starts_clean() {
+            self.spare = rc.into_buffer();
+            return Err(Error::malformed("lzma2 chunk does not open with the zero byte every range coder writes first"));
+        }
         let core = self.core.as_mut().expect("core was just created");
 
         let outcome = core.decode(&mut rc, &mut self.window, limit, limit);

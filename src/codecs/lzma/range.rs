@@ -25,6 +25,7 @@ pub(crate) struct RangeDecoder<R> {
     exhausted: bool,
     synthetic: usize,
     failure: Option<std::io::Error>,
+    lead: u8,
 }
 
 impl<R: Read> RangeDecoder<R> {
@@ -36,7 +37,7 @@ impl<R: Read> RangeDecoder<R> {
 
         let data = if buffer.len() == IN_BUF { buffer } else { vec![0u8; IN_BUF].into_boxed_slice() };
 
-        Ok(RangeDecoder { inner, data, pos: 0, filled: 0, total: 0, range: u32::MAX, code: u32::from_be_bytes([header[1], header[2], header[3], header[4]]), exhausted: false, synthetic: 0, failure: None })
+        Ok(RangeDecoder { inner, data, pos: 0, filled: 0, total: 0, range: u32::MAX, code: u32::from_be_bytes([header[1], header[2], header[3], header[4]]), exhausted: false, synthetic: 0, failure: None, lead: header[0] })
     }
 
     pub(crate) fn into_buffer(self) -> Box<[u8]> { self.data }
@@ -56,6 +57,13 @@ impl<R: Read> RangeDecoder<R> {
             None => Error::malformed("lzma stream ends before the data it encodes"),
         }
     }
+
+    /// Whether the stream opened with the zero byte every range encoder
+    /// writes first.
+    ///
+    /// The byte carries no data, so a decoder can run without looking at it,
+    /// but xz and 7-Zip both refuse a stream that starts with anything else.
+    pub(crate) fn starts_clean(&self) -> bool { self.lead == 0 }
 
     /// Whether the coder has come to rest on the last byte of its input.
     ///
@@ -140,6 +148,8 @@ impl<R: Read> Hot<'_, R> {
 
     #[inline(always)]
     pub(crate) fn is_starved(&self) -> bool { self.rc.is_starved() }
+
+    pub(crate) fn is_settled(&self) -> bool { self.code == 0 }
 
     pub(crate) fn starvation(&mut self) -> Error { self.rc.starvation() }
 
