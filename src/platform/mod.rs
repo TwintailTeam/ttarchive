@@ -31,6 +31,8 @@ pub mod mode {
     pub const S_IFCHR: u32 = 0o020_000;
     pub const S_IFBLK: u32 = 0o060_000;
     pub const S_IFSOCK: u32 = 0o140_000;
+    pub const S_ISUID: u32 = 0o4000;
+    pub const S_ISGID: u32 = 0o2000;
     pub const PERM_MASK: u32 = 0o7777;
 
     pub const DEFAULT_FILE: u32 = 0o644;

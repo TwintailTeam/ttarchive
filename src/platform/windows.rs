@@ -109,6 +109,8 @@ pub fn create_symlink(target: &str, path: &Path) -> Result<()> {
     })
 }
 
+pub fn apply_permissions_without(path: &Path, meta: &EntryMeta, _withheld: u32) -> Result<()> { apply_permissions(path, meta) }
+
 pub fn apply_permissions(path: &Path, meta: &EntryMeta) -> Result<()> {
     if meta.kind == EntryKind::Symlink {
         return Ok(());

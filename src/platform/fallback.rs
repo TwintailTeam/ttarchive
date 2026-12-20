@@ -29,6 +29,8 @@ pub fn create_symlink(_target: &str, _path: &Path) -> Result<()> { Err(Error::Un
 
 pub fn apply_permissions(_path: &Path, _meta: &EntryMeta) -> Result<()> { Ok(()) }
 
+pub fn apply_permissions_without(_path: &Path, _meta: &EntryMeta, _withheld: u32) -> Result<()> { Ok(()) }
+
 pub fn apply_owner(_path: &Path, _meta: &EntryMeta, uid: Option<u32>, gid: Option<u32>) -> Result<bool> { Ok(uid.is_none() && gid.is_none()) }
 
 pub fn apply_times(path: &Path, meta: &EntryMeta) -> Result<()> {

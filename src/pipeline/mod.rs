@@ -14,7 +14,7 @@ use crate::codecs::Level;
 use crate::crypto::{Encryption, Password};
 use crate::platform::accounts::Accounts;
 use crate::platform::policy::NamePolicy;
-use crate::platform::{EntryMeta, sys};
+use crate::platform::{EntryMeta, mode, sys};
 use crate::utils::error::Result;
 
 /// What to do about an entry that would write outside the destination.
@@ -96,11 +96,16 @@ pub struct ExtractOptions {
 
     /// Restore the permissions the archive recorded. On by default.
     ///
-    /// On Unix that means the mode bits, setuid, setgid and sticky included; on
-    /// Windows, the read-only attribute. Directories are done last, once
-    /// everything inside them is written, so a directory recorded read-only
-    /// can still be filled. Symbolic links keep the permissions the system
-    /// gives them.
+    /// On Unix that means the mode bits; on Windows, the read-only attribute.
+    /// Directories are done last, once everything inside them is written, so
+    /// a directory recorded read-only can still be filled. Symbolic links
+    /// keep the permissions the system gives them.
+    ///
+    /// The setuid and setgid bits lend a program its owner's rights, so they
+    /// are restored only together with the owner they were recorded for:
+    /// setuid when [`ExtractOptions::ownership`] gave the file its recorded
+    /// user, setgid when it gave it its recorded group. Otherwise they are
+    /// dropped, as `tar` does for anyone but root.
     ///
     /// When this is off, extracted files get the system's default permissions.
     pub preserve_permissions: bool,
@@ -324,17 +329,25 @@ impl Restore {
     pub(crate) fn anything(&self) -> bool { self.permissions || self.timestamps || self.ownership != Ownership::Ignore }
 
     pub(crate) fn apply(&self, path: &Path, meta: &EntryMeta) -> Result<()> {
+        let mut withheld = mode::S_ISUID | mode::S_ISGID;
         if self.ownership != Ownership::Ignore {
             let (uid, gid) = self.owner(meta);
             if !sys::apply_owner(path, meta, uid, gid)? {
                 self.refused.fetch_add(1, Ordering::Relaxed);
+            } else {
+                if uid.is_some() {
+                    withheld &= !mode::S_ISUID;
+                }
+                if gid.is_some() {
+                    withheld &= !mode::S_ISGID;
+                }
             }
         }
         if self.timestamps {
             sys::apply_times(path, meta)?;
         }
         if self.permissions {
-            sys::apply_permissions(path, meta)?;
+            sys::apply_permissions_without(path, meta, withheld)?;
         }
         Ok(())
     }

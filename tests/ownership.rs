@@ -340,3 +340,27 @@ fn every_format_that_records_an_owner_carries_it_back() {
         }
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn setuid_and_setgid_are_dropped_unless_the_recorded_owner_is_given_back() {
+    use unix::*;
+
+    let me = me();
+    let dir = TempDir::new("owner-setuid-dropped");
+    let archive = dir.join("setuid.tar");
+    write_tar(&archive, &[("tool", with_mode(owned(EntryMeta::file(), 0, 0, Some("root"), Some("root")), 0o6755), b"#!/bin/sh\n", ""), ("shared/", with_mode(owned(EntryMeta::directory(), 0, 0, Some("root"), Some("root")), 0o3775), b"", ""), ("mine", with_mode(owned(EntryMeta::file(), me.uid, me.gid, None, None), 0o6755), b"#!/bin/sh\n", "")]);
+
+    let plain = dir.join("plain");
+    Archive::new(&archive).extract_to(&plain).unwrap();
+    assert_eq!(mode_of(&plain.join("tool")), 0o755, "a root-owned setuid program arrived setuid to the extracting user");
+    assert_eq!(mode_of(&plain.join("shared")), 0o1775, "setgid should go, the sticky bit and the rest should stay");
+    assert_eq!(mode_of(&plain.join("mine")), 0o755, "the bits belong to the recorded owner, who was not asked for");
+
+    let by_number = dir.join("by-number");
+    Archive::new(&archive).set_ownership(Ownership::Ids).extract_to(&by_number).unwrap();
+    assert_eq!(mode_of(&by_number.join("mine")), 0o6755, "the recorded owner was given back, so the bits stand");
+    if !running_as_root() {
+        assert_eq!(mode_of(&by_number.join("tool")), 0o755, "the owner was refused, so the bits must go too");
+    }
+}

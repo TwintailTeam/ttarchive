@@ -51,11 +51,13 @@ pub fn create_symlink(target: &str, path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn apply_permissions(path: &Path, meta: &EntryMeta) -> Result<()> {
+pub fn apply_permissions(path: &Path, meta: &EntryMeta) -> Result<()> { apply_permissions_without(path, meta, 0) }
+
+pub fn apply_permissions_without(path: &Path, meta: &EntryMeta, withheld: u32) -> Result<()> {
     if meta.kind == EntryKind::Symlink {
         return Ok(());
     }
-    let perms = fs::Permissions::from_mode(meta.effective_mode());
+    let perms = fs::Permissions::from_mode(meta.effective_mode() & !withheld);
     fs::set_permissions(path, perms)?;
     Ok(())
 }
