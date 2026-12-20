@@ -3,6 +3,7 @@ use crate::utils::error::{Error, Result};
 
 pub const MIN_TABLE_LOG: u32 = 5;
 pub const MAX_TABLE_LOG: u32 = 9;
+pub const MAX_OFFSET_TABLE_LOG: u32 = 8;
 pub const MAX_WEIGHT_TABLE_LOG: u32 = 6;
 
 #[derive(Debug, Clone, Copy, Default)]

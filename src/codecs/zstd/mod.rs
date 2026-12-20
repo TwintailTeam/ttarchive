@@ -462,8 +462,14 @@ fn parse_compressed_literals_header(body: &[u8], format: u8) -> Result<(usize, u
 fn decode_literal_stream(data: &[u8], table: &huffman::Table, out: &mut [u8]) -> Result<()> {
     let mut bits = bits::BackwardBits::new(data)?;
     table.decode_into(&mut bits, out);
+    if !bits.is_finished() {
+        return Err(unspent_literals());
+    }
     Ok(())
 }
+
+#[cold]
+fn unspent_literals() -> Error { Error::malformed("zstd literal stream does not end where its literals do") }
 
 fn decode_four_literal_streams(data: &[u8], table: &huffman::Table, out: &mut [u8]) -> Result<()> {
     let count = out.len();
@@ -516,6 +522,10 @@ fn decode_four_literal_streams(data: &[u8], table: &huffman::Table, out: &mut [u
 
     for slot in &mut tail[shared..last] {
         *slot = decoder.next(&mut readers[3]);
+    }
+
+    if readers.iter().any(|reader| !reader.is_finished()) {
+        return Err(unspent_literals());
     }
 
     Ok(())

@@ -50,25 +50,29 @@ impl Mode {
 struct TableSpec {
     default: &'static [i32],
     default_log: u32,
+    max_log: u32,
     max_symbol: usize,
     what: &'static str,
 }
 
-const LITERAL_LENGTH_SPEC: TableSpec = TableSpec { default: &DEFAULT_LITERAL_LENGTH, default_log: DEFAULT_LITERAL_LENGTH_LOG, max_symbol: MAX_LITERAL_LENGTH_SYMBOL, what: "literal length" };
-const OFFSET_SPEC: TableSpec = TableSpec { default: &DEFAULT_OFFSET, default_log: DEFAULT_OFFSET_LOG, max_symbol: MAX_OFFSET_SYMBOL, what: "offset" };
-const MATCH_LENGTH_SPEC: TableSpec = TableSpec { default: &DEFAULT_MATCH_LENGTH, default_log: DEFAULT_MATCH_LENGTH_LOG, max_symbol: MAX_MATCH_LENGTH_SYMBOL, what: "match length" };
+const LITERAL_LENGTH_SPEC: TableSpec = TableSpec { default: &DEFAULT_LITERAL_LENGTH, default_log: DEFAULT_LITERAL_LENGTH_LOG, max_log: fse::MAX_TABLE_LOG, max_symbol: MAX_LITERAL_LENGTH_SYMBOL, what: "literal length" };
+const OFFSET_SPEC: TableSpec = TableSpec { default: &DEFAULT_OFFSET, default_log: DEFAULT_OFFSET_LOG, max_log: fse::MAX_OFFSET_TABLE_LOG, max_symbol: MAX_OFFSET_SYMBOL, what: "offset" };
+const MATCH_LENGTH_SPEC: TableSpec = TableSpec { default: &DEFAULT_MATCH_LENGTH, default_log: DEFAULT_MATCH_LENGTH_LOG, max_log: fse::MAX_TABLE_LOG, max_symbol: MAX_MATCH_LENGTH_SYMBOL, what: "match length" };
 
 fn take_table(mode: Mode, data: &[u8], offset: &mut usize, kept: &mut Option<Table>, spec: &TableSpec) -> Result<()> {
-    let TableSpec { default, default_log, max_symbol, what } = *spec;
+    let TableSpec { default, default_log, max_log, max_symbol, what } = *spec;
     match mode {
         Mode::Predefined => *kept = Some(Table::from_counts(default, default_log)?),
         Mode::Rle => {
             let symbol = *data.get(*offset).ok_or_else(|| Error::malformed(format!("zstd {what} RLE table has no symbol")))?;
+            if symbol as usize > max_symbol {
+                return Err(Error::malformed(format!("zstd {what} RLE table repeats symbol {symbol}, past the {max_symbol} the format defines")));
+            }
             *offset += 1;
             *kept = Some(Table::single(symbol));
         }
         Mode::Compressed => {
-            let (table, used) = Table::parse(&data[*offset..], fse::MAX_TABLE_LOG, max_symbol)?;
+            let (table, used) = Table::parse(&data[*offset..], max_log, max_symbol)?;
             *offset += used;
             *kept = Some(table);
         }
@@ -95,6 +99,9 @@ pub(crate) fn execute(data: &[u8], literals: &[u8], target: &mut Target<'_>, tab
     let (count, mut offset) = sequence_count(data)?;
 
     if count == 0 {
+        if offset != data.len() {
+            return Err(Error::malformed("zstd block has bytes after a sequences section that declares no sequences"));
+        }
         out.extend(literals);
         return Ok(());
     }
@@ -156,6 +163,10 @@ pub(crate) fn execute(data: &[u8], literals: &[u8], target: &mut Target<'_>, tab
             match_state.advance(match_table, &mut bits);
             offset_state.advance(offset_table, &mut bits);
         }
+    }
+
+    if !bits.is_finished() {
+        return Err(Error::malformed("zstd sequence bitstream does not end where its sequences do"));
     }
 
     let rest = &literals[literal_pos..];

@@ -4,6 +4,7 @@ use crate::utils::error::{Error, Result};
 
 const MAX_BITS: u32 = 11;
 const SYMBOLS: usize = 256;
+const MAX_WEIGHTS: usize = SYMBOLS - 1;
 
 pub(crate) struct Table {
     entries: Vec<u16>,
@@ -26,6 +27,11 @@ impl Table {
 
         let mut weights = weights.to_vec();
         weights.push((u32::BITS - gap.leading_zeros()) as u8);
+
+        if weights.iter().filter(|&&w| w == 1).count() < 2 {
+            return Err(Error::malformed("zstd huffman weights give no two symbols the longest code"));
+        }
+
         Self::from_complete(&weights)
     }
 
@@ -100,9 +106,16 @@ impl Table {
 
         let mut even = State::new(&table, &mut bits);
         let mut odd = State::new(&table, &mut bits);
+        if bits.is_exhausted() {
+            return Err(Error::malformed("zstd huffman weight stream is too short to start its two states"));
+        }
 
         let mut weights = Vec::with_capacity(SYMBOLS);
         loop {
+            if weights.len() + 2 > MAX_WEIGHTS {
+                return Err(Error::malformed("zstd huffman description describes more than 256 symbols"));
+            }
+
             weights.push(even.symbol(&table));
             even.advance(&table, &mut bits);
             if bits.is_exhausted() {
@@ -110,15 +123,15 @@ impl Table {
                 break;
             }
 
+            if weights.len() + 2 > MAX_WEIGHTS {
+                return Err(Error::malformed("zstd huffman description describes more than 256 symbols"));
+            }
+
             weights.push(odd.symbol(&table));
             odd.advance(&table, &mut bits);
             if bits.is_exhausted() {
                 weights.push(even.symbol(&table));
                 break;
-            }
-
-            if weights.len() > SYMBOLS {
-                return Err(Error::malformed("zstd huffman description describes more than 256 symbols"));
             }
         }
 

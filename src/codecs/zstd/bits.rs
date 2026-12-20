@@ -47,6 +47,12 @@ impl<'a> BackwardBits<'a> {
 
     pub fn is_exhausted(&self) -> bool { self.overrun }
 
+    /// Whether every bit was read and none was asked for past the start.
+    ///
+    /// A stream is written to be read down to its first bit and no further, so
+    /// anything else means the stream and its reader disagree about the data.
+    pub fn is_finished(&self) -> bool { !self.overrun && self.held == 0 && self.next == 0 }
+
     #[inline]
     pub fn peek(&mut self, count: u32) -> u64 {
         if self.held >= count {
