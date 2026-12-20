@@ -423,6 +423,9 @@ fn a_windows_reparse_point_is_passed_over_rather_than_written_as_its_own_buffer(
     assert_eq!(fs::read(out.join("src/ordinary.txt")).unwrap(), b"plain bytes");
 }
 
+// Reads back through the link, so it needs a system that makes one for any
+// user; the other tests of links here are held to the same.
+#[cfg(unix)]
 #[test]
 fn a_reparse_point_with_a_unix_mode_is_still_read_as_the_link_it_describes() {
     use ttarchive::sevenz::spec::attribute;

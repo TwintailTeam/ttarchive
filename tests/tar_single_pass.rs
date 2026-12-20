@@ -46,7 +46,7 @@ fn tree(root: &Path) -> BTreeMap<String, String> {
         let Ok(listing) = std::fs::read_dir(&dir) else { continue };
         for entry in listing {
             let path = entry.unwrap().path();
-            let name = path.strip_prefix(root).unwrap().to_string_lossy().into_owned();
+            let name = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
             let found = std::fs::symlink_metadata(&path).unwrap();
             if found.is_symlink() {
                 out.insert(name, format!("link to {}", std::fs::read_link(&path).unwrap().display()));
@@ -106,6 +106,9 @@ fn both_ways(label: &str, archive: &Path, options: &ExtractOptions, prepare: imp
 
 fn defaults() -> ExtractOptions { ExtractOptions::default() }
 
+// Counts the link among what is on disk, and only Unix promises an ordinary
+// user that a link asked for is a link made.
+#[cfg(unix)]
 #[test]
 fn an_ordinary_tree_comes_out_the_same_either_way() {
     let dir = TempDir::new("single-pass-tree");
@@ -179,6 +182,9 @@ fn files_already_in_the_destination_are_treated_the_same_either_way() {
     }
 }
 
+// The planned way finds a link by looking for it on disk, so this too needs
+// links that are really made.
+#[cfg(unix)]
 #[test]
 fn unsafe_entries_are_refused_or_skipped_the_same_either_way() {
     let dir = TempDir::new("single-pass-unsafe");

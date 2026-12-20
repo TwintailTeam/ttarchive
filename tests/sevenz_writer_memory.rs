@@ -1,5 +1,7 @@
 // Alone in its file: it reads the process's peak memory, which any other
-// test running beside it would raise.
+// test running beside it would raise. Only Linux says what that peak was.
+#![cfg(target_os = "linux")]
+
 mod common;
 
 use std::io::Read;
@@ -31,7 +33,6 @@ impl Read for Noise {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn writing_a_folder_far_larger_than_any_buffer_does_not_hold_it() {
     fn peak_kib() -> u64 { std::fs::read_to_string("/proc/self/status").ok().and_then(|status| status.lines().find_map(|line| line.strip_prefix("VmHWM:")).and_then(|value| value.trim().trim_end_matches("kB").trim().parse().ok())).unwrap_or(0) }
