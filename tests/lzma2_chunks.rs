@@ -1,5 +1,6 @@
 mod common;
 
+use std::io::Read;
 use std::path::Path;
 
 use ttarchive::Error;
@@ -93,6 +94,36 @@ fn an_lzma2_chunk_cut_short_by_its_own_header_is_refused() {
     clipped[at + 4] = declared as u8;
 
     assert!(lzma2::decompress(&clipped, prop, 0).is_err(), "a chunk one byte short of its data should not decode");
+}
+
+#[test]
+fn a_failed_lzma2_reader_stays_failed() {
+    let data = common::compressible(300_000);
+    let (stream, prop) = packed(&data);
+    let cut = &stream[..stream.len() - 1];
+
+    let mut reader = lzma2::Lzma2Decoder::new(cut, lzma2::dictionary_size(prop).unwrap());
+    let mut sink = Vec::new();
+    assert!(reader.read_to_end(&mut sink).is_err());
+
+    let mut more = [0u8; 64];
+    assert!(reader.read(&mut more).is_err(), "a reader that reported an error should not go on to report a clean end");
+}
+
+#[test]
+fn a_failed_lzma_reader_stays_failed() {
+    use ttarchive::codecs::lzma;
+
+    let data = common::compressible(300_000);
+    let stream = lzma::alone::compress(&data, 16).unwrap();
+    let cut = &stream[..stream.len() / 2];
+
+    let mut reader = lzma::alone::reader(cut).unwrap();
+    let mut sink = Vec::new();
+    assert!(reader.read_to_end(&mut sink).is_err(), "half a stream should not decode");
+
+    let mut more = [0u8; 64];
+    assert!(reader.read(&mut more).is_err(), "a reader that reported an error should not go on to hand out what it had decoded");
 }
 
 #[test]

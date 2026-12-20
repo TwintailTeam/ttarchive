@@ -32,11 +32,12 @@ pub struct Lzma2Decoder<R> {
     started: bool,
     after_stored: bool,
     finished: bool,
+    failed: bool,
     spare: Box<[u8]>,
 }
 
 impl<R: Read> Lzma2Decoder<R> {
-    pub fn new(inner: R, dict_size: u32) -> Self { Lzma2Decoder { inner, core: None, window: Window::new(dict_size as usize), props: None, dict_size, started: false, after_stored: false, finished: false, spare: Vec::new().into_boxed_slice() } }
+    pub fn new(inner: R, dict_size: u32) -> Self { Lzma2Decoder { inner, core: None, window: Window::new(dict_size as usize), props: None, dict_size, started: false, after_stored: false, finished: false, failed: false, spare: Vec::new().into_boxed_slice() } }
 
     pub fn into_inner(self) -> R { self.inner }
 
@@ -147,9 +148,15 @@ impl<R: Read> Read for Lzma2Decoder<R> {
         if buf.is_empty() {
             return Ok(0);
         }
+        if self.failed {
+            return Err(Error::malformed("the lzma2 stream already failed and cannot be read further").into());
+        }
         while self.window.pending() == 0 && !self.finished {
             self.window.drain();
-            self.chunk()?;
+            if let Err(error) = self.chunk() {
+                self.failed = true;
+                return Err(error.into());
+            }
         }
         Ok(self.window.take(buf))
     }

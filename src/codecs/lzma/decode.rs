@@ -282,6 +282,7 @@ pub struct LzmaDecoder<R> {
     window: Window,
     expected: Option<u64>,
     finished: bool,
+    failed: bool,
 }
 
 impl<R: Read> LzmaDecoder<R> {
@@ -289,13 +290,17 @@ impl<R: Read> LzmaDecoder<R> {
 
     pub fn into_parts(self) -> (R, Vec<u8>) { self.rc.into_parts() }
 
-    pub fn new(inner: R, props: Properties, expected: Option<u64>) -> Result<Self> { Ok(LzmaDecoder { rc: RangeDecoder::new(inner)?, core: LzmaCore::new(props), window: Window::new(props.dict_size as usize), expected, finished: false }) }
+    pub fn new(inner: R, props: Properties, expected: Option<u64>) -> Result<Self> { Ok(LzmaDecoder { rc: RangeDecoder::new(inner)?, core: LzmaCore::new(props), window: Window::new(props.dict_size as usize), expected, finished: false, failed: false }) }
 }
 
 impl<R: Read> Read for LzmaDecoder<R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         if buf.is_empty() {
             return Ok(0);
+        }
+
+        if self.failed {
+            return Err(Error::malformed("the lzma stream already failed and cannot be read further").into());
         }
 
         while self.window.pending() == 0 && !self.finished {
@@ -310,8 +315,13 @@ impl<R: Read> Read for LzmaDecoder<R> {
                 None => self.window.total() + OUT_CHUNK as u64,
             };
 
-            if self.core.decode(&mut self.rc, &mut self.window, limit, self.expected.unwrap_or(u64::MAX))? == Stop::Marker {
-                self.finished = true;
+            match self.core.decode(&mut self.rc, &mut self.window, limit, self.expected.unwrap_or(u64::MAX)) {
+                Ok(Stop::Marker) => self.finished = true,
+                Ok(Stop::Limit) => {}
+                Err(error) => {
+                    self.failed = true;
+                    return Err(error.into());
+                }
             }
         }
 
