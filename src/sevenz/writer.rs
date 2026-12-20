@@ -1,11 +1,15 @@
 use std::io::{Read, Seek, SeekFrom, Write};
+use std::sync::{Arc, Mutex};
 
-use crate::codecs::Level;
 use crate::codecs::bcj;
+use crate::codecs::bzip2::Bzip2Encoder;
+use crate::codecs::deflate::DeflateEncoder;
+use crate::codecs::{Encoder, Level};
 use crate::codecs::lzma::Properties;
 use crate::codecs::lzma::encode::dictionary_at;
 use crate::codecs::lzma::lzma2::{self, dictionary_code};
 use crate::crypto::Password;
+use crate::crypto::aes::BLOCK_SIZE;
 use crate::crypto::sevenz_aes;
 use crate::sevenz::number::{put_bits, put_defined_bits, put_number};
 use crate::sevenz::spec;
@@ -115,12 +119,12 @@ impl Filter {
         }
     }
 
-    fn apply(self, data: &mut [u8]) -> Result<()> {
+    fn converter(self) -> Result<bcj::Converter> {
         match self {
-            Filter::Delta(_) => bcj::encode(bcj::DELTA, &self.properties(), data),
-            Filter::Branch(branch) => bcj::encode(branch.xz_filter_id(), &[], data),
-            Filter::Swap2 => bcj::encode(bcj::SWAP2, &[], data),
-            Filter::Swap4 => bcj::encode(bcj::SWAP4, &[], data),
+            Filter::Delta(_) => bcj::Converter::encode(bcj::DELTA, &self.properties()),
+            Filter::Branch(branch) => bcj::Converter::encode(branch.xz_filter_id(), &[]),
+            Filter::Swap2 => bcj::Converter::encode(bcj::SWAP2, &[]),
+            Filter::Swap4 => bcj::Converter::encode(bcj::SWAP4, &[]),
         }
     }
 }
@@ -130,42 +134,110 @@ struct CoderSpec {
     properties: Vec<u8>,
 }
 
-enum Packer {
-    Lzma2(Box<lzma2::Writer<Vec<u8>>>),
-    Held { held: Vec<u8>, packing: Packing, level: Level, filter: Option<Filter>, hint: usize },
+/// Where a folder's coders leave what they have packed until the writer
+/// collects it.
+///
+/// An encoder owns the thing it writes to, and the archive belongs to the
+/// writer, so the two meet here: the encoder fills it during a push and the
+/// writer empties it straight after. It never holds more than one push
+/// produced.
+#[derive(Clone, Default)]
+struct Tap(Arc<Mutex<Vec<u8>>>);
+
+impl Tap {
+    fn take(&self) -> Vec<u8> { std::mem::take(&mut *self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())) }
+}
+
+impl Write for Tap {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+}
+
+enum Stage {
+    Copy(Tap),
+    Lzma2(Box<lzma2::Writer<Tap>>),
+    Deflate(Box<DeflateEncoder<Tap>>),
+    Bzip2(Box<Bzip2Encoder<Tap>>),
+    Finished,
+}
+
+impl Stage {
+    fn push(&mut self, bytes: &[u8]) -> Result<()> {
+        match self {
+            Stage::Copy(tap) => tap.write_all(bytes)?,
+            Stage::Lzma2(writer) => writer.push(bytes)?,
+            Stage::Deflate(encoder) => encoder.write_all(bytes)?,
+            Stage::Bzip2(encoder) => encoder.write_all(bytes)?,
+            Stage::Finished => return Err(Error::malformed("internal: the folder was already finished")),
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> Result<()> {
+        match self {
+            Stage::Copy(_) | Stage::Finished => {}
+            Stage::Lzma2(writer) => drop(writer.finish()?),
+            Stage::Deflate(encoder) => drop(Encoder::finish(encoder)?),
+            Stage::Bzip2(encoder) => drop(Encoder::finish(encoder)?),
+        }
+        Ok(())
+    }
+}
+
+/// How much is gathered before a filter is run over it. A filter converts
+/// whole instructions, so it is handed enough at a time to find them.
+const FILTER_CHUNK: usize = 64 * 1024;
+
+struct Filtering {
+    converter: bcj::Converter,
+    pending: Vec<u8>,
+}
+
+/// A folder's coders, fed as the data arrives.
+///
+/// Nothing here grows with the folder: the filter keeps one chunk, the
+/// encoder its dictionary, and the tap what one push packed to.
+struct Packer {
+    stage: Stage,
+    filter: Option<Filtering>,
+    tap: Tap,
 }
 
 impl Packer {
     fn push(&mut self, bytes: &[u8]) -> Result<()> {
-        match self {
-            Packer::Lzma2(writer) => writer.push(bytes),
-            Packer::Held { held, .. } => {
-                held.extend_from_slice(bytes);
-                Ok(())
-            }
+        let Some(filtering) = &mut self.filter else { return self.stage.push(bytes) };
+
+        filtering.pending.extend_from_slice(bytes);
+        if filtering.pending.len() >= FILTER_CHUNK {
+            let done = filtering.converter.convert(&mut filtering.pending, false)?;
+            self.stage.push(&filtering.pending[..done])?;
+            filtering.pending.drain(..done);
         }
+        Ok(())
     }
 
-    fn finish(self) -> Result<Vec<u8>> {
-        match self {
-            Packer::Lzma2(writer) => writer.finish(),
-            Packer::Held { mut held, packing, level, filter, hint } => {
-                if let Some(filter) = filter {
-                    filter.apply(&mut held)?;
-                }
-
-                match packing {
-                    Packing::Deflate => Ok(crate::codecs::deflate::compress(&held, level)),
-                    Packing::Bzip2 => crate::codecs::bzip2::compress(&held, level.bzip2_block_size()),
-                    Packing::Lzma2 => {
-                        let props = Properties { lc: 3, lp: 0, pb: 2, dict_size: dictionary_at(hint, level) };
-                        lzma2::compress(&held, props, level.search_depth())
-                    }
-                    Packing::Copy => Ok(held),
-                }
-            }
+    fn finish(&mut self) -> Result<()> {
+        if let Some(mut filtering) = self.filter.take() {
+            let done = filtering.converter.convert(&mut filtering.pending, true)?;
+            self.stage.push(&filtering.pending[..done])?;
         }
+        std::mem::replace(&mut self.stage, Stage::Finished).finish()
     }
+}
+
+/// The encryption of a folder as it is written.
+struct Sealing {
+    cipher: sevenz_aes::CbcEncrypt,
+    carry: Vec<u8>,
+    properties: Vec<u8>,
+}
+
+impl OpenFolder {
+    fn writer_output(&self) -> Vec<u8> { self.writer.tap.take() }
 }
 
 struct FolderRecord {
@@ -190,6 +262,9 @@ struct OpenFolder {
     coders: Vec<CoderSpec>,
     unpack_size: u64,
     substreams: Vec<(u64, u32)>,
+    sealing: Option<Sealing>,
+    packed: u64,
+    stored: u64,
 }
 
 pub struct SevenZWriter<W: Write + Seek> {
@@ -231,8 +306,12 @@ impl<W: Write + Seek> SevenZWriter<W> {
             return Ok(());
         }
 
-        let folder = self.begin(data.len() as u64)?;
-        folder.writer.push(data)?;
+        self.begin(data.len() as u64)?;
+        for piece in data.chunks(COPY_BUF) {
+            self.push(piece)?;
+        }
+
+        let folder = self.open.as_mut().ok_or_else(|| Error::malformed("internal: no folder to write into"))?;
         folder.unpack_size += data.len() as u64;
         folder.substreams.push((data.len() as u64, crate::utils::crc32::checksum(data)));
 
@@ -246,7 +325,7 @@ impl<W: Write + Seek> SevenZWriter<W> {
             return Ok(());
         }
 
-        let folder = self.begin(size)?;
+        self.begin(size)?;
         let mut buffer = vec![0u8; COPY_BUF];
         let mut crc = Crc32::new();
         let mut done = 0u64;
@@ -257,7 +336,7 @@ impl<W: Write + Seek> SevenZWriter<W> {
             if got == 0 {
                 break;
             }
-            folder.writer.push(&buffer[..got])?;
+            self.push(&buffer[..got])?;
             crc.update(&buffer[..got]);
             done += got as u64;
         }
@@ -267,6 +346,7 @@ impl<W: Write + Seek> SevenZWriter<W> {
             return Ok(());
         }
 
+        let folder = self.open.as_mut().ok_or_else(|| Error::malformed("internal: no folder to write into"))?;
         folder.unpack_size += done;
         folder.substreams.push((done, crc.finish()));
         self.record(item, true, false);
@@ -277,43 +357,92 @@ impl<W: Write + Seek> SevenZWriter<W> {
 
     fn record(&mut self, item: &Item, has_stream: bool, is_empty_file: bool) { self.files.push(FileRecord { name: item.name.clone(), has_stream, is_empty_file, is_anti: false, mtime: item.mtime, mtime_nanos: item.mtime_nanos, attributes: item.attributes }); }
 
-    fn begin(&mut self, size: u64) -> Result<&mut OpenFolder> {
+    fn begin(&mut self, size: u64) -> Result<()> {
         let block = self.options.block_size.unwrap_or(0);
         if self.open.as_ref().is_some_and(|open| open.unpack_size >= block) {
             self.close_folder()?;
         }
 
         if self.open.is_none() {
-            let (writer, coders) = self.packer(self.folder_hint(size));
-            self.open = Some(OpenFolder { writer, coders, unpack_size: 0, substreams: Vec::new() });
+            let (writer, coders) = self.packer(self.folder_hint(size))?;
+            let sealing = match &self.keys {
+                None => None,
+                Some((keys, salt)) => {
+                    let properties = sevenz_aes::Properties::with_salt(DEFAULT_CYCLES, salt.clone());
+                    let key = keys.key(&properties);
+                    let cipher = sevenz_aes::CbcEncrypt::new(&key, properties.iv).ok_or_else(|| Error::malformed("internal: the 7zAES key is not an AES key"))?;
+                    Some(Sealing { cipher, carry: Vec::new(), properties: properties.to_bytes() })
+                }
+            };
+            self.open = Some(OpenFolder { writer, coders, unpack_size: 0, substreams: Vec::new(), sealing, packed: 0, stored: 0 });
         }
-
-        self.open.as_mut().ok_or_else(|| Error::malformed("internal: no folder to write into"))
+        Ok(())
     }
 
-    fn packer(&self, hint: usize) -> (Packer, Vec<CoderSpec>) {
-        let packing = if self.options.level == Level::None { Packing::Copy } else { self.options.packing };
-        let filter = self.options.filter;
+    /// Feed the open folder, and write out whatever its coders packed.
+    fn push(&mut self, bytes: &[u8]) -> Result<()> {
+        let folder = self.open.as_mut().ok_or_else(|| Error::malformed("internal: no folder to write into"))?;
+        folder.writer.push(bytes)?;
+        self.collect(false)
+    }
 
-        let (writer, packer_coder) = match packing {
-            Packing::Lzma2 if filter.is_none() => {
-                let dictionary = dictionary_at(hint, self.options.level);
-                let props = Properties { lc: 3, lp: 0, pb: 2, dict_size: dictionary };
-                let writer = lzma2::Writer::new(Vec::new(), props, self.options.level.search_depth(), hint);
-                (Packer::Lzma2(Box::new(writer)), CoderSpec { id: packing.id(), properties: vec![dictionary_code(dictionary)] })
+    /// Move what the coders have packed so far into the archive.
+    ///
+    /// An encrypted folder is written in whole cipher blocks; what does not
+    /// fill one waits for more, and at the end is padded with zeros, which
+    /// is how 7z ends an encrypted stream.
+    fn collect(&mut self, last: bool) -> Result<()> {
+        let Some(folder) = &mut self.open else { return Ok(()) };
+
+        let mut packed = folder.writer_output();
+        folder.packed += packed.len() as u64;
+
+        if let Some(sealing) = &mut folder.sealing {
+            sealing.carry.append(&mut packed);
+            let mut whole = sealing.carry.len() / BLOCK_SIZE * BLOCK_SIZE;
+            if last && (whole < sealing.carry.len() || folder.packed == 0) {
+                whole += BLOCK_SIZE;
+                sealing.carry.resize(whole, 0);
             }
+
+            sealing.cipher.apply(&mut sealing.carry[..whole]);
+            packed = sealing.carry.drain(..whole).collect();
+        }
+
+        if !packed.is_empty() {
+            self.out.write_all(&packed)?;
+            folder.stored += packed.len() as u64;
+            self.position += packed.len() as u64;
+        }
+        Ok(())
+    }
+
+    fn packer(&self, hint: usize) -> Result<(Packer, Vec<CoderSpec>)> {
+        let packing = if self.options.level == Level::None { Packing::Copy } else { self.options.packing };
+        let level = self.options.level;
+        let tap = Tap::default();
+
+        let (stage, properties) = match packing {
+            Packing::Copy => (Stage::Copy(tap.clone()), Vec::new()),
+            Packing::Deflate => (Stage::Deflate(Box::new(DeflateEncoder::new(tap.clone(), level))), Vec::new()),
+            Packing::Bzip2 => (Stage::Bzip2(Box::new(Bzip2Encoder::new(tap.clone(), level.bzip2_block_size()))), Vec::new()),
             Packing::Lzma2 => {
-                let properties = vec![dictionary_code(dictionary_at(hint, self.options.level))];
-                (Packer::Held { held: Vec::new(), packing, level: self.options.level, filter, hint }, CoderSpec { id: packing.id(), properties })
+                let dictionary = dictionary_at(hint, level);
+                let props = Properties { lc: 3, lp: 0, pb: 2, dict_size: dictionary };
+                (Stage::Lzma2(Box::new(lzma2::Writer::new(tap.clone(), props, level.search_depth(), hint))), vec![dictionary_code(dictionary)])
             }
-            _ => (Packer::Held { held: Vec::new(), packing, level: self.options.level, filter, hint }, CoderSpec { id: packing.id(), properties: Vec::new() }),
         };
 
-        let mut coders = vec![packer_coder];
-        if let Some(filter) = filter {
-            coders.push(CoderSpec { id: filter.id(), properties: filter.properties() });
-        }
-        (writer, coders)
+        let mut coders = vec![CoderSpec { id: packing.id(), properties }];
+        let filter = match self.options.filter {
+            None => None,
+            Some(filter) => {
+                coders.push(CoderSpec { id: filter.id(), properties: filter.properties() });
+                Some(Filtering { converter: filter.converter()?, pending: Vec::with_capacity(FILTER_CHUNK) })
+            }
+        };
+
+        Ok((Packer { stage, filter, tap }, coders))
     }
 
     fn folder_hint(&self, first: u64) -> usize {
@@ -322,25 +451,23 @@ impl<W: Write + Seek> SevenZWriter<W> {
     }
 
     fn close_folder(&mut self) -> Result<()> {
-        let Some(open) = self.open.take() else { return Ok(()) };
-        if open.substreams.is_empty() {
+        let Some(folder) = self.open.as_mut().filter(|open| !open.substreams.is_empty()) else {
+            self.open = None;
             return Ok(());
-        }
+        };
 
-        let compressed = open.writer.finish()?;
-        let (stored, aes) = self.seal(compressed)?;
+        folder.writer.finish()?;
+        self.collect(true)?;
 
-        self.out.write_all(&stored)?;
-        self.position += stored.len() as u64;
-
+        let open = self.open.take().ok_or_else(|| Error::malformed("internal: no folder to write into"))?;
         let mut coders = open.coders;
         let mut sizes = vec![open.unpack_size; coders.len()];
-        if let Some((properties, plain)) = aes {
-            coders.insert(0, CoderSpec { id: AES_ID, properties });
-            sizes.insert(0, plain);
+        if let Some(sealing) = open.sealing {
+            coders.insert(0, CoderSpec { id: AES_ID, properties: sealing.properties });
+            sizes.insert(0, open.packed);
         }
 
-        self.folders.push(FolderRecord { coders, sizes, packed_size: stored.len() as u64, substreams: open.substreams });
+        self.folders.push(FolderRecord { coders, sizes, packed_size: open.stored, substreams: open.substreams });
         Ok(())
     }
 
