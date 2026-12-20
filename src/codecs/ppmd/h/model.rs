@@ -135,7 +135,7 @@ impl<R: Read> Ppmd7<R> {
     #[inline]
     fn set_u8(&mut self, at: u32, v: u8) { self.base[at as usize] = v; }
     #[inline]
-    fn u16_at(&self, at: u32) -> u16 { u16::from_le_bytes([self.base[at as usize], self.base[at as usize + 1]]) }
+    fn u16_at(&self, at: u32) -> u16 { u16::from_le_bytes(self.base[at as usize..at as usize + 2].try_into().expect("two bytes")) }
     #[inline]
     fn set_u16(&mut self, at: u32, v: u16) { self.base[at as usize..at as usize + 2].copy_from_slice(&v.to_le_bytes()); }
     #[inline]
@@ -171,11 +171,15 @@ impl<R: Read> Ppmd7<R> {
     #[inline]
     fn set_freq(&mut self, s: u32, v: u32) { self.set_u8(s + 1, v as u8); }
     #[inline]
-    fn successor(&self, s: u32) -> u32 { self.u16_at(s + 2) as u32 | ((self.u16_at(s + 4) as u32) << 16) }
+    fn successor(&self, s: u32) -> u32 { self.u32_at(s + 2) }
     #[inline]
-    fn set_successor(&mut self, s: u32, v: u32) {
-        self.set_u16(s + 2, v as u16);
-        self.set_u16(s + 4, (v >> 16) as u16);
+    fn set_successor(&mut self, s: u32, v: u32) { self.set_u32(s + 2, v); }
+
+    /// The state for `sym` among the `count` that start at `stats`.
+    #[inline]
+    fn find_state(&self, stats: u32, count: u32, sym: u8) -> Option<u32> {
+        let states = &self.base[stats as usize..stats as usize + count as usize * 6];
+        states.chunks_exact(6).position(|state| state[0] == sym).map(|index| stats + index as u32 * 6)
     }
 
     #[inline]
@@ -186,9 +190,11 @@ impl<R: Read> Ppmd7<R> {
 
     #[inline]
     fn swap_states(&mut self, a: u32, b: u32) {
-        for i in 0..6 {
-            self.base.swap((a + i) as usize, (b + i) as usize);
-        }
+        let (a, b) = (a as usize, b as usize);
+        let first: [u8; 6] = self.base[a..a + 6].try_into().expect("six bytes");
+        let second: [u8; 6] = self.base[b..b + 6].try_into().expect("six bytes");
+        self.base[a..a + 6].copy_from_slice(&second);
+        self.base[b..b + 6].copy_from_slice(&first);
     }
 
     fn copy_units(&mut self, dest: u32, src: u32, nu: u32) {
@@ -437,15 +443,8 @@ impl<R: Read> Ppmd7<R> {
             c = self.suffix(c);
             let s = if self.num_stats(c) != 1 {
                 let sym = self.sym(self.found_state);
-                let mut t = self.stats(c);
-                let end = t + self.num_stats(c) * 6;
-                while t != end && self.sym(t) != sym {
-                    t += 6;
-                }
-                if t == end {
-                    return 0;
-                }
-                t
+                let Some(found) = self.find_state(self.stats(c), self.num_stats(c), sym) else { return 0 };
+                found
             } else {
                 self.one_state(c)
             };
@@ -470,14 +469,7 @@ impl<R: Read> Ppmd7<R> {
         let up_freq = if self.num_stats(c) == 1 {
             self.freq(self.one_state(c))
         } else {
-            let mut s = self.stats(c);
-            let end = s + self.num_stats(c) * 6;
-            while s != end && self.sym(s) != up_symbol {
-                s += 6;
-            }
-            if s == end {
-                return 0;
-            }
+            let Some(s) = self.find_state(self.stats(c), self.num_stats(c), up_symbol) else { return 0 };
 
             let Some(cf) = self.freq(s).checked_sub(1) else { return 0 };
             let Some(s0) = self.summ_freq(c).checked_sub(self.num_stats(c)).and_then(|rest| rest.checked_sub(cf)) else { return 0 };
@@ -534,9 +526,14 @@ impl<R: Read> Ppmd7<R> {
             } else {
                 let mut s = self.stats(c);
                 if self.sym(s) != f_symbol {
-                    while self.sym(s) != f_symbol {
-                        s += 6;
-                    }
+                    // A context holds every symbol of the longer ones built
+                    // on it, so the symbol is there. A model in which it is
+                    // not has lost its way and starts over.
+                    let Some(found) = self.find_state(s, self.num_stats(c), f_symbol) else {
+                        self.restart();
+                        return;
+                    };
+                    s = found;
                     if self.freq(s) >= self.freq(s - 6) {
                         self.swap_states(s, s - 6);
                         s -= 6;
@@ -792,12 +789,13 @@ impl<R: Read> Ppmd7<R> {
 
     fn update1(&mut self) {
         let s = self.found_state;
-        self.set_freq(s, self.freq(s) + 4);
+        let freq = self.freq(s) + 4;
+        self.set_freq(s, freq);
         self.set_summ_freq(self.min_context, self.summ_freq(self.min_context) + 4);
-        if self.freq(s) > self.freq(s - 6) {
+        if freq > self.freq(s - 6) {
             self.swap_states(s, s - 6);
             self.found_state = s - 6;
-            if self.freq(s - 6) > MAX_FREQ {
+            if freq > MAX_FREQ {
                 self.rescale();
             }
         }
@@ -807,11 +805,13 @@ impl<R: Read> Ppmd7<R> {
     fn update1_0(&mut self) {
         let s = self.found_state;
         let mc = self.min_context;
-        self.prev_success = u32::from(2 * self.freq(s) > self.summ_freq(mc));
+        let freq = self.freq(s);
+        let summ_freq = self.summ_freq(mc);
+        self.prev_success = u32::from(2 * freq > summ_freq);
         self.run_length += self.prev_success as i32;
-        self.set_summ_freq(mc, self.summ_freq(mc) + 4);
-        self.set_freq(s, self.freq(s) + 4);
-        if self.freq(s) > MAX_FREQ {
+        self.set_summ_freq(mc, summ_freq + 4);
+        self.set_freq(s, freq + 4);
+        if freq + 4 > MAX_FREQ {
             self.rescale();
         }
         self.next_context();
@@ -828,9 +828,10 @@ impl<R: Read> Ppmd7<R> {
 
     fn update2(&mut self) {
         let s = self.found_state;
-        self.set_freq(s, self.freq(s) + 4);
+        let freq = self.freq(s) + 4;
+        self.set_freq(s, freq);
         self.set_summ_freq(self.min_context, self.summ_freq(self.min_context) + 4);
-        if self.freq(s) > MAX_FREQ {
+        if freq > MAX_FREQ {
             self.rescale();
         }
         self.run_length = self.init_rl;
@@ -856,43 +857,48 @@ impl<R: Read> Ppmd7<R> {
     pub(crate) fn at_end(&mut self) -> std::io::Result<bool> { self.rc.at_end() }
 
     pub(crate) fn decode_symbol(&mut self) -> i32 {
-        let mut char_mask = [0u8; 256];
+        // Which symbols have not been ruled out yet, 0xFF for each that has
+        // not. Only a symbol the context could not code needs it, so it is
+        // not set up until then.
+        let mut char_mask;
 
-        if self.num_stats(self.min_context) != 1 {
-            let mut s = self.stats(self.min_context);
-            let summ_freq = self.summ_freq(self.min_context);
+        let mc = self.min_context;
+        let ns = self.num_stats(mc);
+
+        if ns != 1 {
+            let stats = self.stats(mc);
+            let summ_freq = self.summ_freq(mc);
 
             let count = self.rc.threshold(summ_freq);
             let hi_cnt = count;
 
-            let mut count = count.wrapping_sub(self.freq(s));
+            // One slice over the context's states, so the search below is
+            // checked against the arena once and not once a field.
+            let states = &self.base[stats as usize..stats as usize + ns as usize * 6];
+
+            let first = states[1] as u32;
+            let mut count = count.wrapping_sub(first);
             if (count as i32) < 0 {
-                let freq = self.freq(s);
-                self.rc.decode(0, freq);
-                self.found_state = s;
-                let sym = self.sym(s);
+                let sym = states[0];
+                self.rc.decode(0, first);
+                self.found_state = stats;
                 self.update1_0();
                 return sym as i32;
             }
 
             self.prev_success = 0;
-            let mut i = self.num_stats(self.min_context) - 1;
-            let mut found = false;
-            while i > 0 {
-                s += 6;
-                count = count.wrapping_sub(self.freq(s));
+            let mut found = None;
+            for (index, state) in states.chunks_exact(6).enumerate().skip(1) {
+                count = count.wrapping_sub(state[1] as u32);
                 if (count as i32) < 0 {
-                    found = true;
+                    found = Some((index as u32, state[0], state[1] as u32));
                     break;
                 }
-                i -= 1;
             }
 
-            if found {
-                let freq = self.freq(s);
+            if let Some((index, sym, freq)) = found {
                 self.rc.decode(hi_cnt.wrapping_sub(count) - freq, freq);
-                self.found_state = s;
-                let sym = self.sym(s);
+                self.found_state = stats + index * 6;
                 self.update1();
                 return sym as i32;
             }
@@ -904,15 +910,12 @@ impl<R: Read> Ppmd7<R> {
             self.hi_bits_flag = self.hb2flag[self.sym(self.found_state) as usize] as u32;
             self.rc.decode(total, summ_freq - total);
 
-            char_mask.fill(0xFF);
-            let mut s2 = self.stats(self.min_context);
-            let end = s2 + self.num_stats(self.min_context) * 6;
-            while s2 != end {
-                char_mask[self.sym(s2) as usize] = 0;
-                s2 += 6;
+            char_mask = [0xFFu8; 256];
+            for state in self.base[stats as usize..stats as usize + ns as usize * 6].chunks_exact(6) {
+                char_mask[state[0] as usize] = 0;
             }
         } else {
-            let one = self.one_state(self.min_context);
+            let one = self.one_state(mc);
             let (row, column) = self.bin_summ_index();
             let pr = self.bin_summ[row][column] as u32;
             let mean = mean(pr);
@@ -929,7 +932,7 @@ impl<R: Read> Ppmd7<R> {
             self.bin_summ[row][column] = updated as u16;
             self.init_esc = EXP_ESCAPE[(updated >> 10) as usize] as u32;
 
-            char_mask.fill(0xFF);
+            char_mask = [0xFFu8; 256];
             char_mask[self.sym(one) as usize] = 0;
             self.prev_success = 0;
         }
@@ -940,35 +943,38 @@ impl<R: Read> Ppmd7<R> {
 
             loop {
                 self.order_fall += 1;
-                if self.suffix(mc) == 0 {
+                let suffix = self.suffix(mc);
+                if suffix == 0 {
                     return SYM_END;
                 }
-                mc = self.suffix(mc);
+                mc = suffix;
                 if self.num_stats(mc) != num_masked {
                     break;
                 }
             }
             self.min_context = mc;
 
-            let Some(wanted) = self.num_stats(mc).checked_sub(num_masked).filter(|wanted| *wanted > 0) else {
+            let ns = self.num_stats(mc);
+            let Some(wanted) = ns.checked_sub(num_masked).filter(|wanted| *wanted > 0) else {
                 return SYM_ERROR;
             };
 
-            let mut ps = [0u32; 256];
-            let mut found = 0usize;
-            let mut hi_cnt = 0u32;
-            let mut s = self.stats(mc);
-            let end = s + self.num_stats(mc) * 6;
-            while found != wanted as usize {
-                if s == end {
+            // Add up the symbols still open, without a branch on which they
+            // are: the mask is all ones for an open symbol and zero for one
+            // already ruled out.
+            let stats = self.stats(mc) as usize;
+            let mut len = ns as usize * 6;
+            let (mut hi_cnt, open) = open_states(&self.base[stats..stats + len], &char_mask);
+
+            // A context holds every symbol of the longer contexts that led
+            // here, so the open ones are exactly those it has beyond them.
+            // Should that ever not hold, the first of them are taken, as the
+            // decoder always has.
+            if open != wanted {
+                if open < wanted {
                     return SYM_ERROR;
                 }
-                if char_mask[self.sym(s) as usize] != 0 {
-                    hi_cnt += self.freq(s);
-                    ps[found] = s;
-                    found += 1;
-                }
-                s += 6;
+                (hi_cnt, len) = first_open(&self.base[stats..stats + len], &char_mask, wanted);
             }
 
             let (row, column, esc) = self.make_esc_freq(num_masked);
@@ -978,21 +984,19 @@ impl<R: Read> Ppmd7<R> {
 
             if count < hi_cnt {
                 let mut acc = 0u32;
-                let mut at = 0usize;
-                loop {
-                    acc += self.freq(ps[at]);
+                let mut picked = (0u32, 0u8, 0u32);
+                for (index, state) in self.base[stats..stats + len].chunks_exact(6).enumerate() {
+                    acc += state[1] as u32 & char_mask[state[0] as usize] as u32;
                     if acc > count {
+                        picked = (index as u32, state[0], state[1] as u32);
                         break;
                     }
-                    at += 1;
                 }
-                let s = ps[at];
-                let freq = self.freq(s);
+                let (index, sym, freq) = picked;
                 self.rc.decode(acc - freq, freq);
 
                 self.see_update(row, column);
-                self.found_state = s;
-                let sym = self.sym(s);
+                self.found_state = stats as u32 + index * 6;
                 self.update2();
                 return sym as i32;
             }
@@ -1003,11 +1007,53 @@ impl<R: Read> Ppmd7<R> {
             self.rc.decode(hi_cnt, freq_sum - hi_cnt);
             self.see_add(row, column, freq_sum);
 
-            for &state in ps.iter().take(found) {
-                char_mask[self.sym(state) as usize] = 0;
+            for state in self.base[stats..stats + len].chunks_exact(6) {
+                char_mask[state[0] as usize] = 0;
             }
         }
     }
+}
+
+/// The summed frequency of the states whose symbols are still open, and how
+/// many of them there are. Two states a turn: this loop is most of the work
+/// of decoding a symbol its context did not expect.
+#[inline]
+fn open_states(states: &[u8], char_mask: &[u8; 256]) -> (u32, u32) {
+    let mut hi_cnt = 0u32;
+    let mut masks = 0u32;
+
+    let mut pairs = states.chunks_exact(12);
+    for pair in &mut pairs {
+        let first = char_mask[pair[0] as usize] as u32;
+        let second = char_mask[pair[6] as usize] as u32;
+        hi_cnt += (pair[1] as u32 & first) + (pair[7] as u32 & second);
+        masks += first + second;
+    }
+    if let [sym, freq, ..] = pairs.remainder() {
+        let mask = char_mask[*sym as usize] as u32;
+        hi_cnt += *freq as u32 & mask;
+        masks += mask;
+    }
+
+    (hi_cnt, masks / 0xFF)
+}
+
+/// The summed frequency of the first `wanted` open states, and how many
+/// bytes of `states` hold them.
+#[cold]
+fn first_open(states: &[u8], char_mask: &[u8; 256], wanted: u32) -> (u32, usize) {
+    let mut hi_cnt = 0u32;
+    let mut open = 0u32;
+    for (index, state) in states.chunks_exact(6).enumerate() {
+        if char_mask[state[0] as usize] != 0 {
+            hi_cnt += state[1] as u32;
+            open += 1;
+            if open == wanted {
+                return (hi_cnt, (index + 1) * 6);
+            }
+        }
+    }
+    (hi_cnt, states.len())
 }
 
 #[inline]
