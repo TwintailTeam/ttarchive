@@ -384,7 +384,8 @@ fn a_tar_hard_link_to_a_file_behind_a_link_on_disk_is_refused_or_skipped_as_aske
     // Each archive names its file through a link that stands in the
     // destination before anything is extracted: directly, through a second
     // link, and below a real directory.
-    let cases: [(&str, &[(&str, &str)], &str); 3] = [
+    type Links = &'static [(&'static str, &'static str)];
+    let cases: [(&str, Links, &str); 3] = [
         ("direct", &[("link", "../outside")], "link/secret.txt"),
         ("chained", &[("first", "second"), ("second", "../outside")], "first/secret.txt"),
         ("deeper", &[("real/link", "../../outside")], "real/link/secret.txt"),
