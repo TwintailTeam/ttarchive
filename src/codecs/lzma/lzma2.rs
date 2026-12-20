@@ -376,6 +376,9 @@ pub(crate) fn pack_block(block: &[u8], props: Properties, depth: usize, expected
     writer.end_block()
 }
 
+/// The byte that closes an LZMA2 stream, after the last of its blocks.
+pub(crate) const END_OF_STREAM: u8 = CONTROL_END;
+
 /// An LZMA2 writer that cuts its input into blocks and packs several at
 /// once.
 ///

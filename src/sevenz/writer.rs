@@ -1,4 +1,6 @@
+use std::collections::VecDeque;
 use std::io::{Read, Seek, SeekFrom, Write};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use crate::codecs::bcj;
@@ -160,6 +162,7 @@ impl Write for Tap {
 enum Stage {
     Copy(Tap),
     Lzma2(Box<lzma2::Writer<Tap>>),
+    Blocks(Cutter),
     Deflate(Box<DeflateEncoder<Tap>>),
     Bzip2(Box<Bzip2Encoder<Tap>>),
     Finished,
@@ -170,6 +173,7 @@ impl Stage {
         match self {
             Stage::Copy(tap) => tap.write_all(bytes)?,
             Stage::Lzma2(writer) => writer.push(bytes)?,
+            Stage::Blocks(cutter) => cutter.push(bytes),
             Stage::Deflate(encoder) => encoder.write_all(bytes)?,
             Stage::Bzip2(encoder) => encoder.write_all(bytes)?,
             Stage::Finished => return Err(Error::malformed("internal: the folder was already finished")),
@@ -179,13 +183,63 @@ impl Stage {
 
     fn finish(self) -> Result<()> {
         match self {
-            Stage::Copy(_) | Stage::Finished => {}
+            Stage::Copy(_) | Stage::Blocks(_) | Stage::Finished => {}
             Stage::Lzma2(writer) => drop(writer.finish()?),
             Stage::Deflate(encoder) => drop(Encoder::finish(encoder)?),
             Stage::Bzip2(encoder) => drop(Encoder::finish(encoder)?),
         }
         Ok(())
     }
+}
+
+/// One block of a folder's data and how to pack it: the encoder's
+/// properties, its search depth, and the length its tables are sized for.
+type BlockJob = (Vec<u8>, Properties, usize, usize);
+
+/// A folder's data gathered into the blocks that LZMA2 packs side by side.
+///
+/// A block is given up only once there is data to follow it, so the last
+/// one, whatever its length, is still here when the folder is closed and
+/// can be marked as the last.
+struct Cutter {
+    block: usize,
+    filling: Vec<u8>,
+    full: Vec<Vec<u8>>,
+    props: Properties,
+    depth: usize,
+    expected: usize,
+}
+
+impl Cutter {
+    fn push(&mut self, mut bytes: &[u8]) {
+        while !bytes.is_empty() {
+            if self.filling.len() == self.block {
+                self.full.push(std::mem::take(&mut self.filling));
+            }
+
+            let take = bytes.len().min(self.block - self.filling.len());
+            self.filling.extend_from_slice(&bytes[..take]);
+            bytes = &bytes[take..];
+        }
+    }
+
+    fn job(&self, block: Vec<u8>) -> BlockJob { (block, self.props, self.depth, self.expected) }
+}
+
+/// The threads that pack blocks, shared by every folder of the archive,
+/// and the folders whose blocks they still hold.
+///
+/// A folder is closed, as far as its data goes, when its last block is
+/// handed over, and the next folder's blocks follow straight on, so the
+/// threads stay at work across the join. What they pack comes back in the
+/// order it went in. Each piece belongs to the oldest folder that is not
+/// yet whole, and the piece marked as a folder's last completes it.
+struct Shared {
+    crew: lzma2::Crew<BlockJob>,
+    /// For each block that is out, whether it is the last of its folder.
+    routes: VecDeque<bool>,
+    closing: VecDeque<OpenFolder>,
+    done: Vec<Vec<u8>>,
 }
 
 /// How much is gathered before a filter is run over it. A filter converts
@@ -220,12 +274,18 @@ impl Packer {
         Ok(())
     }
 
-    fn finish(&mut self) -> Result<()> {
+    /// Close the coders. Where the folder is packed in blocks, the cutter
+    /// that holds what is left of it is handed back.
+    fn finish(&mut self) -> Result<Option<Cutter>> {
         if let Some(mut filtering) = self.filter.take() {
             let done = filtering.converter.convert(&mut filtering.pending, true)?;
             self.stage.push(&filtering.pending[..done])?;
         }
-        std::mem::replace(&mut self.stage, Stage::Finished).finish()
+
+        match std::mem::replace(&mut self.stage, Stage::Finished) {
+            Stage::Blocks(cutter) => Ok(Some(cutter)),
+            stage => stage.finish().map(|()| None),
+        }
     }
 }
 
@@ -238,6 +298,46 @@ struct Sealing {
 
 impl OpenFolder {
     fn writer_output(&self) -> Vec<u8> { self.writer.tap.take() }
+
+    /// Write `packed`, which the folder's coders produced, to the archive.
+    ///
+    /// An encrypted folder is written in whole cipher blocks; what does not
+    /// fill one waits for more, and at the end is padded with zeros, which
+    /// is how 7z ends an encrypted stream.
+    fn store<W: Write>(&mut self, mut packed: Vec<u8>, last: bool, out: &mut W, position: &mut u64) -> Result<()> {
+        self.packed += packed.len() as u64;
+
+        if let Some(sealing) = &mut self.sealing {
+            sealing.carry.append(&mut packed);
+            let mut whole = sealing.carry.len() / BLOCK_SIZE * BLOCK_SIZE;
+            if last && (whole < sealing.carry.len() || self.packed == 0) {
+                whole += BLOCK_SIZE;
+                sealing.carry.resize(whole, 0);
+            }
+
+            sealing.cipher.apply(&mut sealing.carry[..whole]);
+            packed = sealing.carry.drain(..whole).collect();
+        }
+
+        if !packed.is_empty() {
+            out.write_all(&packed)?;
+            self.stored += packed.len() as u64;
+            *position += packed.len() as u64;
+        }
+        Ok(())
+    }
+
+    /// The folder as the header records it, once all of it is written.
+    fn record(self) -> FolderRecord {
+        let mut coders = self.coders;
+        let mut sizes = vec![self.unpack_size; coders.len()];
+        if let Some(sealing) = self.sealing {
+            coders.insert(0, CoderSpec { id: AES_ID, properties: sealing.properties });
+            sizes.insert(0, self.packed);
+        }
+
+        FolderRecord { coders, sizes, packed_size: self.stored, substreams: self.substreams }
+    }
 }
 
 struct FolderRecord {
@@ -275,6 +375,8 @@ pub struct SevenZWriter<W: Write + Seek> {
     files: Vec<FileRecord>,
     open: Option<OpenFolder>,
     keys: Option<(Arc<sevenz_aes::Keys>, Vec<u8>)>,
+    threads: usize,
+    shared: Option<Shared>,
 }
 
 /// What a writer's folders are packed with, to pack more of them elsewhere.
@@ -292,7 +394,11 @@ pub struct Seed {
 
 impl Seed {
     /// A writer that packs into memory, for [`SevenZWriter::absorb`].
-    pub fn writer(&self) -> SevenZWriter<std::io::Cursor<Vec<u8>>> { SevenZWriter { out: std::io::Cursor::new(Vec::new()), options: self.options.clone(), position: 0, folders: Vec::new(), files: Vec::new(), open: None, keys: self.keys.clone() } }
+    pub fn writer(&self) -> SevenZWriter<std::io::Cursor<Vec<u8>>> { self.writer_on(1) }
+
+    /// The same, packing each folder on up to `threads` threads; see
+    /// [`SevenZWriter::set_threads`].
+    pub fn writer_on(&self, threads: usize) -> SevenZWriter<std::io::Cursor<Vec<u8>>> { SevenZWriter { out: std::io::Cursor::new(Vec::new()), options: self.options.clone(), position: 0, folders: Vec::new(), files: Vec::new(), open: None, keys: self.keys.clone(), threads: threads.max(1), shared: None } }
 }
 
 /// Folders packed apart from the archive they are for, and their entries.
@@ -306,6 +412,7 @@ impl SevenZWriter<std::io::Cursor<Vec<u8>>> {
     /// Close what was packed in memory, ready to be added to an archive.
     pub fn into_fragment(mut self) -> Result<Fragment> {
         self.close_folder()?;
+        self.settle(true)?;
         Ok(Fragment { packed: self.out.into_inner(), folders: self.folders, files: self.files })
     }
 }
@@ -318,6 +425,7 @@ impl<W: Write + Seek> SevenZWriter<W> {
     /// far. The folder being written, if any, is closed first.
     pub fn absorb(&mut self, fragment: Fragment) -> Result<()> {
         self.close_folder()?;
+        self.settle(true)?;
         self.out.write_all(&fragment.packed)?;
         self.position += fragment.packed.len() as u64;
         self.folders.extend(fragment.folders);
@@ -345,8 +453,20 @@ impl<W: Write + Seek> SevenZWriter<W> {
         };
 
         out.write_all(&[0u8; spec::SIGNATURE_HEADER_LEN])?;
-        Ok(SevenZWriter { out, options, position: 0, folders: Vec::new(), files: Vec::new(), open: None, keys })
+        Ok(SevenZWriter { out, options, position: 0, folders: Vec::new(), files: Vec::new(), open: None, keys, threads: 1, shared: None })
     }
+
+    /// Pack with up to `threads` threads. Set this before anything is
+    /// added.
+    ///
+    /// Only LZMA2 has a use for them. Its data is cut into blocks of
+    /// [`lzma2::block_size`], each of which starts afresh, and the blocks
+    /// are packed side by side: those of one large file as much as those of
+    /// many folders. The archive is the same bytes whatever is asked for
+    /// here. Each thread at work holds a block, what it packs to and an
+    /// encoder, and as much again may be waiting to be written in order;
+    /// see [`lzma2::BlockWriter`].
+    pub fn set_threads(&mut self, threads: usize) { self.threads = threads.max(1); }
 
     pub fn add_directory(&mut self, item: &Item) { self.files.push(FileRecord { name: item.name.clone(), has_stream: false, is_empty_file: false, is_anti: false, mtime: item.mtime, mtime_nanos: item.mtime_nanos, attributes: item.attributes }); }
 
@@ -433,41 +553,46 @@ impl<W: Write + Seek> SevenZWriter<W> {
     fn push(&mut self, bytes: &[u8]) -> Result<()> {
         let folder = self.open.as_mut().ok_or_else(|| Error::malformed("internal: no folder to write into"))?;
         folder.writer.push(bytes)?;
-        self.collect(false)
-    }
 
-    /// Move what the coders have packed so far into the archive.
-    ///
-    /// An encrypted folder is written in whole cipher blocks; what does not
-    /// fill one waits for more, and at the end is padded with zeros, which
-    /// is how 7z ends an encrypted stream.
-    fn collect(&mut self, last: bool) -> Result<()> {
-        let Some(folder) = &mut self.open else { return Ok(()) };
-
-        let mut packed = folder.writer_output();
-        folder.packed += packed.len() as u64;
-
-        if let Some(sealing) = &mut folder.sealing {
-            sealing.carry.append(&mut packed);
-            let mut whole = sealing.carry.len() / BLOCK_SIZE * BLOCK_SIZE;
-            if last && (whole < sealing.carry.len() || folder.packed == 0) {
-                whole += BLOCK_SIZE;
-                sealing.carry.resize(whole, 0);
+        if let (Stage::Blocks(cutter), Some(shared)) = (&mut folder.writer.stage, &mut self.shared) {
+            for block in std::mem::take(&mut cutter.full) {
+                shared.routes.push_back(false);
+                shared.crew.hand_over(cutter.job(block), false, &mut shared.done)?;
             }
-
-            sealing.cipher.apply(&mut sealing.carry[..whole]);
-            packed = sealing.carry.drain(..whole).collect();
+            return self.settle(false);
         }
 
-        if !packed.is_empty() {
-            self.out.write_all(&packed)?;
-            folder.stored += packed.len() as u64;
-            self.position += packed.len() as u64;
+        let packed = folder.writer_output();
+        folder.store(packed, false, &mut self.out, &mut self.position)
+    }
+
+    /// Write what the block threads have finished, in order, and record
+    /// each folder whose last block that completes. With `all`, wait until
+    /// nothing is left with them.
+    fn settle(&mut self, all: bool) -> Result<()> {
+        let Some(shared) = &mut self.shared else { return Ok(()) };
+        if all {
+            shared.crew.wait(&mut shared.done)?;
+        }
+
+        for mut packed in std::mem::take(&mut shared.done) {
+            let last = shared.routes.pop_front().ok_or_else(|| Error::malformed("internal: a block came back that was never sent"))?;
+            let folder = shared.closing.front_mut().or(self.open.as_mut()).ok_or_else(|| Error::malformed("internal: a block came back for no folder"))?;
+
+            if last {
+                packed.push(lzma2::END_OF_STREAM);
+            }
+            folder.store(packed, last, &mut self.out, &mut self.position)?;
+
+            if last {
+                let whole = shared.closing.pop_front().ok_or_else(|| Error::malformed("internal: a folder ended that was not closed"))?;
+                self.folders.push(whole.record());
+            }
         }
         Ok(())
     }
 
-    fn packer(&self, hint: usize) -> Result<(Packer, Vec<CoderSpec>)> {
+    fn packer(&mut self, hint: usize) -> Result<(Packer, Vec<CoderSpec>)> {
         let packing = if self.options.level == Level::None { Packing::Copy } else { self.options.packing };
         let level = self.options.level;
         let tap = Tap::default();
@@ -479,7 +604,16 @@ impl<W: Write + Seek> SevenZWriter<W> {
             Packing::Lzma2 => {
                 let dictionary = dictionary_at(hint, level);
                 let props = Properties { lc: 3, lp: 0, pb: 2, dict_size: dictionary };
-                (Stage::Lzma2(Box::new(lzma2::Writer::new(tap.clone(), props, level.search_depth(), hint))), vec![dictionary_code(dictionary)])
+                let block = lzma2::block_size(dictionary);
+
+                let stage = if self.threads > 1 {
+                    let threads = self.threads;
+                    self.shared.get_or_insert_with(|| Shared { crew: lzma2::Crew::new(|(block, props, depth, expected): BlockJob, stop: &AtomicBool| lzma2::pack_block(&block, props, depth, expected, stop), threads), routes: VecDeque::new(), closing: VecDeque::new(), done: Vec::new() });
+                    Stage::Blocks(Cutter { block, filling: Vec::new(), full: Vec::new(), props, depth: level.search_depth(), expected: hint })
+                } else {
+                    Stage::Lzma2(Box::new(lzma2::Writer::new(tap.clone(), props, level.search_depth(), hint).in_blocks(block)))
+                };
+                (stage, vec![dictionary_code(dictionary)])
             }
         };
 
@@ -500,25 +634,33 @@ impl<W: Write + Seek> SevenZWriter<W> {
         first.max(self.options.block_size.unwrap_or(0)).min(ceiling) as usize
     }
 
+    /// End the open folder. One that is packed in blocks is not written out
+    /// by this: its last block is handed over and the folder set aside
+    /// until [`SevenZWriter::settle`] has all of it.
     fn close_folder(&mut self) -> Result<()> {
-        let Some(folder) = self.open.as_mut().filter(|open| !open.substreams.is_empty()) else {
-            self.open = None;
-            return Ok(());
-        };
+        let Some(mut folder) = self.open.take().filter(|open| !open.substreams.is_empty()) else { return Ok(()) };
 
-        folder.writer.finish()?;
-        self.collect(true)?;
+        match folder.writer.finish()? {
+            None => {
+                let packed = folder.writer_output();
+                folder.store(packed, true, &mut self.out, &mut self.position)?;
+                self.folders.push(folder.record());
+                Ok(())
+            }
+            Some(mut cutter) => {
+                let shared = self.shared.as_mut().ok_or_else(|| Error::malformed("internal: a folder in blocks with no threads to pack them"))?;
+                for block in std::mem::take(&mut cutter.full) {
+                    shared.routes.push_back(false);
+                    shared.crew.hand_over(cutter.job(block), false, &mut shared.done)?;
+                }
 
-        let open = self.open.take().ok_or_else(|| Error::malformed("internal: no folder to write into"))?;
-        let mut coders = open.coders;
-        let mut sizes = vec![open.unpack_size; coders.len()];
-        if let Some(sealing) = open.sealing {
-            coders.insert(0, CoderSpec { id: AES_ID, properties: sealing.properties });
-            sizes.insert(0, open.packed);
+                let rest = std::mem::take(&mut cutter.filling);
+                shared.routes.push_back(true);
+                shared.closing.push_back(folder);
+                shared.crew.hand_over(cutter.job(rest), false, &mut shared.done)?;
+                self.settle(false)
+            }
         }
-
-        self.folders.push(FolderRecord { coders, sizes, packed_size: open.stored, substreams: open.substreams });
-        Ok(())
     }
 
     fn seal(&self, compressed: Vec<u8>) -> Result<Sealed> {
@@ -534,6 +676,7 @@ impl<W: Write + Seek> SevenZWriter<W> {
 
     pub fn finish(mut self) -> Result<W> {
         self.close_folder()?;
+        self.settle(true)?;
 
         let mut header = self.header();
         let wants_encoding = self.options.encrypt_header || (self.options.compress_header && header.len() > MIN_COMPRESSED_HEADER);

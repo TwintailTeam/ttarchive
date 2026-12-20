@@ -222,8 +222,10 @@ pub struct CreateOptions {
     /// compressor's tables: up to about 128 MiB per thread, and 2 GiB in
     /// all. A raw `.tar.lzma` cannot be cut into pieces and uses one thread.
     ///
-    /// A 7z is packed a solid block of 64 MiB to a worker in the same way,
-    /// and a ZIP an entry, or a piece of a large one, to a worker.
+    /// A 7z packed with LZMA2 is cut into pieces in the same way, within its
+    /// solid blocks of 64 MiB and within one large file alike, to the same
+    /// limits; with another method it is a solid block to a worker. A ZIP
+    /// is an entry, or a piece of a large one, to a worker.
     pub threads: Option<usize>,
 
     /// A comment to store in the archive. ZIP only.

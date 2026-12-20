@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::codecs::Method;
+use crate::codecs::{Level, Method};
 use crate::crypto::{Encryption, Password};
 use crate::pipeline::entry::{Entry, EntryDetail, SevenZDetail};
 use crate::pipeline::layout::{self, Claim, Claims, Rejected, create_directory, should_write};
@@ -441,7 +441,7 @@ pub fn create<I: IntoIterator<Item = P>, P: AsRef<Path>>(archive: &Path, inputs:
         Some(size) => {
             let sink = BufWriter::with_capacity(COPY_BUF, VolumeSink::create(archive, size)?);
             let mut writer = SevenZWriter::new(sink, write_options(options, packing))?;
-            fill(&mut writer, &sources, options, &mut summary, reporter)?;
+            fill(&mut writer, &sources, options, packing, &mut summary, reporter)?;
 
             let paths = writer.finish()?.into_inner().map_err(|e| Error::Io(e.into_error()))?.finish()?;
             summary.volumes = paths.len() as u32;
@@ -451,7 +451,7 @@ pub fn create<I: IntoIterator<Item = P>, P: AsRef<Path>>(archive: &Path, inputs:
         None => {
             let out = BufWriter::with_capacity(COPY_BUF, crate::utils::io::create(archive)?);
             let mut writer = SevenZWriter::new(out, write_options(options, packing))?;
-            fill(&mut writer, &sources, options, &mut summary, reporter)?;
+            fill(&mut writer, &sources, options, packing, &mut summary, reporter)?;
 
             let finished = writer.finish()?.into_inner().map_err(|e| Error::Io(e.into_error()))?;
             summary.volumes = 1;
@@ -500,12 +500,37 @@ fn folder_runs(sources: &[create::Source]) -> Vec<(std::ops::Range<usize>, u64)>
     runs
 }
 
-fn fill<W: Write + Seek>(writer: &mut SevenZWriter<W>, sources: &[create::Source], options: &CreateOptions, summary: &mut CreateSummary, reporter: &Reporter) -> Result<()> {
-    let runs = folder_runs(sources);
-    let wanted = thread_count(options.threads, runs.len());
+/// How many threads may pack LZMA2 blocks at once, of the `threads` asked
+/// for, when the longest run of entries holds `longest` bytes.
+///
+/// A thread at work holds a block, what it packs to (counted as half, and
+/// as much may be waiting its turn to be written) and an encoder. A block
+/// is no longer than the run it is cut from.
+fn block_threads(threads: usize, level: Level, longest: u64) -> usize {
+    let dictionary = crate::codecs::lzma::encode::dictionary_at(DEFAULT_BLOCK_SIZE as usize, level);
+    let block = (crate::codecs::lzma::lzma2::block_size(dictionary) as u64).min(longest.max(1));
+    let each = block + block / 2 + crate::codecs::lzma::encode::encoder_memory(block.min(usize::MAX as u64) as usize, level) as u64;
 
-    // A worker keeps what its run packs to, which for data that will not
-    // compress is the run itself, and an encoder with its tables.
+    let budget = (threads as u64 * PACKING_PER_THREAD).clamp(512 << 20, PACKING_BUDGET_MAX);
+    ((budget / each).max(1) as usize).min(threads)
+}
+
+fn fill<W: Write + Seek>(writer: &mut SevenZWriter<W>, sources: &[create::Source], options: &CreateOptions, packing: Packing, summary: &mut CreateSummary, reporter: &Reporter) -> Result<()> {
+    let runs = folder_runs(sources);
+
+    // LZMA2 is packed in blocks, by threads the writer keeps for the whole
+    // archive: the entries are fed to it in order and it does the rest.
+    if packing == Packing::Lzma2 && options.level != Level::None {
+        let longest = runs.iter().map(|(_, held)| *held).max().unwrap_or(0);
+        writer.set_threads(block_threads(thread_count(options.threads, usize::MAX), options.level, longest));
+        return fill_in_order(writer, sources, summary, reporter);
+    }
+
+    // The other coders pack a folder on one thread, so it is whole folders
+    // that are packed side by side. A worker keeps what its run packs to,
+    // which for data that will not compress is the run itself, and an
+    // encoder with its tables.
+    let wanted = thread_count(options.threads, runs.len());
     let each = DEFAULT_BLOCK_SIZE + crate::codecs::lzma::encode::encoder_memory(usize::MAX, options.level) as u64;
     let budget = (wanted as u64 * PACKING_PER_THREAD).clamp(512 << 20, PACKING_BUDGET_MAX);
     let workers = ((budget / each).max(1) as usize).min(wanted);
