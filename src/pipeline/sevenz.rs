@@ -199,6 +199,20 @@ pub fn extract(archive: &Path, dest: &Path, options: &ExtractOptions, reporter: 
 
     let planned_links: policy::PlannedLinks = links.iter().map(|(slot, _)| root.join(&plan[*slot].path)).collect();
 
+    // What the archive holds where each link points, for a system that
+    // makes a link to a directory differently.
+    let mut shapes = policy::Shapes::where_links_have_kinds();
+    for item in &plan {
+        match item.kind {
+            EntryKind::Directory => shapes.directory(&item.path),
+            EntryKind::File => shapes.file(&item.path),
+            EntryKind::Symlink => {}
+        }
+    }
+    for (slot, link_target) in &links {
+        shapes.link(&plan[*slot].path, link_target);
+    }
+
     for (slot, link_target) in links {
         stopper.check()?;
         let item = &plan[slot];
@@ -222,7 +236,7 @@ pub fn extract(archive: &Path, dest: &Path, options: &ExtractOptions, reporter: 
             continue;
         }
 
-        sys::create_symlink(&link_target, &target_path)?;
+        sys::create_symlink_to(&link_target, &target_path, shapes.knows(&item.path, &link_target, &item.meta))?;
         restore.apply(&target_path, &item.meta)?;
         summary.symlinks += 1;
     }

@@ -105,6 +105,18 @@ pub fn extract(archive: &Path, dest: &Path, options: &ExtractOptions, reporter: 
 
         let planned_links: policy::PlannedLinks = plan.iter().filter(|p| p.kind == EntryKind::Symlink).map(|p| root.join(&p.path)).collect();
 
+        // What the archive holds where each link points, for a system that
+        // makes a link to a directory differently. A link's own target is
+        // known only once it is read, so a link is added as it is met.
+        let mut shapes = policy::Shapes::where_links_have_kinds();
+        for item in &plan {
+            match item.kind {
+                EntryKind::Directory => shapes.directory(&item.path),
+                EntryKind::File => shapes.file(&item.path),
+                EntryKind::Symlink => {}
+            }
+        }
+
         for item in plan.iter().filter(|p| p.kind == EntryKind::Symlink) {
             stopper.check()?;
             let target_path = root.join(&item.path);
@@ -114,6 +126,7 @@ pub fn extract(archive: &Path, dest: &Path, options: &ExtractOptions, reporter: 
             crate::zip::reader::read_range_within(&mut source, &item.range, &item.name, &mut link_bytes, reporter, &mut buffer, options.password.as_ref(), options.memory())?;
 
             let link_target = String::from_utf8_lossy(&link_bytes).into_owned();
+            shapes.link(&item.path, &link_target);
 
             reporter.finish_entry();
 
@@ -130,7 +143,7 @@ pub fn extract(archive: &Path, dest: &Path, options: &ExtractOptions, reporter: 
                 continue;
             }
 
-            sys::create_symlink(&link_target, &target_path)?;
+            sys::create_symlink_to(&link_target, &target_path, shapes.knows(&item.path, &link_target, &item.meta))?;
             restore.apply(&target_path, &item.meta)?;
             summary.symlinks += 1;
         }

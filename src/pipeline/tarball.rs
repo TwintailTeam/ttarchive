@@ -902,6 +902,20 @@ pub fn extract(archive: &Path, dest: &Path, wrapper: Wrapper, options: &ExtractO
 
     let planned_links: crate::platform::policy::PlannedLinks = planned.iter().filter(|(_, index)| found[*index].meta.kind == EntryKind::Symlink).map(|(relative, _)| root.join(relative)).collect();
 
+    // What the archive holds where each link points, for a system that
+    // makes a link to a directory differently. A link is made in its turn
+    // here, often before the directory it points at.
+    let mut shapes = crate::platform::policy::Shapes::where_links_have_kinds();
+    for (relative, index) in &planned {
+        let entry = &found[*index];
+        match entry.meta.kind {
+            _ if entry.kind == Kind::HardLink => shapes.file(relative),
+            EntryKind::Directory => shapes.directory(relative),
+            EntryKind::File => shapes.file(relative),
+            EntryKind::Symlink => shapes.link(relative, &entry.linkname),
+        }
+    }
+
     for (relative, index) in &planned {
         stopper.check()?;
         let entry = &found[*index];
@@ -955,7 +969,7 @@ pub fn extract(archive: &Path, dest: &Path, wrapper: Wrapper, options: &ExtractO
                     summary.skipped += 1;
                     continue;
                 }
-                sys::create_symlink(&entry.linkname, &target)?;
+                sys::create_symlink_to(&entry.linkname, &target, shapes.knows(relative, &entry.linkname, &entry.meta))?;
                 restore.apply(&target, &entry.meta)?;
                 summary.symlinks += 1;
             }
@@ -1087,6 +1101,10 @@ fn extract_in_passing<R: Read>(mut reader: TarReader<R>, root: &Path, strip: usi
     let mut claims = Claims::for_destination(root);
     let mut slots: Vec<Taken> = Vec::new();
 
+    // What the archive holds where each link points, for a system that
+    // makes a link to a directory differently.
+    let mut shapes = crate::platform::policy::Shapes::where_links_have_kinds();
+
     let mut symlinks: Vec<LaterLink> = Vec::new();
     let mut hardlinks: Vec<(usize, u32, std::path::PathBuf, std::path::PathBuf)> = Vec::new();
     let mut directories: Vec<(std::path::PathBuf, EntryMeta)> = Vec::new();
@@ -1133,6 +1151,12 @@ fn extract_in_passing<R: Read>(mut reader: TarReader<R>, root: &Path, strip: usi
         };
         let turn = slots[slot].turn;
         let target = root.join(&relative);
+
+        match entry.meta.kind {
+            EntryKind::Directory if entry.kind != Kind::HardLink => shapes.directory(&relative),
+            EntryKind::Symlink if entry.kind != Kind::HardLink => shapes.link(&relative, &entry.linkname),
+            _ => shapes.file(&relative),
+        }
 
         if entry.kind == Kind::HardLink {
             reporter.finish_entry();
@@ -1245,7 +1269,7 @@ fn extract_in_passing<R: Read>(mut reader: TarReader<R>, root: &Path, strip: usi
             summary.skipped += 1;
             continue;
         }
-        sys::create_symlink(&link.target, &target)?;
+        sys::create_symlink_to(&link.target, &target, shapes.knows(&link.relative, &link.target, &link.meta))?;
         restore.apply(&target, &link.meta)?;
         summary.symlinks += 1;
     }

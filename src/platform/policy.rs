@@ -179,3 +179,125 @@ pub fn crosses_link(root: &Path, relative: &Path) -> bool {
 }
 
 fn is_link(path: &Path, planned: &PlannedLinks) -> bool { planned.contains(path) || std::fs::symlink_metadata(path).is_ok_and(|md| md.file_type().is_symlink()) }
+
+/// What an archive holds at each of its paths, for telling what a link in
+/// it leads to before either is on disk.
+///
+/// Windows has two kinds of symbolic link, to a file and to a directory,
+/// and one made as the wrong kind does not work. Looking at what stands
+/// where the link points is no answer while an archive is being extracted:
+/// the directory may be an entry further on. The archive itself knows, and
+/// this is what it knows.
+#[derive(Debug, Default)]
+pub struct Shapes {
+    held: std::collections::HashMap<PathBuf, Shape>,
+    idle: bool,
+}
+
+#[derive(Debug)]
+enum Shape {
+    Directory,
+    File,
+    Link(String),
+}
+
+/// How many links a link may lead through before the answer is given up.
+const LINK_HOPS: usize = 16;
+
+impl Shapes {
+    pub fn new() -> Self { Self::default() }
+
+    /// Shapes that are kept only where the answer is needed: on Windows.
+    /// Elsewhere nothing is recorded and nothing is known.
+    pub fn where_links_have_kinds() -> Self { Shapes { held: std::collections::HashMap::new(), idle: !cfg!(windows) } }
+
+    /// The archive has a directory at `relative`.
+    pub fn directory(&mut self, relative: &Path) { self.put(relative, Shape::Directory) }
+
+    /// The archive has a file at `relative`.
+    pub fn file(&mut self, relative: &Path) { self.put(relative, Shape::File) }
+
+    /// The archive has a link at `relative`, pointing at `target`.
+    pub fn link(&mut self, relative: &Path, target: &str) { self.put(relative, Shape::Link(target.to_owned())) }
+
+    fn put(&mut self, relative: &Path, shape: Shape) {
+        if self.idle {
+            return;
+        }
+
+        // Whatever lies above an entry is a directory, stored or not.
+        let mut above = relative.parent();
+        while let Some(directory) = above.filter(|directory| !directory.as_os_str().is_empty()) {
+            if self.held.contains_key(directory) {
+                break;
+            }
+            self.held.insert(directory.to_path_buf(), Shape::Directory);
+            above = directory.parent();
+        }
+
+        self.held.insert(relative.to_path_buf(), shape);
+    }
+
+    /// Whether the link the archive stores at `link`, pointing at `target`,
+    /// leads to a directory: `Some` where the archive holds what it points
+    /// at, through however many of its own links, and `None` where it
+    /// points outside the archive or at nothing in it.
+    pub fn leads_to_directory(&self, link: &Path, target: &str) -> Option<bool> {
+        let mut at = self.follow(link, target)?;
+
+        for _ in 0..LINK_HOPS {
+            // The archive's own top is a directory, and is never an entry.
+            if at.as_os_str().is_empty() {
+                return Some(true);
+            }
+            match self.held.get(&at)? {
+                Shape::Directory => return Some(true),
+                Shape::File => return Some(false),
+                Shape::Link(onward) => at = self.follow(&at, onward)?,
+            }
+        }
+        None
+    }
+
+    /// What the archive knows of the link it stores at `link`, pointing at
+    /// `target` and described by `meta`: whether it is a link to a
+    /// directory, or nothing.
+    ///
+    /// What the archive holds where the link points comes first. Failing
+    /// that, what the link's own entry records: Windows archivers mark a
+    /// link to a directory with the directory attribute.
+    pub fn knows(&self, link: &Path, target: &str, meta: &crate::platform::EntryMeta) -> Option<bool> { self.leads_to_directory(link, target).or_else(|| recorded_as_directory(meta)) }
+
+    /// Where `target` leads from the directory `link` is in, as a path
+    /// within the archive, or `None` if it leads out of it.
+    fn follow(&self, link: &Path, target: &str) -> Option<PathBuf> {
+        if is_rooted(target) || has_drive_prefix(target) {
+            return None;
+        }
+
+        let mut at: Vec<&std::ffi::OsStr> = link.parent()?.components().map(|component| component.as_os_str()).collect();
+        for component in target.split(['/', '\\']).filter(|component| !matches!(*component, "" | ".")) {
+            if component == ".." {
+                at.pop()?;
+            } else {
+                at.push(std::ffi::OsStr::new(component));
+            }
+        }
+
+        Some(at.into_iter().collect())
+    }
+}
+
+/// What a link's entry records about what it points at: `Some(true)` where
+/// it carries the DOS directory attribute, and nothing otherwise, since an
+/// archiver that does not set the attribute for directories says nothing by
+/// leaving it off.
+pub fn recorded_as_directory(meta: &crate::platform::EntryMeta) -> Option<bool> { meta.dos_attrs.filter(|attributes| attributes & crate::platform::dos::DIRECTORY != 0).map(|_| true) }
+
+/// Whether a link is to be made as a link to a directory, on a system
+/// where that has to be said.
+///
+/// What the archive `knows` settles it: see [`Shapes::knows`]. Where it
+/// knows nothing, as of a link that points outside the archive, all there
+/// is to go by is whether a directory stands there on disk.
+pub fn directory_link(knows: Option<bool>, on_disk: bool) -> bool { knows.unwrap_or(on_disk) }
