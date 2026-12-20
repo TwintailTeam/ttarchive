@@ -28,26 +28,32 @@ fn inflates_zlib_output() {
     }
 }
 
+struct Trickle<'a> {
+    data: &'a [u8],
+    chunk: usize,
+}
+
+impl Read for Trickle<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.data.len().min(buf.len()).min(self.chunk);
+        buf[..n].copy_from_slice(&self.data[..n]);
+        self.data = &self.data[n..];
+        Ok(n)
+    }
+}
+
+fn trickled(data: &[u8], chunk: usize) -> std::io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    InflateReader::new(Trickle { data, chunk }).read_to_end(&mut out)?;
+    Ok(out)
+}
+
 #[test]
 fn inflates_with_tiny_reads() {
-    struct Trickle<'a> {
-        data: &'a [u8],
-        chunk: usize,
-    }
-    impl Read for Trickle<'_> {
-        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            let n = self.data.len().min(buf.len()).min(self.chunk);
-            buf[..n].copy_from_slice(&self.data[..n]);
-            self.data = &self.data[n..];
-            Ok(n)
-        }
-    }
-
     for name in ["text", "repeat_one", "mixed", "max_distance"] {
         let (raw, deflated) = read_case(name, "");
         for chunk in [1usize, 3, 7, 64] {
-            let mut out = Vec::new();
-            InflateReader::new(Trickle { data: &deflated, chunk }).read_to_end(&mut out).unwrap_or_else(|e| panic!("{name} chunk {chunk}: {e}"));
+            let out = trickled(&deflated, chunk).unwrap_or_else(|e| panic!("{name} chunk {chunk}: {e}"));
             assert_eq!(out, raw, "{name} chunk {chunk}");
         }
     }
@@ -437,6 +443,78 @@ fn incomplete_distance_sets_are_judged_the_way_zlib_judges_them() {
     assert_eq!(decompress(&edge("only_eob_no_dist.deflate"), 0).unwrap(), b"");
     assert_eq!(decompress(&edge("single_dist_len1.deflate"), 0).unwrap(), b"aaaa", "one distance code of one bit is the other legal incomplete set");
     assert!(decompress(&edge("single_dist_len2.deflate"), 0).is_err(), "a lone code of two bits is not a prefix code zlib accepts");
+}
+
+#[test]
+fn a_block_cannot_decode_through_the_tables_of_the_block_before() {
+    // Each stream has two blocks. The first brings a complete distance code;
+    // the second brings one code of one bit, or none. The decoder keeps its
+    // tables' storage from block to block, and what the first block left
+    // there must not answer for a code the second never defined.
+    assert_eq!(decompress(&edge("lone_dist_after_full_used.deflate"), 0).unwrap(), b"aaaaaaaaa", "the one code the second block has is usable");
+
+    for name in ["lone_dist_after_full_other_bit.deflate", "no_dist_after_full_match.deflate"] {
+        let stream = edge(name);
+        assert!(decompress(&stream, 0).is_err(), "{name}: zlib calls this an invalid distance code");
+        assert!(trickled(&stream, 1).is_err(), "{name}, a byte at a time");
+
+        // With input to spare after it, the bad code is met by the path that
+        // reads ahead rather than the one that minds the end of the input.
+        let mut padded = stream.clone();
+        padded.extend_from_slice(&[0u8; 64]);
+        assert!(decompress(&padded, 0).is_err(), "{name}, with bytes after it");
+    }
+}
+
+#[test]
+fn codes_too_long_for_one_lookup_decode_the_same_by_every_path() {
+    // Symbol counts that follow the Fibonacci numbers make the deepest
+    // Huffman tree there is, so the code lengths run up to the limit of 15
+    // and most symbols are found through a second table.
+    let mut counts = vec![1usize, 1];
+    while counts.len() < 26 {
+        counts.push(counts[counts.len() - 1] + counts[counts.len() - 2]);
+    }
+    let mut data: Vec<u8> = counts.iter().enumerate().flat_map(|(symbol, &count)| std::iter::repeat_n(b'A' + symbol as u8, count)).collect();
+    let order = noise(data.len() * 4, 5);
+    for i in (1..data.len()).rev() {
+        let pick = u32::from_le_bytes(order[i * 4..i * 4 + 4].try_into().unwrap()) as usize % (i + 1);
+        data.swap(i, pick);
+    }
+
+    for level in [Level::Fast, Level::Default] {
+        let packed = compress(&data, level);
+        assert_eq!(decompress(&packed, data.len()).unwrap(), data, "{level:?}");
+        for chunk in [1usize, 15, 16, 17, 4096] {
+            assert!(trickled(&packed, chunk).unwrap() == data, "{level:?}, read {chunk} bytes at a time");
+        }
+    }
+}
+
+#[test]
+fn a_stream_of_many_small_blocks_decodes() {
+    use ttarchive::codecs::deflate::compress_chunk;
+
+    // Blocks of every type and many sizes of table, one after another, as
+    // zlib writes them when it is flushed every few bytes.
+    let mut data = prose(40_000);
+    data.extend_from_slice(&noise(3_000, 3));
+    data.extend_from_slice(&base64_noise(6_000));
+    data.extend(std::iter::repeat_n(b'z', 5_000));
+    data.extend_from_slice(&prose(40_000));
+
+    for piece in [1usize, 5, 100, 1_000] {
+        let mut stream = Vec::new();
+        let mut start = 0;
+        while start < data.len() {
+            let end = (start + piece).min(data.len());
+            stream.extend_from_slice(&compress_chunk(&data[start..end], Level::Default, end == data.len()));
+            start = end;
+        }
+
+        assert!(decompress(&stream, data.len()).unwrap() == data, "pieces of {piece}");
+        assert!(trickled(&stream, 5).unwrap() == data, "pieces of {piece}, read five bytes at a time");
+    }
 }
 
 #[test]

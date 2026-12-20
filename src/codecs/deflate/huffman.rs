@@ -1,26 +1,76 @@
 use crate::utils::error::{Error, Result};
 
-pub(crate) const FAST_BITS: u32 = 10;
-
 pub(crate) const MAX_BITS: usize = 15;
 
-type Entry = u16;
+/// The most symbols any deflate alphabet has.
+const MAX_SYMBOLS: usize = 288;
 
-const SYMBOL_MASK: u16 = 0x0FFF;
+// A table entry is a `u32`. The low four bits say how many bits to consume;
+// the next four say what was decoded; bits 8 to 12 say how many extra bits
+// follow; the top half is the value: a literal byte, the base of a length or
+// distance, or where a subtable starts. An entry of zero is a code that was
+// never assigned.
+
+/// The entry is a literal byte.
+pub(crate) const LITERAL: u32 = 1 << 4;
+
+/// The entry is the base of a length or distance, with extra bits to add.
+pub(crate) const BASE: u32 = 1 << 5;
+
+/// The entry ends the block.
+pub(crate) const END: u32 = 1 << 6;
+
+/// The entry points at a subtable, for codes longer than the root is wide.
+const LINK: u32 = 1 << 7;
+
+const BITS_MASK: u32 = 0xf;
 
 #[inline]
-const fn entry(symbol: u16, length: u8) -> Entry { ((length as u16) << 12) | (symbol & SYMBOL_MASK) }
+pub(crate) const fn literal(byte: u8) -> u32 { LITERAL | (byte as u32) << 16 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct Decoder {
-    fast: Box<[Entry]>,
-    counts: [u16; MAX_BITS + 1],
-    symbols: Box<[u16]>,
-    complete: bool,
+#[inline]
+pub(crate) const fn base(value: u16, extra: u8) -> u32 { BASE | (extra as u32) << 8 | (value as u32) << 16 }
+
+/// A symbol that has a code but no meaning, such as literal/length 286.
+/// Decoding one is an error, and the entry keeps the symbol to say which.
+#[inline]
+pub(crate) const fn unusable(symbol: usize) -> u32 { (symbol as u32) << 16 }
+
+/// The value an entry carries: its byte, its base, or its unusable symbol.
+#[inline]
+pub(crate) const fn value(entry: u32) -> usize { (entry >> 16) as usize }
+
+/// How many extra bits follow a [`BASE`] entry.
+#[inline]
+pub(crate) const fn extra_bits(entry: u32) -> u32 { (entry >> 8) & 0x1f }
+
+/// Whether an entry that decodes to nothing usable at least had a code.
+#[inline]
+pub(crate) const fn was_assigned(entry: u32) -> bool { entry & BITS_MASK != 0 }
+
+/// A two-level decoding table for one canonical Huffman code.
+///
+/// The root is indexed by the next `root_bits` bits of input. A code no
+/// longer than that fills every slot its bits lead to, and decodes in one
+/// lookup. Longer codes share a root slot that links to a subtable indexed by
+/// the bits after. The table keeps its storage between blocks, so building
+/// one allocates nothing once it has grown to size.
+#[derive(Debug, Default)]
+pub(crate) struct Table {
+    entries: Vec<u32>,
+    root_bits: u32,
 }
 
-impl Decoder {
-    pub(crate) fn new(lengths: &[u8]) -> Result<Self> {
+impl Table {
+    /// Rebuild the table for the code these lengths describe, and say whether
+    /// the code is complete.
+    ///
+    /// `entry_for` gives the entry for a symbol, without its bit count. The
+    /// root is as wide as the longest code, up to `widest_root`: a block with
+    /// few symbols gets a small table that is quick to fill.
+    pub(crate) fn build(&mut self, lengths: &[u8], widest_root: u32, entry_for: impl Fn(usize) -> u32) -> Result<bool> {
+        debug_assert!(lengths.len() <= MAX_SYMBOLS);
+
         let mut counts = [0u16; MAX_BITS + 1];
         for &l in lengths {
             if l as usize > MAX_BITS {
@@ -48,83 +98,124 @@ impl Decoder {
         if left > 0 && total_codes != 0 && !lone_bit {
             return Err(Error::malformed("incomplete huffman code table"));
         }
+        let complete = left == 0;
+
+        let longest = (1..=MAX_BITS).rev().find(|&len| counts[len] != 0).unwrap_or(0);
+        let root = (longest as u32).clamp(1, widest_root);
 
         let mut offsets = [0u16; MAX_BITS + 2];
-        for (len, &count) in counts.iter().enumerate().take(MAX_BITS + 1).skip(1) {
-            offsets[len + 1] = offsets[len] + count;
+        for len in 1..=MAX_BITS {
+            offsets[len + 1] = offsets[len] + counts[len];
         }
-
-        let total = offsets[MAX_BITS + 1] as usize;
-        let mut symbols = vec![0u16; total].into_boxed_slice();
+        let mut sorted = [0u16; MAX_SYMBOLS];
         let mut next = offsets;
-        for (sym, &l) in lengths.iter().enumerate() {
+        for (symbol, &l) in lengths.iter().enumerate() {
             if l != 0 {
-                symbols[next[l as usize] as usize] = sym as u16;
+                sorted[next[l as usize] as usize] = symbol as u16;
                 next[l as usize] += 1;
             }
         }
 
-        let mut fast = vec![0 as Entry; 1 << FAST_BITS].into_boxed_slice();
+        // A complete code writes every slot, so what an earlier block left
+        // behind need not be cleared first.
+        if !complete {
+            self.entries.clear();
+        }
+        self.entries.resize(1 << root, 0);
+        self.root_bits = root;
+
+        // Codes are handed out in order of length, then of symbol, counting
+        // up. Deflate sends a code most significant bit first, so the bits
+        // arrive reversed, and a code of `len` bits owns every slot whose low
+        // `len` bits are that reversal.
         let mut code = 0u32;
         let mut index = 0usize;
-        for (len, &at_len) in counts.iter().enumerate().take(MAX_BITS + 1).skip(1) {
-            let count = at_len as usize;
-            if len as u32 <= FAST_BITS {
-                for i in 0..count {
-                    let sym = symbols[index + i];
-                    let reversed = reverse_bits(code + i as u32, len as u32);
-                    let e = entry(sym, len as u8);
-                    let stride = 1usize << len;
-                    let mut slot = reversed as usize;
-                    while slot < fast.len() {
-                        fast[slot] = e;
-                        slot += stride;
-                    }
+        for (len, &count) in counts.iter().enumerate().take(root as usize + 1).skip(1) {
+            for _ in 0..count {
+                let entry = entry_for(sorted[index] as usize) | len as u32;
+                let mut slot = (code.reverse_bits() >> (32 - len)) as usize;
+                while slot < 1 << root {
+                    self.entries[slot] = entry;
+                    slot += 1 << len;
                 }
+                code += 1;
+                index += 1;
             }
-            index += count;
-            code = (code + count as u32) << 1;
-        }
-
-        Ok(Decoder { fast, counts, symbols, complete: left == 0 })
-    }
-
-    /// Whether every bit pattern decodes to a symbol.
-    pub(crate) fn is_complete(&self) -> bool { self.complete }
-
-    #[inline]
-    pub(crate) fn decode(&self, bits: u64) -> Result<(u16, u32)> {
-        let e = self.fast[(bits & ((1 << FAST_BITS) - 1)) as usize];
-        if e != 0 {
-            return Ok((e & SYMBOL_MASK, (e >> 12) as u32));
-        }
-        self.decode_slow(bits)
-    }
-
-    #[cold]
-    fn decode_slow(&self, bits: u64) -> Result<(u16, u32)> {
-        let mut code = 0i32;
-        let mut first = 0i32;
-        let mut index = 0i32;
-
-        for len in 1..=MAX_BITS {
-            code |= ((bits >> (len - 1)) & 1) as i32;
-            let count = self.counts[len] as i32;
-            if code - first < count {
-                let sym = self.symbols[(index + (code - first)) as usize];
-                return Ok((sym, len as u32));
-            }
-            index += count;
-            first = (first + count) << 1;
             code <<= 1;
         }
 
-        Err(Error::malformed("invalid huffman code"))
+        // What is longer than the root goes in subtables, one for each
+        // distinct start of `root` bits. Codes that share a start are
+        // neighbours in the order above, so a subtable is filled before the
+        // next is opened.
+        let mut remaining = counts;
+        let mut len = root as usize + 1;
+        let mut open: Option<(u32, usize, u32)> = None;
+        while len <= longest {
+            if remaining[len] == 0 {
+                len += 1;
+                code <<= 1;
+                continue;
+            }
+
+            let below = len as u32 - root;
+            let prefix = code >> below;
+            let (start, bits) = match open {
+                Some((opened, start, bits)) if opened == prefix => (start, bits),
+                _ => {
+                    // Wide enough for the longest code under this prefix:
+                    // widen for as long as the codes of the lengths so far
+                    // leave room for longer ones.
+                    let mut bits = below;
+                    let mut room = 1i32 << bits;
+                    while ((root + bits) as usize) < longest {
+                        room -= remaining[(root + bits) as usize] as i32;
+                        if room <= 0 {
+                            break;
+                        }
+                        bits += 1;
+                        room <<= 1;
+                    }
+
+                    let start = self.entries.len();
+                    self.entries.resize(start + (1 << bits), 0);
+                    self.entries[(prefix.reverse_bits() >> (32 - root)) as usize] = LINK | bits | (start as u32) << 16;
+                    open = Some((prefix, start, bits));
+                    (start, bits)
+                }
+            };
+
+            let entry = entry_for(sorted[index] as usize) | below;
+            let mut slot = ((code & ((1 << below) - 1)).reverse_bits() >> (32 - below)) as usize;
+            while slot < 1 << bits {
+                self.entries[start + slot] = entry;
+                slot += 1 << below;
+            }
+            code += 1;
+            index += 1;
+            remaining[len] -= 1;
+        }
+
+        Ok(complete)
+    }
+
+    /// Decode the symbol at the bottom of `bits`: its entry, and how many
+    /// bits its code took.
+    ///
+    /// The caller must have at least [`MAX_BITS`] bits there. An entry that
+    /// is not a literal, a base or the end is a code the table does not have.
+    #[inline(always)]
+    pub(crate) fn lookup(&self, bits: u64) -> (u32, u32) {
+        let entry = self.entries[bits as usize & ((1usize << self.root_bits) - 1)];
+        if entry & LINK == 0 {
+            return (entry, entry & BITS_MASK);
+        }
+
+        let within = (bits >> self.root_bits) as usize & ((1usize << (entry & BITS_MASK)) - 1);
+        let entry = self.entries[value(entry) + within];
+        (entry, self.root_bits + (entry & BITS_MASK))
     }
 }
-
-#[inline]
-fn reverse_bits(v: u32, n: u32) -> u32 { v.reverse_bits() >> (32 - n) }
 
 pub(crate) const fn fixed_literal_lengths() -> [u8; 288] {
     let mut l = [8u8; 288];
