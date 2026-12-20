@@ -1,9 +1,13 @@
-use crate::crypto::sha1::{BLOCK_LEN, DIGEST_LEN, Sha1};
+use crate::crypto::sha1::{self, BLOCK_LEN, DIGEST_LEN, Sha1};
 
+/// HMAC-SHA1, holding the hash state after each of its two key pads.
+///
+/// The pads are a block each and the same for every message under one key,
+/// so both are hashed once here and every message starts from the result.
 #[derive(Clone)]
 pub struct HmacSha1 {
     inner: Sha1,
-    outer_key: [u8; BLOCK_LEN],
+    outer: Sha1,
 }
 
 impl HmacSha1 {
@@ -24,16 +28,17 @@ impl HmacSha1 {
 
         let mut inner = Sha1::new();
         inner.update(&inner_key);
+        let mut outer = Sha1::new();
+        outer.update(&outer_key);
 
-        HmacSha1 { inner, outer_key }
+        HmacSha1 { inner, outer }
     }
 
     pub fn update(&mut self, data: &[u8]) { self.inner.update(data); }
 
     pub fn finish(self) -> [u8; DIGEST_LEN] {
         let inner = self.inner.finish();
-        let mut outer = Sha1::new();
-        outer.update(&self.outer_key);
+        let mut outer = self.outer;
         outer.update(&inner);
         outer.finish()
     }
@@ -45,28 +50,58 @@ pub fn hmac_sha1(key: &[u8], message: &[u8]) -> [u8; DIGEST_LEN] {
     h.finish()
 }
 
+/// A block holding one SHA-1 digest and the padding that ends a message of
+/// one key pad and that digest: a one bit, zeros, and 672 as the bit length.
+fn digest_block() -> [u8; BLOCK_LEN] {
+    let mut block = [0u8; BLOCK_LEN];
+    block[DIGEST_LEN] = 0x80;
+    block[BLOCK_LEN - 8..].copy_from_slice(&(8 * (BLOCK_LEN + DIGEST_LEN) as u64).to_be_bytes());
+    block
+}
+
 pub fn pbkdf2_sha1(password: &[u8], salt: &[u8], iterations: u32, out: &mut [u8]) {
     let base = HmacSha1::new(password);
+    let (after_inner_pad, after_outer_pad) = (base.inner.chaining_value(), base.outer.chaining_value());
 
     for (block_index, chunk) in out.chunks_mut(DIGEST_LEN).enumerate() {
         let mut mac = base.clone();
         mac.update(salt);
         mac.update(&((block_index as u32) + 1).to_be_bytes());
-        let mut u = mac.finish();
+        let first = mac.finish();
 
-        let mut accumulator = u;
+        // Every round after the first is HMAC of one 20-byte digest. Under
+        // each pad that is a single compression of a block whose padding
+        // never changes, starting from the state the pad left. So a round is
+        // two compressions, with nothing rebuilt but the 20 bytes.
+        let mut block = digest_block();
+        block[..DIGEST_LEN].copy_from_slice(&first);
+
+        let mut accumulator = [0u32; 5];
+        for (slot, word) in accumulator.iter_mut().zip(first.chunks_exact(4)) {
+            *slot = u32::from_be_bytes(word.try_into().expect("four bytes"));
+        }
 
         for _ in 1..iterations {
-            let mut mac = base.clone();
-            mac.update(&u);
-            u = mac.finish();
-            for (a, b) in accumulator.iter_mut().zip(u.iter()) {
-                *a ^= b;
+            let mut state = after_inner_pad;
+            sha1::compress(&mut state, &block);
+            for (bytes, word) in block[..DIGEST_LEN].chunks_exact_mut(4).zip(state) {
+                bytes.copy_from_slice(&word.to_be_bytes());
+            }
+
+            let mut state = after_outer_pad;
+            sha1::compress(&mut state, &block);
+            for ((bytes, word), sum) in block[..DIGEST_LEN].chunks_exact_mut(4).zip(state).zip(accumulator.iter_mut()) {
+                bytes.copy_from_slice(&word.to_be_bytes());
+                *sum ^= word;
             }
         }
 
+        let mut derived = [0u8; DIGEST_LEN];
+        for (bytes, word) in derived.chunks_exact_mut(4).zip(accumulator) {
+            bytes.copy_from_slice(&word.to_be_bytes());
+        }
         let take = chunk.len();
-        chunk.copy_from_slice(&accumulator[..take]);
+        chunk.copy_from_slice(&derived[..take]);
     }
 }
 

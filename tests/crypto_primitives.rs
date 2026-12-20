@@ -63,6 +63,38 @@ fn pbkdf2_known_vectors() {
 }
 
 #[test]
+fn pbkdf2_matches_its_definition_in_terms_of_hmac() {
+    // The definition, with nothing cached: each round is a whole HMAC.
+    fn by_definition(password: &[u8], salt: &[u8], iterations: u32, len: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        for index in 1u32.. {
+            if out.len() >= len {
+                break;
+            }
+            let mut u = hmac_sha1(password, &[salt, &index.to_be_bytes()].concat());
+            let mut block = u;
+            for _ in 1..iterations {
+                u = hmac_sha1(password, &u);
+                block.iter_mut().zip(u).for_each(|(sum, byte)| *sum ^= byte);
+            }
+            out.extend_from_slice(&block);
+        }
+        out.truncate(len);
+        out
+    }
+
+    let material: Vec<u8> = (0..300u32).map(|i| (i * 131 + 7) as u8).collect();
+    for password_len in [0usize, 1, 20, 63, 64, 65, 200] {
+        for (salt_len, iterations, len) in [(0usize, 1u32, 20usize), (8, 2, 19), (16, 3, 21), (16, 50, 66), (40, 7, 100), (12, 1000, 34)] {
+            let (password, salt) = (&material[..password_len], &material[100..100 + salt_len]);
+            let mut derived = vec![0u8; len];
+            pbkdf2_sha1(password, salt, iterations, &mut derived);
+            assert_eq!(hex(&derived), hex(&by_definition(password, salt, iterations, len)), "{password_len} byte password, {salt_len} byte salt, {iterations} rounds, {len} bytes");
+        }
+    }
+}
+
+#[test]
 fn aes_known_vectors() {
     let plaintext = unhex("00112233445566778899aabbccddeeff");
 

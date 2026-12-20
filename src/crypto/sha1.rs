@@ -45,11 +45,14 @@ impl Sha1 {
     pub fn finish(mut self) -> [u8; DIGEST_LEN] {
         let bit_length = self.length.wrapping_mul(8);
 
-        self.update_raw(&[0x80]);
-        while self.buffered != BLOCK_LEN - 8 {
-            self.update_raw(&[0x00]);
-        }
-        self.update_raw(&bit_length.to_be_bytes());
+        // The padding is a one bit, zeros, and the length in the last eight
+        // bytes of a block: the block in hand if it has room, else the next.
+        let mut tail = [0u8; 2 * BLOCK_LEN];
+        tail[..self.buffered].copy_from_slice(&self.buffer[..self.buffered]);
+        tail[self.buffered] = 0x80;
+        let padded = if self.buffered < BLOCK_LEN - 8 { BLOCK_LEN } else { 2 * BLOCK_LEN };
+        tail[padded - 8..padded].copy_from_slice(&bit_length.to_be_bytes());
+        self.compress_all(&tail[..padded]);
 
         let mut out = [0u8; DIGEST_LEN];
         for (i, word) in self.state.iter().enumerate() {
@@ -58,16 +61,13 @@ impl Sha1 {
         out
     }
 
-    fn update_raw(&mut self, data: &[u8]) {
-        for &b in data {
-            self.buffer[self.buffered] = b;
-            self.buffered += 1;
-            if self.buffered == BLOCK_LEN {
-                let block = self.buffer;
-                self.compress_all(&block);
-                self.buffered = 0;
-            }
-        }
+    /// The chaining value after the whole blocks taken so far.
+    ///
+    /// Only meaningful when nothing is buffered, which is how HMAC uses it:
+    /// after exactly one block of key pad.
+    pub(crate) fn chaining_value(&self) -> [u32; 5] {
+        debug_assert_eq!(self.buffered, 0);
+        self.state
     }
 
     fn compress_all(&mut self, data: &[u8]) {
@@ -81,6 +81,16 @@ impl Sha1 {
             software_block(&mut self.state, block.try_into().expect("whole block"));
         }
     }
+}
+
+/// One compression, by the SHA instructions where the CPU has them.
+pub(crate) fn compress(state: &mut [u32; 5], block: &[u8; BLOCK_LEN]) {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+    if crate::crypto::sha_ni::sha1_available() {
+        crate::crypto::sha_ni::sha1_blocks(state, block);
+        return;
+    }
+    software_block(state, block);
 }
 
 #[cfg(target_arch = "aarch64")]
