@@ -1387,19 +1387,25 @@ pub fn dictionary_at(len: usize, level: Level) -> u32 {
 }
 
 /// Roughly the bytes one encoder holds while it packs `len` bytes at
-/// `level`: the match finder's tables, the window a streaming writer keeps
-/// of what it was given, and the parser's own tables. `usize::MAX` for `len`
-/// gives the most the level can come to, which is what a writer that does
-/// not know its input's length sets aside.
+/// `level`: the match finder's tables, the window a writer keeps of the
+/// dictionary and of what it has yet to pack, and the parser's own tables.
+/// `usize::MAX` for `len` gives the most the level can come to, which is
+/// what a writer that does not know its input's length grows to.
 ///
-/// A one-shot call such as [`compress_raw`] reads its input where it lies
-/// and keeps no window of its own, so it holds less than this by `len` or
-/// the dictionary, whichever is smaller.
+/// The tables are set aside at once but only become real memory as they
+/// are written to, so an input shorter than the dictionary costs less than
+/// its writer was sized for. [`compress_raw`] and the .lzma one-shot read
+/// their input where it lies and keep no window, so they hold less than
+/// this by the dictionary's size.
 pub fn encoder_memory(len: usize, level: Level) -> usize {
     let dictionary = dictionary_at(len, level) as usize;
-    let window = dictionary + dictionary / 4 + (1 << 17);
+    let window = dictionary + dictionary / 4 + (1 << 17) + len.min(PENDING);
     Finder::memory(len, dictionary, level.search_depth()) + window + OPTS * size_of::<Optimal>() + (1 << 16)
 }
+
+/// The most input a writer holds that it has not packed yet: a chunk's
+/// worth it is waiting to fill, and the piece it was last handed.
+const PENDING: usize = 3 << 20;
 
 pub fn properties_byte(props: Properties) -> u8 { ((props.pb * 5 + props.lp) * 9 + props.lc) as u8 }
 
