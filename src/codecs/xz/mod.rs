@@ -89,6 +89,38 @@ impl Checker {
     }
 }
 
+/// What a stream's blocks came to: how many there were, what they add up to,
+/// and a digest of each one's sizes in order.
+///
+/// The index at the end of a stream lists the same sizes, and the two have to
+/// agree. Keeping sums and a digest rather than the list, as liblzma does,
+/// means a stream of a billion tiny blocks costs nothing to remember.
+struct Tally {
+    blocks: u64,
+    padded: u64,
+    uncompressed: u64,
+    digest: Sha256,
+}
+
+impl Tally {
+    fn new() -> Self { Tally { blocks: 0, padded: 0, uncompressed: 0, digest: Sha256::default() } }
+
+    fn add(&mut self, unpadded: u64, uncompressed: u64) -> Result<()> {
+        let overflow = || Error::malformed("xz block sizes add up to more than the format can express");
+
+        let padded = unpadded.checked_add(3).ok_or_else(overflow)? & !3;
+        self.padded = self.padded.checked_add(padded).ok_or_else(overflow)?;
+        self.uncompressed = self.uncompressed.checked_add(uncompressed).ok_or_else(overflow)?;
+        self.blocks += 1;
+
+        self.digest.update(&unpadded.to_le_bytes());
+        self.digest.update(&uncompressed.to_le_bytes());
+        Ok(())
+    }
+
+    fn agrees(self, other: Tally) -> bool { self.blocks == other.blocks && self.padded == other.padded && self.uncompressed == other.uncompressed && self.digest.finish() == other.digest.finish() }
+}
+
 fn varint(input: &mut impl Read) -> Result<u64> {
     let mut value = 0u64;
     for shift in 0..9 {
@@ -141,6 +173,9 @@ impl BlockHeader {
         let filter_count = (flags & 0x03) as usize + 1;
 
         let compressed_size = if flags & 0x40 != 0 { Some(varint_slice(&mut body)?) } else { None };
+        if compressed_size == Some(0) {
+            return Err(Error::malformed("xz block declares that it holds no compressed data"));
+        }
         let uncompressed_size = if flags & 0x80 != 0 { Some(varint_slice(&mut body)?) } else { None };
 
         if filter_count > MAX_FILTERS {
@@ -180,6 +215,29 @@ impl<R: Read> Read for Counting<R> {
     }
 }
 
+/// The index as it is read: every byte counted and folded into its CRC-32.
+struct Summed<'a, R> {
+    inner: &'a mut R,
+    crc: Crc32,
+    count: u64,
+}
+
+impl<R: Read> Read for Summed<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.crc.update(&buf[..n]);
+        self.count += n as u64;
+        Ok(n)
+    }
+}
+
+fn fill<R: Read>(input: &mut R, buf: &mut [u8], short: &'static str) -> Result<()> {
+    if read_some(input, buf)? < buf.len() {
+        return Err(Error::malformed(short));
+    }
+    Ok(())
+}
+
 /// Fills as much of `buf` as the input still holds, and says how much that
 /// was.
 fn read_some<R: Read>(input: &mut R, buf: &mut [u8]) -> Result<usize> {
@@ -215,16 +273,17 @@ fn read_exact_or_none<R: Read>(input: &mut R, buf: &mut [u8]) -> Result<bool> {
     Ok(true)
 }
 
-fn read_varint<R: Read>(input: &mut R) -> Result<(u64, usize)> {
+fn read_varint<R: Read>(input: &mut R) -> Result<u64> {
     let mut value = 0u64;
     for index in 0..9 {
         let mut byte = [0u8; 1];
-        if !read_exact_or_none(input, &mut byte)? {
-            return Err(Error::malformed("xz multibyte integer is truncated"));
-        }
+        fill(input, &mut byte, "xz multibyte integer is truncated")?;
         value |= ((byte[0] & 0x7f) as u64) << (index * 7);
         if byte[0] & 0x80 == 0 {
-            return Ok((value, index + 1));
+            if byte[0] == 0 && index != 0 {
+                return Err(Error::malformed("xz multibyte integer has a redundant trailing zero"));
+            }
+            return Ok(value);
         }
     }
     Err(Error::malformed("xz multibyte integer is longer than nine bytes"))
@@ -252,7 +311,10 @@ impl<R: Read> Block<R> {
         if *id != bcj::LZMA2 {
             return Err(Error::Unsupported(Unsupported::Other("an xz block whose final filter is not LZMA2")));
         }
-        let dict = dictionary_size(*props.first().ok_or_else(|| Error::malformed("xz LZMA2 filter carries no properties"))?)?;
+        let [dict] = props[..] else {
+            return Err(Error::malformed(format!("xz LZMA2 filter carries {} property bytes; the format has exactly 1", props.len())));
+        };
+        let dict = dictionary_size(dict)?;
 
         let mut undo = Vec::with_capacity(header.filters.len() - 1);
         for (id, props) in header.filters[..header.filters.len() - 1].iter().rev() {
@@ -330,11 +392,13 @@ pub struct Reader<R> {
     produced: u64,
     declared: Option<u64>,
     packed: Option<u64>,
+    header_len: u64,
+    seen: Tally,
     streams: u64,
 }
 
 impl<R: Read> Reader<R> {
-    pub fn new(inner: R, _size_hint: u64) -> Self { Reader { stage: Stage::Header(Some(inner)), check: Check::None, flags: [0; 2], checker: Checker::None, produced: 0, declared: None, packed: None, streams: 0 } }
+    pub fn new(inner: R, _size_hint: u64) -> Self { Reader { stage: Stage::Header(Some(inner)), check: Check::None, flags: [0; 2], checker: Checker::None, produced: 0, declared: None, packed: None, header_len: 0, seen: Tally::new(), streams: 0 } }
 
     fn read_stream_header(&mut self, mut inner: R) -> Result<()> {
         let mut header = [0u8; 12];
@@ -372,6 +436,7 @@ impl<R: Read> Reader<R> {
 
         self.check = Check::from_id(header[7] & 0x0f)?;
         self.flags = [header[6], header[7]];
+        self.seen = Tally::new();
         self.stage = Stage::Between(Some(inner));
         Ok(())
     }
@@ -405,6 +470,7 @@ impl<R: Read> Reader<R> {
         self.produced = 0;
         self.declared = block.uncompressed_size;
         self.packed = block.compressed_size;
+        self.header_len = header_len as u64;
         self.stage = Stage::Block(Box::new(opened));
         Ok(())
     }
@@ -425,9 +491,7 @@ impl<R: Read> Reader<R> {
 
         let padding = (4 - (count % 4) as usize) % 4;
         let mut tail = vec![0u8; padding + self.check.len()];
-        if !tail.is_empty() && !read_exact_or_none(&mut inner, &mut tail)? {
-            return Err(Error::malformed("xz block ends before its integrity check"));
-        }
+        fill(&mut inner, &mut tail, "xz block ends before its integrity check")?;
         if tail[..padding].iter().any(|&b| b != 0) {
             return Err(Error::malformed("xz block padding is not zero"));
         }
@@ -435,32 +499,62 @@ impl<R: Read> Reader<R> {
         let checker = std::mem::replace(&mut self.checker, Checker::None);
         checker.verify(&tail[padding..])?;
 
+        self.seen.add(self.header_len + count + self.check.len() as u64, self.produced)?;
         self.stage = Stage::Between(Some(inner));
         Ok(())
     }
 
+    /// Reads the index and the footer, and holds both to what came before
+    /// them. The index indicator, a zero byte where a block header would
+    /// start, has already been read.
     fn finish_stream(&mut self, mut inner: R) -> Result<()> {
-        let (records, mut consumed) = read_varint(&mut inner)?;
-        consumed += 1;
+        let mut index = Summed { inner: &mut inner, crc: Crc32::new(), count: 1 };
+        index.crc.update(&[0]);
 
+        let records = read_varint(&mut index)?;
+        if records != self.seen.blocks {
+            return Err(Error::malformed(format!("xz index lists {records} blocks, but the stream holds {}", self.seen.blocks)));
+        }
+
+        let mut listed = Tally::new();
         for _ in 0..records {
-            consumed += read_varint(&mut inner)?.1;
-            consumed += read_varint(&mut inner)?.1;
+            let unpadded = read_varint(&mut index)?;
+            let uncompressed = read_varint(&mut index)?;
+            listed.add(unpadded, uncompressed)?;
         }
 
-        let padding = (4 - (consumed % 4)) % 4;
-        let mut tail = vec![0u8; padding + 4 + 12];
-        if !read_exact_or_none(&mut inner, &mut tail)? {
-            return Err(Error::malformed("xz stream ends before its footer"));
+        let mut padding = [0u8; 3];
+        let padding = &mut padding[..((4 - index.count % 4) % 4) as usize];
+        fill(&mut index, padding, "xz index ends before its checksum")?;
+        if padding.iter().any(|&b| b != 0) {
+            return Err(Error::malformed("xz index padding is not zero"));
         }
 
-        let footer = &tail[padding + 4..];
+        let Summed { crc, count, .. } = index;
+        let index_len = count + 4;
+
+        let mut tail = [0u8; 4 + 12];
+        fill(&mut inner, &mut tail, "xz stream ends before its footer")?;
+
+        let stored = u32::from_le_bytes(tail[..4].try_into().expect("four bytes"));
+        if crc.finish() != stored {
+            return Err(Error::malformed("xz index checksum does not match"));
+        }
+        if !std::mem::replace(&mut self.seen, Tally::new()).agrees(listed) {
+            return Err(Error::malformed("xz index does not describe the blocks the stream holds"));
+        }
+
+        let footer = &tail[4..];
         if footer[10..12] != FOOTER_MAGIC {
             return Err(Error::malformed("xz stream footer has the wrong magic bytes"));
         }
         let stored = u32::from_le_bytes(footer[..4].try_into().expect("four bytes"));
         if crate::utils::crc32::checksum(&footer[4..10]) != stored {
             return Err(Error::malformed("xz stream footer checksum does not match"));
+        }
+        let backward = (u32::from_le_bytes(footer[4..8].try_into().expect("four bytes")) as u64 + 1) * 4;
+        if backward != index_len {
+            return Err(Error::malformed(format!("xz stream footer puts its index {backward} bytes back, but the index is {index_len} bytes long")));
         }
         if footer[8..10] != self.flags {
             return Err(Error::malformed("xz stream footer flags disagree with the header; the stream was spliced"));
@@ -507,6 +601,11 @@ impl<R: Read> Reader<R> {
                     if n > 0 {
                         self.checker.update(&buf[..n]);
                         self.produced += n as u64;
+                        if let Some(want) = self.declared
+                            && self.produced > want
+                        {
+                            return Err(Error::malformed(format!("xz block produces more than the {want} bytes its header declared")).into());
+                        }
                         return Ok(n);
                     }
 

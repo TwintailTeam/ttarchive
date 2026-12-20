@@ -158,6 +158,206 @@ fn the_one_shot_decoder_and_the_reader_agree_on_what_is_a_stream() {
     }
 }
 
+/// Where the pieces of `three_unsized_blocks.xz` lie: a 12 byte stream header,
+/// three 80 byte blocks, a 16 byte index and the 12 byte footer.
+const INDEX: usize = 12 + 3 * 80;
+const FOOTER: usize = INDEX + 16;
+
+fn crc32(bytes: &[u8]) -> [u8; 4] { ttarchive::utils::crc32::checksum(bytes).to_le_bytes() }
+
+/// Recomputes the index and footer checksums, so that a field changed inside
+/// either is judged on its own and not caught by the CRC around it.
+fn resealed(mut packed: Vec<u8>) -> Vec<u8> {
+    let index_crc = crc32(&packed[INDEX..FOOTER - 4]);
+    packed[FOOTER - 4..FOOTER].copy_from_slice(&index_crc);
+    let footer_crc = crc32(&packed[FOOTER + 4..FOOTER + 10]);
+    packed[FOOTER..FOOTER + 4].copy_from_slice(&footer_crc);
+    packed
+}
+
+fn refused_by_both(what: &str, packed: &[u8], expected: &str) {
+    for (path, result) in [("the one shot", xz::decompress(packed, 0)), ("the reader", streamed(packed, 50))] {
+        match result {
+            Err(error) => assert!(error.to_string().contains(expected), "{what}: {path} refused it, but said {error}"),
+            Ok(out) => panic!("{what}: {path} accepted it and returned {} bytes", out.len()),
+        }
+    }
+}
+
+#[test]
+fn the_fixture_is_laid_out_the_way_these_tests_assume() {
+    let packed = fixture("three_unsized_blocks.xz");
+    assert_eq!(packed.len(), FOOTER + 12);
+    assert_eq!(&packed[INDEX..INDEX + 2], [0x00, 0x03], "the index opens with its indicator and a count of three");
+    assert_eq!(&packed[FOOTER + 10..], b"YZ");
+    assert!(resealed(packed.clone()) == packed, "resealing an untouched stream changes nothing");
+}
+
+#[test]
+fn an_xz_index_must_list_the_blocks_the_stream_holds() {
+    let good = fixture("three_unsized_blocks.xz");
+
+    let mut fewer = good.clone();
+    fewer[INDEX + 1] = 2;
+    refused_by_both("an index counting one block too few", &resealed(fewer), "lists 2 blocks");
+
+    let mut more = good.clone();
+    more[INDEX + 1] = 4;
+    refused_by_both("an index counting one block too many", &resealed(more), "lists 4 blocks");
+
+    let mut longer = good.clone();
+    assert_eq!(&longer[INDEX + 2..INDEX + 5], [0x4E, 0xE8, 0x07], "the first record: 78 bytes unpadded, 1000 unpacked");
+    longer[INDEX + 3] = 0xE9;
+    refused_by_both("an index giving a block one byte more than it unpacked to", &resealed(longer), "does not describe the blocks");
+
+    let mut wider = good.clone();
+    wider[INDEX + 2] = 0x4F;
+    refused_by_both("an index giving a block one byte more than it occupies", &resealed(wider), "does not describe the blocks");
+
+    let mut swapped = good.clone();
+    let (first, second) = (INDEX + 2, INDEX + 5);
+    assert_ne!(swapped[first], swapped[second], "the first two blocks differ in size");
+    swapped.swap(first, second);
+    refused_by_both("an index listing the right blocks in the wrong order", &resealed(swapped), "does not describe the blocks");
+}
+
+#[test]
+fn an_xz_index_is_held_to_its_checksum_and_its_padding() {
+    let good = fixture("three_unsized_blocks.xz");
+
+    let mut flipped = good.clone();
+    flipped[FOOTER - 1] ^= 0x80;
+    refused_by_both("an index with a wrong CRC-32", &flipped, "index checksum");
+
+    let mut padded = good.clone();
+    assert_eq!(padded[FOOTER - 5], 0, "one byte of padding closes the index");
+    padded[FOOTER - 5] = 1;
+    refused_by_both("an index padded with something other than zeros", &resealed(padded), "index padding");
+}
+
+#[test]
+fn an_xz_footer_must_match_the_stream_it_closes() {
+    let good = fixture("three_unsized_blocks.xz");
+
+    let mut backward = good.clone();
+    assert_eq!(&backward[FOOTER + 4..FOOTER + 8], [3, 0, 0, 0], "a 16 byte index is stored as 3");
+    backward[FOOTER + 4] = 4;
+    refused_by_both("a footer pointing past its index", &resealed(backward), "bytes back");
+
+    let mut flags = good.clone();
+    assert_eq!(flags[FOOTER + 9], 0x01, "the stream uses CRC-32");
+    flags[FOOTER + 9] = 0x04;
+    refused_by_both("a footer naming another check than the header", &resealed(flags), "flags disagree");
+
+    let mut checksum = good.clone();
+    checksum[FOOTER] ^= 0x01;
+    refused_by_both("a footer with a wrong CRC-32", &checksum, "footer checksum");
+
+    let mut magic = good.clone();
+    magic[FOOTER + 11] = b'X';
+    refused_by_both("a footer without its magic", &magic, "magic");
+}
+
+#[test]
+fn no_single_flipped_bit_in_an_xz_index_or_footer_goes_unnoticed() {
+    let good = fixture("three_unsized_blocks.xz");
+
+    for at in INDEX..good.len() {
+        for bit in 0..8 {
+            let mut bent = good.clone();
+            bent[at] ^= 1 << bit;
+            assert!(xz::decompress(&bent, 0).is_err(), "bit {bit} of byte {at} can be flipped unnoticed");
+        }
+    }
+}
+
+#[test]
+fn an_xz_stream_cut_anywhere_is_refused() {
+    let good = fixture("three_unsized_blocks.xz");
+
+    for len in 0..good.len() {
+        assert!(xz::decompress(&good[..len], 0).is_err(), "the first {len} bytes passed for a whole stream");
+        assert!(streamed(&good[..len], 33).is_err(), "the reader took the first {len} bytes for a whole stream");
+    }
+}
+
+#[test]
+fn xz_block_padding_must_be_zero() {
+    let mut packed = fixture("three_unsized_blocks.xz");
+
+    let padding = 12 + 12 + 62;
+    assert_eq!(&packed[padding..padding + 2], [0, 0], "62 bytes of data are padded to 64");
+    packed[padding + 1] = 0x20;
+    refused_by_both("a block padded with something other than zeros", &packed, "block padding");
+}
+
+/// Rewrites the two sizes in the block header of `x86_delta.xz`, which are
+/// both two byte integers there, and reseals the header.
+fn with_declared_sizes(compressed: u64, uncompressed: u64) -> Vec<u8> {
+    fn two_bytes(value: u64) -> [u8; 2] {
+        assert!((0x80..0x4000).contains(&value));
+        [(value & 0x7F) as u8 | 0x80, (value >> 7) as u8]
+    }
+
+    let mut packed = fixture("x86_delta.xz");
+    let header_len = (packed[12] as usize + 1) * 4;
+    let header = &mut packed[12..12 + header_len];
+    assert_eq!(header[1] & 0xC0, 0xC0, "the fixture's block header carries both sizes");
+    assert_eq!(header[2..6], [two_bytes(4_206), two_bytes(6_000)].concat());
+
+    header[2..4].copy_from_slice(&two_bytes(compressed));
+    header[4..6].copy_from_slice(&two_bytes(uncompressed));
+    let crc = crc32(&header[..header_len - 4]);
+    header[header_len - 4..].copy_from_slice(&crc);
+    packed
+}
+
+#[test]
+fn an_xz_block_is_held_to_the_sizes_its_header_declares() {
+    assert!(xz::decompress(&with_declared_sizes(4_206, 6_000), 0).unwrap() == common::call_heavy(6_000), "rewriting the true sizes leaves the stream intact");
+
+    refused_by_both("a block header declaring one unpacked byte too few", &with_declared_sizes(4_206, 5_999), "more than the 5999 bytes");
+    refused_by_both("a block header declaring one unpacked byte too many", &with_declared_sizes(4_206, 6_001), "not the 6001");
+    refused_by_both("a block header declaring one packed byte too few", &with_declared_sizes(4_205, 6_000), "not the 4205");
+    refused_by_both("a block header declaring one packed byte too many", &with_declared_sizes(4_207, 6_000), "not the 4207");
+}
+
+#[test]
+fn whatever_the_xz_tool_rejects_in_a_stream_tail_we_reject_too() {
+    if !have("xz") {
+        return common::skip("xz");
+    }
+
+    let dir = common::TempDir::new("xz-tail");
+    let good = fixture("three_unsized_blocks.xz");
+    let mut seed = 0x2545_F491u32;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed
+    };
+
+    let mut rejected = 0;
+    for round in 0..300 {
+        let mut bent = good.clone();
+        for _ in 0..1 + next() % 2 {
+            let at = INDEX + next() as usize % (good.len() - INDEX);
+            bent[at] = next() as u8;
+        }
+        let bent = if round % 3 == 0 { bent } else { resealed(bent) };
+
+        let path = dir.write("bent.xz", &bent);
+        let tool_accepts = Command::new(common::resolve("xz")).arg("-t").arg("-q").arg(&path).output().expect("run xz").status.success();
+        let ours = xz::decompress(&bent, 0);
+
+        assert_eq!(ours.is_ok(), tool_accepts, "round {round}: xz {} this stream, we said {:?}", if tool_accepts { "accepts" } else { "rejects" }, ours.as_ref().map(Vec::len));
+        rejected += usize::from(!tool_accepts);
+    }
+
+    assert!(rejected > 100, "only {rejected} of the bent streams were bad, so the comparison shows little");
+}
+
 #[test]
 fn a_tarball_compressed_with_a_branch_filter_lists_and_extracts() {
     if !have("xz") {
