@@ -114,11 +114,14 @@ fn system(out: &mut [u8]) -> io::Result<()> { from_device(out) }
 
 /// `BCryptGenRandom` with the system-preferred generator, which is what the
 /// rest of Windows uses.
+///
+/// The function is bound by name to `bcrypt.dll` itself, so that neither
+/// the MSVC nor the GNU toolchain has to supply an import library for it.
 #[cfg(windows)]
 fn system(out: &mut [u8]) -> io::Result<()> {
     const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
 
-    #[link(name = "bcrypt")]
+    #[link(name = "bcrypt", kind = "raw-dylib")]
     unsafe extern "system" {
         fn BCryptGenRandom(algorithm: *mut std::ffi::c_void, buffer: *mut u8, length: u32, flags: u32) -> i32;
     }
