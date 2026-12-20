@@ -4,12 +4,17 @@ use crate::utils::error::{Error, Result};
 
 const TOP: u32 = 1 << 24;
 
+/// How many packed bytes are read at once.
+const HELD: usize = 16 * 1024;
+
 pub(crate) const BIN_SHIFT: u32 = 14;
 
 pub(crate) struct RangeDecoder<R> {
     inner: R,
     range: u32,
     code: u32,
+    held: Vec<u8>,
+    next: usize,
     exhausted: bool,
     failure: Option<std::io::Error>,
 }
@@ -23,7 +28,7 @@ impl<R: Read> RangeDecoder<R> {
             return Err(Error::malformed("ppmd var. H stream does not open with its zero byte"));
         }
 
-        Ok(RangeDecoder { inner, range: u32::MAX, code: u32::from_be_bytes([header[1], header[2], header[3], header[4]]), exhausted: false, failure: None })
+        Ok(RangeDecoder { inner, range: u32::MAX, code: u32::from_be_bytes([header[1], header[2], header[3], header[4]]), held: Vec::new(), next: 0, exhausted: false, failure: None })
     }
 
     pub(crate) fn is_finished(&self) -> bool { self.code == 0 }
@@ -40,6 +45,9 @@ impl<R: Read> RangeDecoder<R> {
     /// stream it was written for. Finding out takes one more read, so this
     /// is for the end of decoding only.
     pub(crate) fn at_end(&mut self) -> std::io::Result<bool> {
+        if self.next < self.held.len() {
+            return Ok(false);
+        }
         if self.exhausted {
             return Ok(true);
         }
@@ -54,26 +62,43 @@ impl<R: Read> RangeDecoder<R> {
         }
     }
 
+    /// The next packed byte, or zero once there are no more. The coder is
+    /// fed a byte at a time, so the bytes are read a block at a time and
+    /// handed out from here.
+    #[inline]
     fn byte(&mut self) -> u8 {
+        if let Some(&byte) = self.held.get(self.next) {
+            self.next += 1;
+            return byte;
+        }
+        self.refill()
+    }
+
+    #[cold]
+    fn refill(&mut self) -> u8 {
         if self.exhausted {
             return 0;
         }
-        let mut byte = [0u8; 1];
+        self.held.resize(HELD, 0);
         loop {
-            match self.inner.read(&mut byte) {
-                Ok(1) => return byte[0],
+            match self.inner.read(&mut self.held) {
+                Ok(0) => break,
+                Ok(n) => {
+                    self.held.truncate(n);
+                    self.next = 1;
+                    return self.held[0];
+                }
                 Err(ref error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(error) => {
                     self.failure = Some(error);
-                    self.exhausted = true;
-                    return 0;
-                }
-                Ok(_) => {
-                    self.exhausted = true;
-                    return 0;
+                    break;
                 }
             }
         }
+        self.held.clear();
+        self.next = 0;
+        self.exhausted = true;
+        0
     }
 
     fn normalize(&mut self) {

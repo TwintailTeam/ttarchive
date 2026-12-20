@@ -129,3 +129,33 @@ fn a_ppmd_reader_that_has_failed_keeps_failing() {
         assert!(reader.read(&mut [0u8; 64]).is_err(), "var. I: read {attempt} after the failure did not report it again");
     }
 }
+
+struct Counted<R> {
+    inner: R,
+    reads: std::rc::Rc<std::cell::Cell<usize>>,
+}
+
+impl<R: Read> Read for Counted<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.reads.set(self.reads.get() + 1);
+        self.inner.read(buf)
+    }
+}
+
+#[test]
+fn packed_bytes_are_read_in_blocks_rather_than_one_read_each() {
+    let reads = std::rc::Rc::new(std::cell::Cell::new(0usize));
+
+    let packed = var_h();
+    let mut plain = Vec::new();
+    ppmd::h::Reader::new(Counted { inner: packed.as_slice(), reads: reads.clone() }, PLAIN_LEN, 6, 1 << 24).unwrap().read_to_end(&mut plain).unwrap();
+    assert!(is_the_text(&plain));
+    assert!(reads.get() < 10, "var. H made {} reads for {} packed bytes", reads.get(), packed.len());
+
+    reads.set(0);
+    let packed = var_i();
+    let mut plain = Vec::new();
+    ppmd::i::Reader::new(Counted { inner: packed.as_slice(), reads: reads.clone() }, PLAIN_LEN).read_to_end(&mut plain).unwrap();
+    assert!(is_the_text(&plain));
+    assert!(reads.get() < 10, "var. I made {} reads for {} packed bytes", reads.get(), packed.len());
+}
