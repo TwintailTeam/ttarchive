@@ -285,6 +285,10 @@ impl LenEncoder {
 
     #[inline(always)]
     fn price(&self, len: usize, pos_state: usize) -> u32 { self.prices[pos_state * LEN_SYMBOLS + len - MATCH_MIN_LEN as usize] }
+
+    /// The prices of every length in one position state, the shortest first.
+    #[inline(always)]
+    fn row(&self, pos_state: usize) -> &[u32; LEN_SYMBOLS] { self.prices[pos_state * LEN_SYMBOLS..(pos_state + 1) * LEN_SYMBOLS].try_into().expect("a whole row") }
 }
 
 #[derive(Clone)]
@@ -559,11 +563,17 @@ impl Encoder {
     #[inline(always)]
     fn rep_price(&self, rep: usize, len: usize, state: usize, pos_state: usize) -> u32 { self.model.rep_len.price(len, pos_state) + self.pure_rep_price(rep, state, pos_state) }
 
+    /// What a distance costs after each of the four classes of length:
+    /// two, three, four, and anything longer.
     #[inline(always)]
-    fn dist_len_price(&self, dist: u32, len: usize, pos_state: usize) -> u32 {
-        let dist_state = (len - MATCH_MIN_LEN as usize).min(LEN_TO_POS_STATES - 1);
-        let price = if dist < FULL_DISTANCES { self.dist_prices[dist_state][dist as usize] } else { self.slot_prices[dist_state][pos_slot_of(dist) as usize] + self.align_prices[(dist & (ALIGN_SIZE as u32 - 1)) as usize] };
-        price + self.model.len.price(len, pos_state)
+    fn dist_row(&self, dist: u32) -> [u32; LEN_TO_POS_STATES] {
+        if dist < FULL_DISTANCES {
+            let dist = dist as usize;
+            return [self.dist_prices[0][dist], self.dist_prices[1][dist], self.dist_prices[2][dist], self.dist_prices[3][dist]];
+        }
+        let slot = pos_slot_of(dist) as usize;
+        let align = self.align_prices[(dist & (ALIGN_SIZE as u32 - 1)) as usize];
+        [self.slot_prices[0][slot] + align, self.slot_prices[1][slot] + align, self.slot_prices[2][slot] + align, self.slot_prices[3][slot] + align]
     }
 
     fn encode_literal<W: Write>(&mut self, rc: &mut RangeEncoder<W>, data: &[u8], idx: usize, position: u32) {
@@ -923,8 +933,9 @@ impl Encoder {
                 continue;
             }
             let price = rep_match_price + self.pure_rep_price(rep, state, pos_state);
+            let lens = self.model.rep_len.row(pos_state);
             for len in (2..=rep_len).rev() {
-                let total = price + self.model.rep_len.price(len, pos_state);
+                let total = price + lens[len - 2];
                 let opt = &mut self.opts[len];
                 if total < opt.price {
                     opt.price = total;
@@ -942,9 +953,11 @@ impl Encoder {
             while len > self.matches.len[i] as usize {
                 i += 1;
             }
+            let lens = self.model.len.row(pos_state);
+            let mut dist = self.matches.dist[i];
+            let mut dists = self.dist_row(dist);
             loop {
-                let dist = self.matches.dist[i];
-                let total = normal_match_price + self.dist_len_price(dist, len, pos_state);
+                let total = normal_match_price + dists[(len - 2).min(LEN_TO_POS_STATES - 1)] + lens[len - 2];
                 let opt = &mut self.opts[len];
                 if total < opt.price {
                     opt.price = total;
@@ -957,6 +970,8 @@ impl Encoder {
                     if i == count {
                         break;
                     }
+                    dist = self.matches.dist[i];
+                    dists = self.dist_row(dist);
                 }
                 len += 1;
             }
@@ -1100,8 +1115,9 @@ impl Encoder {
             }
 
             let price = rep_match_price + self.pure_rep_price(rep, state, pos_state);
+            let lens = self.model.rep_len.row(pos_state);
             for len in (2..=len_test).rev() {
-                let total = price + self.model.rep_len.price(len, pos_state);
+                let total = price + lens[len - 2];
                 let opt = &mut self.opts[cur + len];
                 if total < opt.price {
                     opt.price = total;
@@ -1175,10 +1191,13 @@ impl Encoder {
                 i += 1;
             }
 
+            let lens = self.model.len.row(pos_state);
+            let mut cur_back = self.matches.dist[i];
+            let mut dists = self.dist_row(cur_back);
+
             let mut len_test = start_len;
             loop {
-                let cur_back = self.matches.dist[i];
-                let cur_and_len_price = normal_match_price + self.dist_len_price(cur_back, len_test, pos_state);
+                let cur_and_len_price = normal_match_price + dists[(len_test - 2).min(LEN_TO_POS_STATES - 1)] + lens[len_test - 2];
                 {
                     let opt = &mut self.opts[cur + len_test];
                     if cur_and_len_price < opt.price {
@@ -1231,6 +1250,8 @@ impl Encoder {
                     if i == count {
                         break;
                     }
+                    cur_back = self.matches.dist[i];
+                    dists = self.dist_row(cur_back);
                 }
                 len_test += 1;
             }

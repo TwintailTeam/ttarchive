@@ -188,6 +188,31 @@ impl Finder {
         (two as usize, FIX_3 + three as usize, FIX_4 + four as usize)
     }
 
+    /// The four-byte table and the tree are far larger than the cache, so
+    /// the slot a position hashes to is a miss, and so is the root of the
+    /// tree it leads to. Both are asked for ahead of time, while the tree
+    /// of the position in hand is walked: the slot of the position after
+    /// next, and, through the slot asked for last time, the root that the
+    /// next position will start from.
+    #[inline(always)]
+    fn look_ahead(&self, data: &[u8], cur: usize) {
+        let Some(ahead) = data.get(cur + 1..cur + 6) else { return };
+
+        let temp = CRC[ahead[1] as usize] ^ ahead[2] as u32;
+        let four = (temp ^ ((ahead[3] as u32) << 8) ^ (CRC[ahead[4] as usize] << 5)) & self.hash_mask;
+        prefetch(&self.hash[FIX_4 + four as usize]);
+
+        let temp = CRC[ahead[0] as usize] ^ ahead[1] as u32;
+        let four = (temp ^ ((ahead[2] as u32) << 8) ^ (CRC[ahead[3] as usize] << 5)) & self.hash_mask;
+        let delta = (self.pos + 1).wrapping_sub(self.hash[FIX_4 + four as usize]);
+        if delta < self.cyclic_size && delta as usize <= cur + 1 {
+            let next_cyclic = if self.cyclic_pos + 1 == self.cyclic_size { 0 } else { self.cyclic_pos + 1 };
+            let pair = slot(next_cyclic, self.cyclic_size, delta) << usize::from(self.tree);
+            prefetch(&self.son[pair]);
+            prefetch(&data[cur + 1 - delta as usize]);
+        }
+    }
+
     #[inline(always)]
     fn advance(&mut self) {
         self.cyclic_pos += 1;
@@ -239,6 +264,7 @@ impl Finder {
         self.hash[two] = pos;
         self.hash[three] = pos;
         self.hash[four] = pos;
+        self.look_ahead(data, cur);
 
         let mut len_best = 1usize;
 
@@ -313,6 +339,7 @@ impl Finder {
             self.hash[two] = pos;
             self.hash[three] = pos;
             self.hash[four] = pos;
+            self.look_ahead(data, cur);
 
             if self.tree {
                 self.tree_insert(data, cur, len_limit, cur_match, pos);
@@ -459,6 +486,20 @@ impl Finder {
             }
         }
     }
+}
+
+/// Ask for the memory around `slot` ahead of its use.
+#[inline(always)]
+fn prefetch<T>(slot: &T) {
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: the instruction is part of SSE, which every x86_64 processor
+    // has, and it reads nothing: it only hints at an address, here that of
+    // a live reference.
+    unsafe {
+        core::arch::x86_64::_mm_prefetch::<{ core::arch::x86_64::_MM_HINT_T0 }>((slot as *const T).cast())
+    };
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = slot;
 }
 
 /// Where position `pos - delta` keeps its entry in `son`.
