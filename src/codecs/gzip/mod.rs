@@ -90,13 +90,15 @@ fn take_cstring(data: &[u8], at: usize, what: &str) -> Result<usize> {
 pub fn decompress(data: &[u8], size_hint: usize) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(crate::utils::limits::prealloc(size_hint as u64));
     let mut at = 0usize;
+    let mut members = 0usize;
 
     while at < data.len() {
-        if data[at..].iter().all(|&b| b == 0) {
+        if data[at..].iter().all(|&b| b == 0) || (members > 0 && !data[at..].starts_with(&MAGIC)) {
             break;
         }
 
         at += parse_header(&data[at..])?;
+        members += 1;
 
         let start = out.len();
         let mut reader = InflateReader::new(&data[at..]);
@@ -221,7 +223,7 @@ impl<R: Read> Feed<R> {
 
     fn into_parts(self) -> (R, Vec<u8>) { (self.inner, self.pending[self.at..].to_vec()) }
 
-    fn exact(&mut self, count: usize) -> std::io::Result<Option<Vec<u8>>> {
+    fn up_to(&mut self, count: usize) -> std::io::Result<Vec<u8>> {
         let mut out = vec![0u8; count];
         let mut filled = 0usize;
 
@@ -234,10 +236,16 @@ impl<R: Read> Feed<R> {
             }
         }
 
-        if filled == 0 {
+        out.truncate(filled);
+        Ok(out)
+    }
+
+    fn exact(&mut self, count: usize) -> std::io::Result<Option<Vec<u8>>> {
+        let out = self.up_to(count)?;
+        if out.is_empty() {
             return Ok(None);
         }
-        if filled < count {
+        if out.len() < count {
             return Err(Error::malformed("gzip member ends mid-header").into());
         }
         Ok(Some(out))
@@ -272,6 +280,7 @@ pub struct GzipReader<R> {
     stage: Stage<R>,
     crc: crate::utils::crc32::Crc32,
     produced: u32,
+    members: u64,
 }
 
 enum Stage<R> {
@@ -282,19 +291,22 @@ enum Stage<R> {
 }
 
 impl<R: Read> GzipReader<R> {
-    pub fn new(inner: R) -> Self { GzipReader { stage: Stage::Between(Some((inner, Vec::new()))), crc: crate::utils::crc32::Crc32::new(), produced: 0 } }
+    pub fn new(inner: R) -> Self { GzipReader { stage: Stage::Between(Some((inner, Vec::new()))), crc: crate::utils::crc32::Crc32::new(), produced: 0, members: 0 } }
 
     fn start_member(&mut self, inner: R, pending: Vec<u8>) -> std::io::Result<bool> {
         let mut feed = Feed::new(pending, inner);
 
-        let Some(fixed) = feed.exact(10)? else {
+        // Whatever follows a complete member without starting another is not
+        // part of the stream: padding, or a signature someone appended. gzip
+        // and bzip2 pass over it with a warning, and so do the tars built on
+        // them.
+        let mut fixed = feed.up_to(10)?;
+        if fixed.iter().all(|&b| b == 0) || (self.members > 0 && !fixed.starts_with(&MAGIC)) {
             self.stage = Stage::Done;
             return Ok(false);
-        };
-
-        if fixed.iter().all(|&b| b == 0) {
-            self.stage = Stage::Done;
-            return Ok(false);
+        }
+        if fixed.len() < 10 {
+            return Err(Error::malformed("gzip member ends mid-header").into());
         }
         if fixed[..2] != MAGIC {
             return Err(Error::malformed("gzip member does not start with 1f 8b").into());
@@ -310,18 +322,35 @@ impl<R: Read> GzipReader<R> {
 
         if flags & FEXTRA != 0 {
             let len = feed.exact(2)?.ok_or_else(|| Error::malformed("gzip extra field has no length"))?;
+            fixed.extend_from_slice(&len);
             let len = u16::from_le_bytes([len[0], len[1]]) as usize;
-            feed.exact(len)?.ok_or_else(|| Error::malformed("gzip extra field runs past the member"))?;
+            if len > 0 {
+                fixed.extend_from_slice(&feed.exact(len)?.ok_or_else(|| Error::malformed("gzip extra field runs past the member"))?);
+            }
         }
         for present in [flags & FNAME != 0, flags & FCOMMENT != 0] {
             if present {
-                while feed.byte()? != 0 {}
+                loop {
+                    let byte = feed.byte()?;
+                    if flags & FHCRC != 0 {
+                        fixed.push(byte);
+                    }
+                    if byte == 0 {
+                        break;
+                    }
+                }
             }
         }
         if flags & FHCRC != 0 {
-            feed.exact(2)?.ok_or_else(|| Error::malformed("gzip header checksum is truncated"))?;
+            let stored = feed.exact(2)?.ok_or_else(|| Error::malformed("gzip header checksum is truncated"))?;
+            let stored = u16::from_le_bytes([stored[0], stored[1]]);
+            let computed = (crate::utils::crc32::checksum(&fixed) & 0xffff) as u16;
+            if stored != computed {
+                return Err(Error::malformed(format!("gzip header crc mismatch: stored {stored:#06x}, computed {computed:#06x}")).into());
+            }
         }
 
+        self.members += 1;
         self.crc = crate::utils::crc32::Crc32::new();
         self.produced = 0;
         self.stage = Stage::Member(Box::new(InflateReader::new(feed)));

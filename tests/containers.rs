@@ -812,9 +812,9 @@ fn the_gzip_reader_keeps_failing_after_a_broken_member_header() {
     let first = common::compressible(50_000);
     let mut packed = gzip_members(&[&first, b"second member"]);
     let second = packed.len() - gzip_members(&[b"second member"]).len();
-    packed[second] = 0x00;
+    packed[second + 3] = 0xe0;
 
-    read_after_failure(&mut ttarchive::codecs::gzip::GzipReader::new(packed.as_slice()), "bad second magic");
+    read_after_failure(&mut ttarchive::codecs::gzip::GzipReader::new(packed.as_slice()), "reserved flags in the second header");
 }
 
 #[test]
