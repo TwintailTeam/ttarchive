@@ -23,6 +23,7 @@ struct Lzw {
     max_bits: u32,
     limit: usize,
     block_mode: bool,
+    first_entry: u16,
     previous: Option<u16>,
 }
 
@@ -41,7 +42,11 @@ impl Lzw {
             *slot = code as u8;
         }
 
-        Ok(Lzw { prefix: vec![0u16; limit], suffix, stack: Vec::with_capacity(limit), next: if block_mode { FIRST_FREE as usize } else { CLEAR as usize }, width: INIT_BITS, max_bits, limit, block_mode, previous: None })
+        // Block mode gives code 256 to "clear the dictionary", so its first
+        // entry is 257. Without it, as compress 2.0 wrote and `compress -C`
+        // still does, there is no such code and 256 is an entry like any other.
+        let first_entry = if block_mode { FIRST_FREE } else { CLEAR };
+        Ok(Lzw { prefix: vec![0u16; limit], suffix, stack: Vec::with_capacity(limit), next: first_entry as usize, width: INIT_BITS, max_bits, limit, block_mode, first_entry, previous: None })
     }
 
     fn step(&mut self, code: u16, out: &mut Vec<u8>) -> Result<()> {
@@ -54,11 +59,11 @@ impl Lzw {
 
         if code as usize == self.next {
             let first = self.previous.ok_or_else(|| Error::malformed("compress stream opens with a deferred code"))?;
-            self.stack.push(first_byte(first, &self.prefix, &self.suffix));
+            self.stack.push(first_byte(first, self.first_entry, &self.prefix, &self.suffix));
             current = first;
         }
 
-        while current >= FIRST_FREE {
+        while current >= self.first_entry {
             self.stack.push(self.suffix[current as usize]);
             current = self.prefix[current as usize];
             if self.stack.len() > self.limit {
@@ -222,8 +227,8 @@ pub fn decompress(data: &[u8], size_hint: usize) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-fn first_byte(mut code: u16, prefix: &[u16], suffix: &[u8]) -> u8 {
-    while code >= FIRST_FREE {
+fn first_byte(mut code: u16, first_entry: u16, prefix: &[u16], suffix: &[u8]) -> u8 {
+    while code >= first_entry {
         code = prefix[code as usize];
     }
     suffix[code as usize]

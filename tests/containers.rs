@@ -119,6 +119,25 @@ fn unix_compress_handles_every_code_width() {
 }
 
 #[test]
+fn unix_compress_reads_a_stream_written_without_block_mode() {
+    // Built by tests/fixtures/compress/mk_no_block_mode.py, which checks each
+    // one against gzip. The same bytes with the block-mode bit set must not
+    // decode to the same thing, or the fixtures would prove nothing.
+    for bits in [10, 12, 16] {
+        let packed = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/compress/no_block_mode_{bits}.Z"))).unwrap();
+        assert_eq!(packed[2], bits, "the header should name the width and nothing else");
+
+        let plain = compress::decompress(&packed, 0).unwrap_or_else(|e| panic!("{bits} bits: {e}"));
+        assert_eq!(plain.len(), 45_078, "{bits} bits");
+        assert_eq!(ttarchive::utils::crc32::checksum(&plain), 0xfc10_8808, "{bits} bits");
+
+        let mut block_mode = packed.clone();
+        block_mode[2] |= 0x80;
+        assert!(compress::decompress(&block_mode, 0).map_or(true, |other| other != plain), "{bits} bits: block mode made no difference");
+    }
+}
+
+#[test]
 fn a_compress_stream_with_a_bad_header_is_refused() {
     assert!(compress::decompress(&[0x1f, 0x9d, 0x00], 0).is_err(), "9 bits is the minimum, 0 must be refused");
     assert!(compress::decompress(&[0x00, 0x00, 0x8b], 0).is_err(), "the magic must be checked");
