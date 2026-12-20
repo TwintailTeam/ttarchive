@@ -62,18 +62,19 @@ impl<R: Read> Pending<R> {
         self.at = 0;
     }
 
-    fn exactly(&mut self, buf: &mut [u8]) -> Result<bool> {
+    /// Fills as much of `buf` as the input still holds, and says how much
+    /// that was.
+    fn some(&mut self, buf: &mut [u8]) -> Result<usize> {
         let mut filled = 0usize;
         while filled < buf.len() {
             match self.read(&mut buf[filled..]) {
-                Ok(0) if filled == 0 => return Ok(false),
-                Ok(0) => return Err(Error::malformed("lzip stream ends in the middle of a field")),
+                Ok(0) => break,
                 Ok(n) => filled += n,
                 Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(e) => return Err(Error::from(e)),
             }
         }
-        Ok(true)
+        Ok(filled)
     }
 }
 
@@ -81,51 +82,90 @@ enum Stage<R> {
     Between(Pending<R>),
     Member(Box<LzmaDecoder<Pending<R>>>, crate::utils::crc32::Crc32, u64),
     Done,
+    Failed,
 }
 
 pub struct Reader<R> {
     stage: Stage<R>,
+    members: u64,
+    allowed_dictionary: u64,
 }
 
 impl<R: Read> Reader<R> {
-    pub fn new(inner: R) -> Self { Reader { stage: Stage::Between(Pending::new(inner)) } }
+    pub fn new(inner: R) -> Self { Reader { stage: Stage::Between(Pending::new(inner)), members: 0, allowed_dictionary: u64::MAX } }
 
+    /// Refuse any member that declares a dictionary larger than `bytes`.
+    ///
+    /// A member header declares the dictionary its matches reach back over,
+    /// and a decoder may come to hold that much. The format allows up to
+    /// 512 MiB.
+    pub fn limit_dictionary(mut self, bytes: u64) -> Self {
+        self.allowed_dictionary = bytes;
+        self
+    }
+
+    /// Reads the next member header, or decides that the stream is over.
+    ///
+    /// The first member has to be there. After it, the rule is lzip's own:
+    /// whatever follows the last member is trailing data and is ignored,
+    /// unless it looks like a member header that was damaged or cut short,
+    /// in which case a member has probably been lost and that is an error.
     fn start_member(&mut self, mut source: Pending<R>) -> Result<()> {
         let mut header = [0u8; HEADER_LEN];
-        if !source.exactly(&mut header)? {
+        let held = source.some(&mut header)?;
+        let first = self.members == 0;
+
+        if held < HEADER_LEN {
+            let seen = held.min(MAGIC.len());
+            if first {
+                return Err(Error::malformed("lzip stream is too short to hold a member header"));
+            }
+            if seen > 0 && header[..seen] == MAGIC[..seen] {
+                return Err(Error::malformed("lzip stream ends inside a member header"));
+            }
             self.stage = Stage::Done;
             return Ok(());
         }
 
-        if header.iter().all(|&b| b == 0) {
+        if header[..4] != MAGIC {
+            let matching = header.iter().zip(MAGIC).filter(|(found, wanted)| *found == wanted).count();
+            if first {
+                return Err(Error::malformed("lzip member does not start with the LZIP magic"));
+            }
+            if matching > 1 {
+                return Err(Error::malformed("lzip member header is corrupt"));
+            }
             self.stage = Stage::Done;
             return Ok(());
-        }
-        if header[..4] != MAGIC {
-            return Err(Error::malformed("lzip member does not start with the LZIP magic"));
         }
         if header[4] != 1 {
             return Err(Error::Unsupported(Unsupported::Other("an lzip stream of a version other than 1")));
         }
 
         let dict = dictionary_size(header[5])?;
+        if dict as u64 > self.allowed_dictionary {
+            return Err(Error::malformed(format!("lzip member declares a {dict} byte dictionary, past the {} this reader allows", self.allowed_dictionary)));
+        }
         let props = Properties { lc: LC, lp: LP, pb: PB, dict_size: dict };
 
+        self.members += 1;
         self.stage = Stage::Member(Box::new(LzmaDecoder::new(source, props, None)?), crate::utils::crc32::Crc32::new(), 0);
         Ok(())
     }
 
     fn finish_member(&mut self, decoder: LzmaDecoder<Pending<R>>, crc: crate::utils::crc32::Crc32, produced: u64) -> Result<()> {
+        let packed = decoder.consumed() as u64;
         let (mut source, leftover) = decoder.into_parts();
         source.put_back(leftover);
 
         let mut trailer = [0u8; TRAILER_LEN];
-        if !source.exactly(&mut trailer)? {
+        if source.some(&mut trailer)? < TRAILER_LEN {
             return Err(Error::malformed("lzip member has no trailer"));
         }
 
         let stored_crc = u32::from_le_bytes([trailer[0], trailer[1], trailer[2], trailer[3]]);
         let stored_size = u64::from_le_bytes(trailer[4..12].try_into().expect("eight bytes"));
+        let stored_member = u64::from_le_bytes(trailer[12..20].try_into().expect("eight bytes"));
 
         let computed = crc.finish();
         if computed != stored_crc {
@@ -135,24 +175,26 @@ impl<R: Read> Reader<R> {
             return Err(Error::SizeMismatch { entry: "lzip member".to_owned(), expected: stored_size, found: produced });
         }
 
-        self.start_member(source)
-    }
-}
-
-impl<R: Read> Read for Reader<R> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if buf.is_empty() {
-            return Ok(0);
+        let member = HEADER_LEN as u64 + packed + TRAILER_LEN as u64;
+        if member != stored_member {
+            return Err(Error::malformed(format!("lzip member is {member} bytes long, but its trailer records {stored_member}")));
         }
 
+        self.start_member(source)
+    }
+
+    fn advance(&mut self, buf: &mut [u8]) -> Result<usize> {
         loop {
-            match std::mem::replace(&mut self.stage, Stage::Done) {
-                Stage::Done => return Ok(0),
+            match std::mem::replace(&mut self.stage, Stage::Failed) {
+                Stage::Done => {
+                    self.stage = Stage::Done;
+                    return Ok(0);
+                }
+                Stage::Failed => return Err(Error::malformed("the lzip stream already failed and cannot be read further")),
                 Stage::Between(source) => self.start_member(source)?,
-                Stage::Member(mut decoder, crc, produced) => {
+                Stage::Member(mut decoder, mut crc, produced) => {
                     let n = decoder.read(buf)?;
                     if n > 0 {
-                        let mut crc = crc;
                         crc.update(&buf[..n]);
                         self.stage = Stage::Member(decoder, crc, produced + n as u64);
                         return Ok(n);
@@ -161,6 +203,15 @@ impl<R: Read> Read for Reader<R> {
                 }
             }
         }
+    }
+}
+
+impl<R: Read> Read for Reader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        Ok(self.advance(buf)?)
     }
 }
 
@@ -244,53 +295,12 @@ pub fn compress_at(data: &[u8], depth: usize, level: crate::codecs::Level) -> Re
     writer.finish()
 }
 
+/// Decode every member in `data`.
+///
+/// `size_hint` sizes the first allocation only. This is [`Reader`] run to its
+/// end, so the two accept and refuse the same streams.
 pub fn decompress(data: &[u8], size_hint: usize) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(crate::utils::limits::prealloc(size_hint as u64));
-    let mut at = 0usize;
-
-    while at < data.len() {
-        if data[at..].iter().all(|&b| b == 0) {
-            break;
-        }
-        if at + HEADER_LEN > data.len() {
-            return Err(Error::malformed("lzip member is too short to hold a header"));
-        }
-        if data[at..at + 4] != MAGIC {
-            return Err(Error::malformed("lzip member does not start with the LZIP magic"));
-        }
-
-        let version = data[at + 4];
-        if version != 1 {
-            return Err(Error::Unsupported(Unsupported::Other("an lzip stream of a version other than 1")));
-        }
-
-        let dict = dictionary_size(data[at + 5])?;
-        at += HEADER_LEN;
-
-        let properties = Properties { lc: LC, lp: LP, pb: PB, dict_size: dict };
-        let start = out.len();
-
-        let mut decoder = LzmaDecoder::new(&data[at..], properties, None)?;
-        decoder.read_to_end(&mut out)?;
-        at += decoder.consumed();
-
-        if at + TRAILER_LEN > data.len() {
-            return Err(Error::malformed("lzip member has no trailer"));
-        }
-
-        let stored_crc = u32::from_le_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]);
-        let stored_size = u64::from_le_bytes(data[at + 4..at + 12].try_into().expect("eight bytes"));
-        at += TRAILER_LEN;
-
-        let produced = &out[start..];
-        let computed = crate::utils::crc32::checksum(produced);
-        if computed != stored_crc {
-            return Err(Error::ChecksumMismatch { entry: "lzip member".to_owned(), expected: stored_crc, found: computed });
-        }
-        if produced.len() as u64 != stored_size {
-            return Err(Error::SizeMismatch { entry: "lzip member".to_owned(), expected: stored_size, found: produced.len() as u64 });
-        }
-    }
-
+    Reader::new(data).read_to_end(&mut out)?;
     Ok(out)
 }
