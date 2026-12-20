@@ -135,6 +135,16 @@ pub fn extract(archive: &Path, dest: &Path, options: &ExtractOptions, reporter: 
                 }
 
                 if item.kind == EntryKind::Symlink {
+                    // A link that is not going to be made is passed over
+                    // like any other entry that is not wanted: what it
+                    // points at is neither read nor judged.
+                    if !options.restore_symlinks {
+                        discard(&mut stream, location.size, buffer).map_err(explain)?;
+                        links.lock().unwrap_or_else(|p| p.into_inner()).push((slot, String::new()));
+                        at += location.size;
+                        continue;
+                    }
+
                     crate::utils::limits::link_target(location.size, &item.name)?;
                     let mut target = Vec::with_capacity(location.size as usize);
                     copy_entry(&mut stream, &mut target, location, &item.name, reporter, buffer).map_err(explain)?;
