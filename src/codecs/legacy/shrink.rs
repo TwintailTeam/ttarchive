@@ -34,6 +34,11 @@ impl Table {
         Table { parent, value, is_prefix: Box::new([false; TABLE_SIZE]), next: FIRST_FREE }
     }
 
+    /// Give the lowest free code to the string of `parent` with `value` after
+    /// it. A table with no free code is left as it is: APPNOTE lets a writer
+    /// clear whenever it likes and does not say it must, so one that never
+    /// does goes on with the strings it has. unzip and 7-Zip call that a
+    /// data error.
     fn allocate(&mut self, parent: u16, value: u8) {
         while self.next < TABLE_SIZE && self.parent[self.next] != FREE {
             self.next += 1;

@@ -282,6 +282,33 @@ fn a_read_that_fails_under_a_legacy_decoder_is_reported_and_not_taken_for_the_en
 }
 
 #[test]
+fn a_shrink_stream_that_fills_its_table_and_never_clears_goes_on_with_the_strings_it_has() {
+    // 7,936 literals give the table its last free code; the writer clears
+    // nothing and carries on. APPNOTE lets a writer clear "at any time" and
+    // says nothing of having to, so the strings in the table stay as they are
+    // and no more are added. unzip and 7-Zip call the first code after that a
+    // data error instead. Going on cannot produce bytes a writer did not
+    // mean: one that stopped adding strings meant exactly these, and for any
+    // other the entry's CRC decides.
+    let letters: Vec<u8> = (0..7940u32).map(|i| b'a' + (i % 7) as u8).collect();
+    let mut codes: Vec<(u32, u32)> = letters.iter().map(|&letter| (u32::from(letter), 9)).collect();
+
+    // Code 257 is the first pair of letters and 8191 the last pair the table
+    // had room for.
+    codes.push((257, 9));
+    codes.extend([(256, 9), (1, 9), (256, 10), (1, 10), (256, 11), (1, 11), (256, 12), (1, 12)]);
+    codes.push((8191, 13));
+
+    let mut plain = letters.clone();
+    plain.extend_from_slice(&letters[..2]);
+    plain.extend_from_slice(&letters[7934..7936]);
+
+    let packed = shrunk(&codes);
+    assert!(legacy::decompress_exact(Method::Shrink, &packed, 0, plain.len() as u64).unwrap() == plain);
+    assert!(extracted("legacy-shrink-full", 1, &packed, &plain).unwrap() == plain);
+}
+
+#[test]
 fn a_legacy_entry_that_ends_before_its_packed_bytes_do_still_has_them_all_read() {
     // An encrypted entry checks its authentication code when the last of its
     // packed bytes has been read, so a decoder that stopped reading at the
