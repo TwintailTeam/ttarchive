@@ -125,7 +125,7 @@ impl Wrapper {
     fn worker_memory(self, level: Level) -> usize {
         match self {
             Wrapper::Bzip2 => 24 * 100_000 * level.bzip2_block_size() as usize,
-            Wrapper::Xz | Wrapper::Lzip => 12 * lzma::encode::dictionary_at(usize::MAX, level) as usize,
+            Wrapper::Xz | Wrapper::Lzip => lzma::encode::encoder_memory(self.piece(level), level),
             Wrapper::Zstd => 64 << 20,
             _ => 3 << 20,
         }
@@ -450,13 +450,14 @@ impl Parallel {
     /// hold, and the most that may come to.
     ///
     /// A worker holds its piece, its output and its compressor's tables:
-    /// about 26 MiB for bzip2, 80 MiB for xz at the default level, and
-    /// several hundred for xz at its best. The budget the rest of the
-    /// pipeline works to, 64 MiB, would leave bzip2 two workers and xz less
-    /// than one. This one gives the lighter compressors a worker per thread,
-    /// xz about eight, and xz at its best a single one.
+    /// about 26 MiB for bzip2, 130 MiB for xz at the default level, which
+    /// is what xz itself gives each of its threads, and close to a gigabyte
+    /// for xz at its best. The budget the rest of the pipeline works to,
+    /// 64 MiB, would leave bzip2 two workers and xz less than one. This one
+    /// gives every compressor but xz at its best a worker per thread, up to
+    /// sixteen, and that one two.
     const PER_THREAD: usize = 128 << 20;
-    const BUDGET_MAX: usize = 1 << 30;
+    const BUDGET_MAX: usize = 2 << 30;
 
     fn new(out: BufWriter<File>, wrapper: Wrapper, level: Level, threads: Option<usize>) -> Self {
         let wanted = thread_count(threads, usize::MAX);

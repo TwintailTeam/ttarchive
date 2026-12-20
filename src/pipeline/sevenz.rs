@@ -456,7 +456,7 @@ pub fn create<I: IntoIterator<Item = P>, P: AsRef<Path>>(archive: &Path, inputs:
 /// What the workers packing folders may together hold, as for a tarball's
 /// pieces: more with every thread asked for, to a ceiling.
 const PACKING_PER_THREAD: u64 = 128 << 20;
-const PACKING_BUDGET_MAX: u64 = 1 << 30;
+const PACKING_BUDGET_MAX: u64 = 2 << 30;
 
 /// Cut `sources` where the writer would close one folder and open the next:
 /// before the first entry with data to arrive once a folder holds a block.
@@ -496,8 +496,7 @@ fn fill<W: Write + Seek>(writer: &mut SevenZWriter<W>, sources: &[create::Source
 
     // A worker keeps what its run packs to, which for data that will not
     // compress is the run itself, and an encoder with its tables.
-    let dictionary = crate::codecs::lzma::encode::dictionary_at(usize::MAX, options.level) as u64;
-    let each = DEFAULT_BLOCK_SIZE + 12 * dictionary;
+    let each = DEFAULT_BLOCK_SIZE + crate::codecs::lzma::encode::encoder_memory(usize::MAX, options.level) as u64;
     let budget = (wanted as u64 * PACKING_PER_THREAD).clamp(512 << 20, PACKING_BUDGET_MAX);
     let workers = ((budget / each).max(1) as usize).min(wanted);
 

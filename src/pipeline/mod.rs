@@ -219,7 +219,7 @@ pub struct CreateOptions {
     /// A tarball is compressed in pieces, one per worker at a time, and the
     /// pieces are the same whatever the number of threads, so the archive
     /// does not depend on it. Each worker holds its piece and its
-    /// compressor's tables: up to about 128 MiB per thread, and 1 GiB in
+    /// compressor's tables: up to about 128 MiB per thread, and 2 GiB in
     /// all. A raw `.tar.lzma` cannot be cut into pieces and uses one thread.
     ///
     /// A 7z is packed a solid block of 64 MiB to a worker in the same way,
