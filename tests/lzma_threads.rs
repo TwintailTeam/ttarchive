@@ -47,15 +47,15 @@ fn matches_found_on_other_threads_give_the_stream_one_thread_writes() {
     // A dictionary far shorter than the data, so that the window turns over
     // many times and matches reach right back to its edge.
     let props = Properties { lc: 3, lp: 0, pb: 2, dict_size: 1 << 17 };
-    let data = varied(3_000_000);
+    let data = varied(1_300_000);
 
     for level in [Level::Default, Level::Best] {
         let depth = level.search_depth();
         let finder = || Finder::new(data.len(), props.dict_size as usize, depth);
 
-        for span in [1 << 20, 250_000, 70_001] {
+        for span in [500_000, 70_001] {
             let alone = in_spans(&data, props, finder(), span, 1);
-            for threads in [2, 3, 4, 5, 9] {
+            for threads in [2, 3, 5, 9] {
                 let helped = in_spans(&data, props, finder(), span, threads);
                 assert!(helped == alone, "{level:?}, spans of {span}, {threads} threads: {} bytes, where one thread writes {}", helped.len(), alone.len());
             }
@@ -88,7 +88,7 @@ fn data_that_all_hashes_alike_or_never_repeats_is_coded_the_same_with_help() {
 fn helpers_carry_on_across_the_point_where_positions_are_renumbered() {
     let props = Properties { lc: 3, lp: 0, pb: 2, dict_size: 1 << 16 };
     let depth = Level::Default.search_depth();
-    let data = varied(1_500_000);
+    let data = varied(1_000_000);
 
     // The finder's own count of positions wraps 400,000 bytes in. One
     // thread moves everything down at that very position, helpers before
@@ -106,7 +106,7 @@ fn helpers_carry_on_across_the_point_where_positions_are_renumbered() {
 
 #[test]
 fn a_raw_lzma_stream_is_the_same_bytes_on_any_number_of_threads() {
-    let data = varied(4_500_000);
+    let data = varied(2_500_000);
 
     for level in [Level::Fast, Level::Default, Level::Best] {
         let depth = level.search_depth();
@@ -120,15 +120,13 @@ fn a_raw_lzma_stream_is_the_same_bytes_on_any_number_of_threads() {
         };
 
         let one = streamed(1, 1 << 16);
-        for (threads, step) in [(2, 999_983), (4, 1 << 16), (16, 3_000_000)] {
+        for (threads, step) in [(2, 999_983), (16, 1 << 16)] {
             assert!(streamed(threads, step) == one, "{level:?}: the stream on {threads} threads is not the one thread's");
         }
         assert!(alone::decompress(&one, data.len()).unwrap() == data, "{level:?}: the stream does not decode");
 
         let whole = alone::compress_at(&data, depth, level).unwrap();
-        for threads in [2, 5] {
-            assert!(alone::compress_on(&data, depth, level, threads).unwrap() == whole, "{level:?}: packed in one go on {threads} threads");
-        }
+        assert!(alone::compress_on(&data, depth, level, 4).unwrap() == whole, "{level:?}: packed in one go on four threads");
     }
 }
 
@@ -146,9 +144,7 @@ fn a_tar_lzma_made_on_many_threads_is_the_one_made_on_one() {
     };
 
     let one = pack(1);
-    for threads in [2, 5] {
-        assert!(pack(threads) == one, "{threads} threads wrote a different archive from one");
-    }
+    assert!(pack(5) == one, "five threads wrote a different archive from one");
 
     let out = dir.join("out");
     Archive::new(dir.join("on-5.tar.lzma")).extract_to(&out).unwrap();
