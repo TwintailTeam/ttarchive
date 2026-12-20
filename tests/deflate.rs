@@ -139,6 +139,42 @@ fn the_lazy_levels_search_their_whole_hash_chain() {
     assert!(best * 1000 < default * 990, "best ({best}) should find matches default ({default}) does not");
 }
 
+fn base64_noise(len: usize) -> Vec<u8> {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+    let mut state = 0x9e37_79b9u32;
+    (0..len)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            ALPHABET[(state >> 13) as usize % 64]
+        })
+        .collect()
+}
+
+#[test]
+fn text_with_nothing_to_match_is_still_huffman_coded() {
+    let data = base64_noise(1_000_000);
+
+    for level in [Level::Fast, Level::Default, Level::Best] {
+        let packed = compress(&data, level);
+        assert_eq!(decompress(&packed, data.len()).unwrap(), data, "{level:?}");
+        assert!(packed.len() * 100 < data.len() * 78, "{level:?}: six bits of noise a byte should code to about 75%, got {} of {}", packed.len(), data.len());
+
+        let mut encoder = DeflateEncoder::new(Vec::new(), level);
+        encoder.write_all(&data).unwrap();
+        let streamed = encoder.finish_inner().unwrap();
+        assert_eq!(decompress(&streamed, data.len()).unwrap(), data, "{level:?}, streamed");
+        assert!(streamed.len() * 100 < data.len() * 78, "{level:?}, streamed: got {} of {}", streamed.len(), data.len());
+    }
+
+    let noise: Vec<u8> = (0..600_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8 ^ (i >> 3) as u8).collect();
+    let packed = compress(&noise, Level::Default);
+    assert_eq!(decompress(&packed, noise.len()).unwrap(), noise);
+    assert!(packed.len() <= noise.len() + noise.len() / 1000 + 64, "bytes with nothing to gain must not grow: {} -> {}", noise.len(), packed.len());
+}
+
 #[test]
 fn round_trips_multi_block_input() {
     let mut data = Vec::with_capacity(1_500_000);

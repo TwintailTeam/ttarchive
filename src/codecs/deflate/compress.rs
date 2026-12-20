@@ -113,6 +113,15 @@ struct Freqs {
 }
 
 impl Freqs {
+    fn of_bytes(data: &[u8]) -> Self {
+        let mut f = Freqs { literal: [0; NUM_LITERAL], distance: [0; NUM_DIST] };
+        for &byte in data {
+            f.literal[byte as usize] += 1;
+        }
+        f.literal[END_OF_BLOCK] += 1;
+        f
+    }
+
     fn count(tokens: &[Token]) -> Self {
         let mut f = Freqs { literal: [0; NUM_LITERAL], distance: [0; NUM_DIST] };
         for &t in tokens {
@@ -310,7 +319,7 @@ impl BlockWriter {
             if matched * 100 < PROBE_SIZE * INCOMPRESSIBLE_PERCENT {
                 self.finder = finder;
                 self.tokens = tokens;
-                self.write_stored(data, is_final);
+                self.write_unmatched(data, is_final);
                 return;
             }
         }
@@ -325,8 +334,7 @@ impl BlockWriter {
         let dynamic = DynamicHeader::build(&freqs);
         let dynamic_bits = 3 + dynamic.header_bits() + payload_bits(&tokens, &dynamic.lit_lengths, &dynamic.dist_lengths);
 
-        let chunks = data.len().div_ceil(MAX_STORED).max(1) as u64;
-        let stored_bits = chunks * (3 + 32 + 7) + data.len() as u64 * 8;
+        let stored_bits = stored_bits(data.len());
 
         if stored_bits <= fixed_bits && stored_bits <= dynamic_bits {
             self.write_stored(data, is_final);
@@ -337,6 +345,30 @@ impl BlockWriter {
         }
 
         self.tokens = tokens;
+    }
+
+    /// Write a block the probe found no repetition in.
+    ///
+    /// No repetition does not mean no gain: text in a small alphabet, base64
+    /// for one, has nothing to match and still shrinks by a quarter under a
+    /// Huffman code alone. So the bytes are costed as literals, and stored
+    /// only when that code would not pay for its own header.
+    fn write_unmatched(&mut self, data: &[u8], is_final: bool) {
+        let freqs = Freqs::of_bytes(data);
+        let header = DynamicHeader::build(&freqs);
+
+        let coded_bits = 3 + header.header_bits() + freqs.literal.iter().zip(&header.lit_lengths).map(|(&count, &length)| count as u64 * length as u64).sum::<u64>();
+        if stored_bits(data.len()) <= coded_bits {
+            self.write_stored(data, is_final);
+            return;
+        }
+
+        self.write_dynamic_header(&header, is_final);
+        let codes = canonical_codes(&header.lit_lengths);
+        for &byte in data {
+            self.bits.write_bits(codes[byte as usize] as u32, header.lit_lengths[byte as usize] as u32);
+        }
+        self.bits.write_bits(codes[END_OF_BLOCK] as u32, header.lit_lengths[END_OF_BLOCK] as u32);
     }
 
     fn write_stored(&mut self, data: &[u8], is_final: bool) {
@@ -377,6 +409,14 @@ impl BlockWriter {
     }
 
     fn write_dynamic(&mut self, tokens: &[Token], header: &DynamicHeader, is_final: bool) {
+        self.write_dynamic_header(header, is_final);
+
+        let lit_codes = canonical_codes(&header.lit_lengths);
+        let dist_codes = canonical_codes(&header.dist_lengths);
+        emit_tokens(&mut self.bits, tokens, &lit_codes, &header.lit_lengths, &dist_codes, &header.dist_lengths);
+    }
+
+    fn write_dynamic_header(&mut self, header: &DynamicHeader, is_final: bool) {
         self.bits.write_bits(is_final as u32, 1);
         self.bits.write_bits(2, 2);
 
@@ -395,12 +435,12 @@ impl BlockWriter {
                 self.bits.write_bits(extra_value as u32, extra_bits as u32);
             }
         }
-
-        let lit_codes = canonical_codes(&header.lit_lengths);
-        let dist_codes = canonical_codes(&header.dist_lengths);
-        emit_tokens(&mut self.bits, tokens, &lit_codes, &header.lit_lengths, &dist_codes, &header.dist_lengths);
     }
 }
+
+/// What `len` bytes cost as stored blocks: a header for each 65,535 of them,
+/// counting the padding to a byte boundary at its worst.
+fn stored_bits(len: usize) -> u64 { len.div_ceil(MAX_STORED).max(1) as u64 * (3 + 32 + 7) + len as u64 * 8 }
 
 fn emit_tokens(bits: &mut BitWriter, tokens: &[Token], lit_codes: &[u16], lit_lengths: &[u8], dist_codes: &[u16], dist_lengths: &[u8]) {
     for &t in tokens {
