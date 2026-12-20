@@ -5,6 +5,7 @@ use crate::tar::header::{self, BLOCK, Format, Header, Kind};
 use crate::tar::pax::{self, Attributes};
 use crate::tar::sparse::{self, Map};
 use crate::utils::error::{Error, Result};
+use crate::utils::limits::MemoryLimit;
 
 const MAX_METADATA: u64 = 64 * 1024 * 1024;
 
@@ -49,10 +50,29 @@ pub struct TarReader<R> {
     position: u64,
     global: Attributes,
     finished: bool,
+    limit: MemoryLimit,
+}
+
+struct Tracked<'a, R> {
+    reader: &'a mut TarReader<R>,
+}
+
+impl<R: Read> Read for Tracked<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.reader.inner.read(buf)?;
+        self.reader.position += n as u64;
+        Ok(n)
+    }
 }
 
 impl<R: Read> TarReader<R> {
-    pub fn new(inner: R) -> Self { TarReader { inner, position: 0, global: Attributes::default(), finished: false } }
+    pub fn new(inner: R) -> Self { TarReader { inner, position: 0, global: Attributes::default(), finished: false, limit: MemoryLimit::default() } }
+
+    /// Hold what the archive makes this reader set aside to `limit`.
+    pub fn within(mut self, limit: MemoryLimit) -> Self {
+        self.limit = limit;
+        self
+    }
 
     pub fn into_inner(self) -> R { self.inner }
 
@@ -251,6 +271,43 @@ impl<R: Read> TarReader<R> {
 
         self.skip(header::padding(stored) as u64)?;
         Ok(stored)
+    }
+
+    /// Write a sparse entry into `file` with its holes left as holes.
+    ///
+    /// The stored bytes go where the entry's map places them and the file is
+    /// then set to its full length, so nothing the size of the holes is ever
+    /// held in memory or, on a file system with sparse files, on disk.
+    /// Returns the file's full length. `on_bytes` is told of the stored bytes
+    /// as they are written and of the holes at the end.
+    pub fn restore_sparse(&mut self, entry: &TarEntry, file: &mut std::fs::File, buffer: &mut [u8], mut on_bytes: impl FnMut(u64)) -> Result<u64> {
+        let Some(recorded) = entry.sparse.as_ref().filter(|_| entry.is_sparse() && entry.kind.carries_data()) else {
+            return self.copy_data(entry, file, buffer, on_bytes);
+        };
+
+        let stored = entry.stored_size();
+        let limit = self.limit;
+        let mut input = Tracked { reader: self };
+
+        let parsed;
+        let (map, held) = if recorded.in_data {
+            let (map, used) = sparse::read_map(&mut input, recorded.real_size, stored, limit)?;
+            parsed = map;
+            (&parsed, stored - used)
+        } else {
+            (recorded, stored)
+        };
+
+        let data = map.stored_size();
+        if data > held {
+            return Err(Error::malformed("tar sparse data is shorter than its map declares"));
+        }
+        sparse::restore(map, &mut input, file, buffer, &mut on_bytes)?;
+        file.set_len(map.real_size)?;
+        on_bytes(map.real_size - data);
+
+        self.skip(held - data + header::padding(stored) as u64)?;
+        Ok(map.real_size)
     }
 
     pub fn read_data(&mut self, entry: &TarEntry) -> Result<Vec<u8>> {

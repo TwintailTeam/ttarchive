@@ -1,4 +1,4 @@
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 
 use crate::platform::{EntryKind, EntryMeta, mode};
 use crate::tar::header::{self, BLOCK, Format, Header, Kind};
@@ -122,21 +122,50 @@ impl<W: Write> TarWriter<W> {
     }
 
     pub fn add_sparse(&mut self, name: &str, meta: &EntryMeta, data: &[u8]) -> Result<bool> {
-        let map = sparse::scan(data);
-        if !sparse::worth_it(&map, data) {
-            self.add_entry(name, meta, data, "")?;
+        if self.add_sparse_from(name, meta, &mut std::io::Cursor::new(data), data.len() as u64)? {
+            return Ok(true);
+        }
+        self.add_entry(name, meta, data, "")?;
+        Ok(false)
+    }
+
+    /// Store `size` bytes of `file` with their long runs of zeros left out.
+    ///
+    /// The file is read twice, once to find the holes and once to copy what
+    /// lies between them, so it is never held in memory. Returns `false`,
+    /// having written nothing, when the file has too few zeros to gain from
+    /// it; the caller then stores it the ordinary way.
+    pub fn add_sparse_from<F: Read + Seek>(&mut self, name: &str, meta: &EntryMeta, file: &mut F, size: u64) -> Result<bool> {
+        let mut buffer = vec![0u8; crate::utils::io::COPY_BUF];
+
+        file.seek(SeekFrom::Start(0))?;
+        let mut scanner = sparse::Scanner::default();
+        let mut left = size;
+        while left > 0 {
+            let want = left.min(buffer.len() as u64) as usize;
+            let n = match file.read(&mut buffer[..want]) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e.into()),
+            };
+            scanner.feed(&buffer[..n]);
+            left -= n as u64;
+        }
+
+        let map = scanner.finish(size);
+        if !sparse::worth_it(&map) {
             return Ok(false);
         }
 
         let head = sparse::to_data(&map);
-        let body = sparse::gather(&map, data);
-        let stored = (head.len() + body.len()) as u64;
+        let stored = head.len() as u64 + map.stored_size();
 
         let mut extended = Attributes::default();
         extended.set("GNU.sparse.major", b"1".to_vec());
         extended.set("GNU.sparse.minor", b"0".to_vec());
         extended.set("GNU.sparse.name", name.as_bytes().to_vec());
-        extended.set("GNU.sparse.realsize", data.len().to_string().into_bytes());
+        extended.set("GNU.sparse.realsize", size.to_string().into_bytes());
         extended.set("size", stored.to_string().into_bytes());
         let mut uname = Vec::new();
         let mut gname = Vec::new();
@@ -149,7 +178,32 @@ impl<W: Write> TarWriter<W> {
 
         self.emit(&header::write(&header))?;
         self.emit(&head)?;
-        self.emit(&body)?;
+
+        for segment in &map.segments {
+            if segment.length == 0 {
+                continue;
+            }
+            file.seek(SeekFrom::Start(segment.offset))?;
+
+            let mut left = segment.length;
+            while left > 0 {
+                let want = left.min(buffer.len() as u64) as usize;
+                let n = match file.read(&mut buffer[..want]) {
+                    // The file shrank since it was scanned. The header has
+                    // gone out, so the missing bytes are stored as zeros.
+                    Ok(0) => {
+                        buffer[..want].fill(0);
+                        want
+                    }
+                    Ok(n) => n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e.into()),
+                };
+                self.emit(&buffer[..n])?;
+                left -= n as u64;
+            }
+        }
+
         self.pad_to_block(stored)?;
         Ok(true)
     }

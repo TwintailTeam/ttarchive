@@ -680,17 +680,21 @@ where
                     tar.start_entry(name, meta, 0, &String::from_utf8_lossy(&target))?;
                     summary.symlinks += 1;
                 }
-                EntryKind::File if options.sparse && *size >= SPARSE_MINIMUM => {
-                    let data = fs::read(path)?;
-                    tar.add_sparse(name, meta, &data)?;
-                    reporter.add_bytes(data.len() as u64);
-                    summary.files += 1;
-                    summary.bytes += data.len() as u64;
-                }
                 EntryKind::File => {
-                    tar.start_entry(name, meta, *size, "")?;
-
                     let mut file = crate::utils::io::open(path)?;
+
+                    if options.sparse && *size >= SPARSE_MINIMUM {
+                        if tar.add_sparse_from(name, meta, &mut file, *size)? {
+                            reporter.add_bytes(*size);
+                            summary.files += 1;
+                            summary.bytes += *size;
+                            reporter.finish_entry();
+                            continue;
+                        }
+                        std::io::Seek::rewind(&mut file)?;
+                    }
+
+                    tar.start_entry(name, meta, *size, "")?;
                     let mut written = 0u64;
 
                     while written < *size {
@@ -778,7 +782,7 @@ fn write_bodies(source: &Source, found: &[Scanned], bodies: &[Body], options: &E
     }
 
     let Some(access) = source.random_access() else {
-        return write_bodies_in_order(source, found, bodies, restore, stopper, reporter);
+        return write_bodies_in_order(source, found, bodies, options.memory(), restore, stopper, reporter);
     };
 
     let written = std::sync::atomic::AtomicU64::new(0);
@@ -793,20 +797,23 @@ fn write_bodies(source: &Source, found: &[Scanned], bodies: &[Body], options: &E
         reporter.start_entry(&entry.name);
         input.seek(std::io::SeekFrom::Start(entry.offset))?;
 
-        let produced = if let Some(map) = &entry.sparse {
-            let mut stored = crate::tar::sparse::room_for(entry.stored, "entry")?;
-            input.read_exact(&mut stored)?;
+        let produced = if let Some(recorded) = &entry.sparse {
+            let mut file = crate::utils::io::create(&body.target)?;
+            let mut stored = (&mut *input).take(entry.stored);
 
-            let whole = if map.in_data {
-                let (map, used) = crate::tar::sparse::from_data(&stored, map.real_size)?;
-                crate::tar::sparse::expand(&map, &stored[used..])?
+            let parsed;
+            let map = if recorded.in_data {
+                parsed = crate::tar::sparse::read_map(&mut stored, recorded.real_size, entry.stored, options.memory())?.0;
+                &parsed
             } else {
-                crate::tar::sparse::expand(map, &stored)?
+                recorded
             };
 
-            fs::write(&body.target, &whole)?;
-            reporter.add_bytes(whole.len() as u64);
-            whole.len() as u64
+            let data = map.stored_size();
+            crate::tar::sparse::restore(map, &mut stored, &mut file, buffer, |n| reporter.add_bytes(n))?;
+            file.set_len(map.real_size)?;
+            reporter.add_bytes(map.real_size - data);
+            map.real_size
         } else {
             let mut out = BufWriter::with_capacity(COPY_BUF, crate::utils::io::create(&body.target)?);
             let mut left = entry.stored;
@@ -831,10 +838,10 @@ fn write_bodies(source: &Source, found: &[Scanned], bodies: &[Body], options: &E
     Ok(written.load(std::sync::atomic::Ordering::Relaxed))
 }
 
-fn write_bodies_in_order(source: &Source, found: &[Scanned], bodies: &[Body], restore: &Restore, stopper: &Stopper, reporter: &Reporter) -> Result<u64> {
+fn write_bodies_in_order(source: &Source, found: &[Scanned], bodies: &[Body], limit: crate::utils::limits::MemoryLimit, restore: &Restore, stopper: &Stopper, reporter: &Reporter) -> Result<u64> {
     let wanted: HashMap<usize, &Body> = bodies.iter().map(|body| (body.index, body)).collect();
 
-    let mut reader = TarReader::new(source.reader()?);
+    let mut reader = TarReader::new(source.reader()?).within(limit);
     let mut buffer = vec![0u8; COPY_BUF];
     let mut written = 0u64;
     let mut index = 0usize;
@@ -852,10 +859,8 @@ fn write_bodies_in_order(source: &Source, found: &[Scanned], bodies: &[Body], re
         reporter.start_entry(&entry.name);
 
         if entry.is_sparse() {
-            let whole = reader.read_data(&entry)?;
-            fs::write(&body.target, &whole)?;
-            reporter.add_bytes(whole.len() as u64);
-            written += whole.len() as u64;
+            let mut file = crate::utils::io::create(&body.target)?;
+            written += reader.restore_sparse(&entry, &mut file, &mut buffer, |n| reporter.add_bytes(n))?;
         } else {
             let mut out = BufWriter::with_capacity(COPY_BUF, crate::utils::io::create(&body.target)?);
             written += reader.copy_data(&entry, &mut out, &mut buffer, |n| reporter.add_bytes(n))?;

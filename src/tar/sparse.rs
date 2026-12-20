@@ -1,6 +1,8 @@
+use std::io::{Read, Seek, SeekFrom, Write};
+
 use crate::tar::pax::Attributes;
 use crate::utils::error::{Error, Result};
-use crate::utils::limits;
+use crate::utils::limits::{self, MemoryLimit};
 
 pub(crate) fn room_for(declared: u64, what: &str) -> Result<Vec<u8>> {
     let len = usize::try_from(declared).map_err(|_| Error::malformed(format!("tar {what} claims {declared} bytes, more than this build can address")))?;
@@ -117,56 +119,187 @@ pub(crate) fn from_data(data: &[u8], real_size: u64) -> Result<(Map, usize)> {
     Ok((map, used))
 }
 
+fn fill_exact<R: Read + ?Sized>(input: &mut R, buffer: &mut [u8], short: &'static str) -> Result<()> {
+    let mut filled = 0usize;
+    while filled < buffer.len() {
+        match input.read(&mut buffer[filled..]) {
+            Ok(0) => return Err(Error::malformed(short)),
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(Error::from(e)),
+        }
+    }
+    Ok(())
+}
+
+/// Read a PAX 1.0 map from the head of an entry's data, a block at a time.
+///
+/// Returns the map and how many of the entry's `stored` bytes it took up.
+pub(crate) fn read_map<R: Read + ?Sized>(input: &mut R, real_size: u64, stored: u64, limit: MemoryLimit) -> Result<(Map, u64)> {
+    let mut block = [0u8; BLOCK];
+    let mut used = 0u64;
+
+    let mut segments: Vec<Segment> = Vec::new();
+    let mut digits: Option<u64> = None;
+    let mut offset: Option<u64> = None;
+    let mut wanted: Option<u64> = None;
+
+    'map: loop {
+        if stored - used < BLOCK as u64 {
+            return Err(Error::malformed("a PAX 1.0 sparse entry ends inside the block holding its map"));
+        }
+        fill_exact(input, &mut block, "a PAX 1.0 sparse entry ends inside the block holding its map")?;
+        used += BLOCK as u64;
+
+        for &byte in &block {
+            match byte {
+                b'0'..=b'9' => digits = Some(digits.unwrap_or(0).checked_mul(10).and_then(|value| value.checked_add((byte - b'0') as u64)).ok_or_else(|| Error::malformed("a PAX 1.0 sparse map holds a number too large to be an offset"))?),
+                b'\n' => {
+                    let value = digits.take().ok_or_else(|| Error::malformed("a PAX 1.0 sparse map holds a non-numeric field"))?;
+                    match wanted {
+                        None => {
+                            if value > stored / 4 {
+                                return Err(Error::malformed(format!("a PAX 1.0 sparse map claims {value} segments, more than its own length allows")));
+                            }
+                            limit.allow(value.saturating_mul(size_of::<Segment>() as u64), "a tar sparse map")?;
+                            wanted = Some(value);
+                        }
+                        Some(_) => match offset.take() {
+                            None => offset = Some(value),
+                            Some(offset) => segments.push(Segment { offset, length: value }),
+                        },
+                    }
+                    if wanted == Some(segments.len() as u64) {
+                        break 'map;
+                    }
+                }
+                _ => return Err(Error::malformed("a PAX 1.0 sparse map holds a non-numeric field")),
+            }
+        }
+    }
+
+    let map = Map { segments, real_size, in_data: false, stored: 0 };
+    map.validate()?;
+    Ok((map, used))
+}
+
+/// Write a sparse entry's stored bytes where its map places them.
+///
+/// `input` supplies the stored bytes in order. Nothing is written between
+/// the segments, so a file system that can leave a hole there does. The
+/// caller sets the file's final length, since the last hole has no byte to
+/// mark its end.
+pub(crate) fn restore<R: Read + ?Sized, W: Write + Seek>(map: &Map, input: &mut R, out: &mut W, buffer: &mut [u8], mut on_bytes: impl FnMut(u64)) -> Result<()> {
+    map.validate()?;
+
+    for segment in &map.segments {
+        if segment.length == 0 {
+            continue;
+        }
+        out.seek(SeekFrom::Start(segment.offset))?;
+
+        let mut left = segment.length;
+        while left > 0 {
+            let want = left.min(buffer.len() as u64) as usize;
+            fill_exact(input, &mut buffer[..want], "tar sparse data is shorter than its map declares")?;
+            out.write_all(&buffer[..want])?;
+            left -= want as u64;
+            on_bytes(want as u64);
+        }
+    }
+    Ok(())
+}
+
 const BLOCK: usize = 512;
 
 const MIN_HOLE: usize = BLOCK;
 
-pub(crate) fn scan(data: &[u8]) -> Map {
-    let mut segments: Vec<Segment> = Vec::new();
-    let mut keep = |start: usize, end: usize| {
-        let from = start / BLOCK * BLOCK;
-        let to = (end.div_ceil(BLOCK) * BLOCK).min(data.len());
-
-        match segments.last_mut() {
-            Some(last) if (last.offset + last.length) as usize >= from => *last = Segment { offset: last.offset, length: to as u64 - last.offset },
-            _ => segments.push(Segment { offset: from as u64, length: (to - from) as u64 }),
-        }
-    };
-
-    let mut at = 0usize;
-    let mut start: Option<usize> = None;
-
-    while at < data.len() {
-        if data[at] != 0 {
-            start.get_or_insert(at);
-            at += data[at..].iter().position(|&b| b == 0).unwrap_or(data.len() - at);
-            continue;
-        }
-
-        let zeros = zeros_from(data, at);
-        if zeros < MIN_HOLE {
-            start.get_or_insert(at);
-        } else if let Some(start) = start.take() {
-            keep(start, at);
-        }
-        at += zeros;
-    }
-    if let Some(start) = start {
-        keep(start, data.len());
-    }
-
-    // GNU tar sizes the file from the map's last entry rather than from the
-    // recorded real size, so a file ending in a hole needs an empty segment
-    // at its end, as GNU tar itself writes.
-    let reach = segments.last().map_or(0, |last| last.offset + last.length);
-    if reach < data.len() as u64 {
-        segments.push(Segment { offset: data.len() as u64, length: 0 });
-    }
-
-    Map { segments, real_size: data.len() as u64, in_data: false, stored: 0 }
+/// Finds the holes in a file as its bytes go by.
+///
+/// A run of at least a block of zeros is a hole; anything shorter stays with
+/// the data around it. Data is kept in whole blocks.
+#[derive(Default)]
+pub(crate) struct Scanner {
+    segments: Vec<Segment>,
+    at: u64,
+    data_from: Option<u64>,
+    zeros_from: u64,
+    zeros: u64,
 }
 
-fn zeros_from(data: &[u8], at: usize) -> usize { data[at..].iter().take_while(|&&b| b == 0).count() }
+impl Scanner {
+    fn keep(&mut self, start: u64, end: u64) {
+        let from = start / BLOCK as u64 * BLOCK as u64;
+        let to = end.div_ceil(BLOCK as u64) * BLOCK as u64;
+
+        match self.segments.last_mut() {
+            Some(last) if last.offset + last.length >= from => last.length = to - last.offset,
+            _ => self.segments.push(Segment { offset: from, length: to - from }),
+        }
+    }
+
+    fn end_zero_run(&mut self) {
+        if self.zeros == 0 {
+            return;
+        }
+        if self.zeros < MIN_HOLE as u64 {
+            self.data_from.get_or_insert(self.zeros_from);
+        } else if let Some(start) = self.data_from.take() {
+            self.keep(start, self.zeros_from);
+        }
+        self.zeros = 0;
+    }
+
+    pub(crate) fn feed(&mut self, mut data: &[u8]) {
+        while !data.is_empty() {
+            if data[0] == 0 {
+                let run = data.iter().position(|&b| b != 0).unwrap_or(data.len());
+                if self.zeros == 0 {
+                    self.zeros_from = self.at;
+                }
+                self.zeros += run as u64;
+                self.at += run as u64;
+                data = &data[run..];
+            } else {
+                self.end_zero_run();
+                self.data_from.get_or_insert(self.at);
+                let run = data.iter().position(|&b| b == 0).unwrap_or(data.len());
+                self.at += run as u64;
+                data = &data[run..];
+            }
+        }
+    }
+
+    /// The map of a file of `real_size` bytes, of which everything not fed
+    /// is taken to be zeros.
+    pub(crate) fn finish(mut self, real_size: u64) -> Map {
+        if self.at < real_size {
+            if self.zeros == 0 {
+                self.zeros_from = self.at;
+            }
+            self.zeros += real_size - self.at;
+            self.at = real_size;
+        }
+
+        self.end_zero_run();
+        if let Some(start) = self.data_from.take() {
+            self.keep(start, self.at);
+        }
+        if let Some(last) = self.segments.last_mut() {
+            last.length = last.length.min(real_size - last.offset);
+        }
+
+        // GNU tar sizes the file from the map's last entry rather than from the
+        // recorded real size, so a file ending in a hole needs an empty segment
+        // at its end, as GNU tar itself writes.
+        let reach = self.segments.last().map_or(0, |last| last.offset + last.length);
+        if reach < real_size {
+            self.segments.push(Segment { offset: real_size, length: 0 });
+        }
+
+        Map { segments: self.segments, real_size, in_data: false, stored: 0 }
+    }
+}
 
 pub(crate) fn to_data(map: &Map) -> Vec<u8> {
     let mut out = Vec::new();
@@ -184,19 +317,7 @@ pub(crate) fn to_data(map: &Map) -> Vec<u8> {
     out
 }
 
-pub(crate) fn gather(map: &Map, data: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(map.stored_size() as usize);
-    for segment in &map.segments {
-        let start = segment.offset as usize;
-        out.extend_from_slice(&data[start..start + segment.length as usize]);
-    }
-    out
-}
-
-pub(crate) fn worth_it(map: &Map, data: &[u8]) -> bool {
-    let stored = map.stored_size() as usize + to_data(map).len();
-    stored + BLOCK < data.len()
-}
+pub(crate) fn worth_it(map: &Map) -> bool { map.stored_size() + to_data(map).len() as u64 + (BLOCK as u64) < map.real_size }
 
 pub(crate) fn from_gnu_header(header: &[u8; BLOCK]) -> Result<(Map, bool)> {
     let real_size = crate::tar::header::parse_numeric(&header[483..495], "gnu sparse real size").unwrap_or(0);

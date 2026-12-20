@@ -227,6 +227,8 @@ fn none_of_the_malicious_inputs_raise_the_resident_set() {
     assert!(grown < 64 * 1024, "malicious sizes raised the peak resident set by {} MiB", grown / 1024);
 }
 
+fn resident_peak_kib() -> u64 { fs::read_to_string("/proc/self/status").ok().and_then(|status| status.lines().find_map(|l| l.strip_prefix("VmHWM:")).and_then(|v| v.trim().trim_end_matches("kB").trim().parse().ok())).unwrap_or(0) }
+
 fn sparse_tar(dir: &TempDir, name: &str, attributes: &[(&str, &str)], body: &[u8]) -> PathBuf {
     use ttarchive::tar::header::{self, Format, Header, Kind};
     use ttarchive::tar::pax::{self, Attributes};
@@ -253,12 +255,32 @@ fn sparse_tar(dir: &TempDir, name: &str, attributes: &[(&str, &str)], body: &[u8
 }
 
 #[test]
-fn a_sparse_entry_claiming_four_terabytes_of_holes_is_refused_rather_than_aborting() {
+fn a_sparse_entry_claiming_four_terabytes_of_holes_is_restored_as_holes_rather_than_held_in_memory() {
     let dir = TempDir::new("sparse-realsize");
     let archive = sparse_tar(&dir, "realsize.tar", &[("GNU.sparse.realsize", "4000000000000"), ("GNU.sparse.map", "0,4"), ("GNU.sparse.name", "sparse.bin"), ("size", "4")], b"data");
 
-    let result = Archive::new(&archive).extract_to(dir.join("out"));
-    assert!(result.is_err(), "a sparse entry claiming 4 TB of holes should be refused, got {result:?}");
+    let before = resident_peak_kib();
+    match Archive::new(&archive).extract_to(dir.join("out")) {
+        Ok(summary) => {
+            assert_eq!((summary.files, summary.bytes), (1, 4_000_000_000_000));
+            let restored = dir.join("out/sparse.bin");
+            assert_eq!(fs::metadata(&restored).unwrap().len(), 4_000_000_000_000);
+
+            use std::io::Read;
+            let mut head = [0u8; 8];
+            fs::File::open(&restored).unwrap().read_exact(&mut head).unwrap();
+            assert_eq!(&head, b"data\0\0\0\0");
+
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                assert!(fs::metadata(&restored).unwrap().blocks() < 1024, "the holes were written out as zeros");
+            }
+        }
+        // A file system with no sparse files, or none this large, says so.
+        Err(error) => assert!(matches!(error, ttarchive::Error::Io(_)), "{error}"),
+    }
+    assert!(resident_peak_kib().saturating_sub(before) < 64 * 1024, "the holes were held in memory");
 }
 
 #[test]
