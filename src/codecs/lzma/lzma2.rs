@@ -1,7 +1,7 @@
 use std::io::{Read, Write};
 
 use crate::codecs::lzma::decode::{LzmaCore, Properties, Stop};
-use crate::codecs::lzma::encode::{Encoder, Finder, MATCH_MAX_LEN, Sliding, properties_byte};
+use crate::codecs::lzma::encode::{Encoder, Finder, MATCH_MAX_LEN, RangeEncoder, Sliding, properties_byte};
 use crate::codecs::lzma::range::RangeDecoder;
 use crate::codecs::lzma::window::Window;
 use crate::utils::error::{Error, Result};
@@ -173,8 +173,18 @@ impl<R: Read> Read for Lzma2Decoder<R> {
     }
 }
 
-const CHUNK: usize = 1 << 15;
+/// The most one chunk may unpack to, and the most it may take up packed:
+/// what the 21 and 16 bits its header gives the two sizes can say.
+const MAX_UNPACKED: usize = 1 << 21;
 const MAX_PACKED: usize = 1 << 16;
+
+/// A chunk is closed once it has packed this much. The encoder is asked
+/// between runs of the parser, and one run can add a few kilobytes more, so
+/// the gap to [`MAX_PACKED`] is the room for that.
+const PACKED_ENOUGH: usize = MAX_PACKED - (1 << 13);
+
+/// The most a chunk that is stored rather than packed may hold.
+const MAX_STORED: usize = 1 << 16;
 
 const RESERVE: usize = MATCH_MAX_LEN as usize + 1;
 
@@ -208,36 +218,41 @@ impl<W: Write> Writer<W> {
         Ok(self.out)
     }
 
+    /// Write every chunk there is input for.
+    ///
+    /// A chunk is begun only when all it could hold is there, with the bytes
+    /// a match at its very end would be compared against, or when no more is
+    /// coming. That way the chunks fall in the same places however the input
+    /// was handed over, and a stream pushed in pieces is the stream one push
+    /// would have written.
     fn drain(&mut self, last: bool) -> Result<()> {
         loop {
             let available = self.window.end() - self.at;
-            let take = if last {
-                available.min(CHUNK)
-            } else if available >= CHUNK + RESERVE {
-                CHUNK
-            } else {
-                0
-            };
-
-            if take == 0 {
+            if available == 0 || (!last && available < MAX_UNPACKED + RESERVE) {
                 break;
             }
-            self.chunk(take)?;
+            self.chunk(available.min(MAX_UNPACKED))?;
         }
 
         self.window.retain(self.at, self.props.dict_size as usize + MATCH_MAX_LEN as usize);
         Ok(())
     }
 
-    fn chunk(&mut self, unpacked: usize) -> Result<()> {
+    /// Write one chunk of at most `room` bytes of input: as much as packs
+    /// into what a chunk may hold, or, where packing does not shrink it,
+    /// the bytes as they are.
+    fn chunk(&mut self, room: usize) -> Result<()> {
         let props = self.props;
         let props_byte = self.props_byte;
         let from = self.at;
-        let end = from + unpacked;
 
         let Writer { out, encoder, finder, window, first, fresh_state, .. } = self;
         let feed = window.feed();
-        let packed = encoder.encode_range(&feed, from, end, finder, Vec::new())?;
+
+        let mut coder = RangeEncoder::new(Vec::new());
+        let end = encoder.encode_until(&feed, from, from + room, finder, &mut coder, PACKED_ENOUGH);
+        let packed = coder.finish()?;
+        let unpacked = end - from;
 
         if packed.len() <= MAX_PACKED && packed.len() < unpacked {
             let reset: u8 = if *first {
@@ -262,16 +277,19 @@ impl<W: Write> Writer<W> {
             out.write_all(&header[..if reset >= 2 { 6 } else { 5 }])?;
             out.write_all(&packed)?;
             *fresh_state = false;
+            *first = false;
         } else {
-            let control = if *first { CONTROL_STORED_RESET } else { CONTROL_STORED };
-            out.write_all(&[control, ((unpacked - 1) >> 8) as u8, (unpacked - 1) as u8])?;
-            out.write_all(feed.slice(from, end))?;
+            for piece in feed.slice(from, end).chunks(MAX_STORED) {
+                let control = if *first { CONTROL_STORED_RESET } else { CONTROL_STORED };
+                out.write_all(&[control, ((piece.len() - 1) >> 8) as u8, (piece.len() - 1) as u8])?;
+                out.write_all(piece)?;
+                *first = false;
+            }
 
             *encoder = Encoder::new(props);
             *fresh_state = true;
         }
 
-        *first = false;
         self.at = end;
         Ok(())
     }

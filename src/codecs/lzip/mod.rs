@@ -274,7 +274,9 @@ impl<W: Write> Writer<W> {
     }
 
     fn drain(&mut self, last: bool) -> Result<()> {
-        const CHUNK: usize = 1 << 15;
+        // A match cannot run on past the end of a span, so the spans are
+        // long: each end costs a match cut in two.
+        const CHUNK: usize = 1 << 20;
         let reserve = if last { 0 } else { MATCH_MAX_LEN as usize + 1 };
 
         loop {

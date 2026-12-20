@@ -1296,6 +1296,10 @@ impl Encoder {
         rc.hand_over()
     }
 
+    /// Code from `from` towards `to`, stopping early, between symbols, once
+    /// the coder holds `enough` bytes. Returns where it stopped.
+    pub(crate) fn encode_until<W: Write>(&mut self, feed: &Feed, from: usize, to: usize, finder: &mut Finder, rc: &mut RangeEncoder<W>, enough: usize) -> usize { self.encode_while(feed, from, to, finder, rc, enough) }
+
     fn encode_while<W: Write>(&mut self, feed: &Feed, from: usize, to: usize, finder: &mut Finder, rc: &mut RangeEncoder<W>, enough: usize) -> usize {
         if from >= to {
             return from;

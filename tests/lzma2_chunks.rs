@@ -188,3 +188,96 @@ fn an_lzma_stream_may_declare_any_dictionary_its_header_can_hold() {
         assert!(out == data, "a {declared} byte dictionary: contents differ");
     }
 }
+
+/// The chunks of an LZMA2 stream as `(unpacked, packed)`, with `None` for
+/// the packed size of a chunk that is stored as it is.
+fn chunks_of(stream: &[u8]) -> Vec<(usize, Option<usize>)> {
+    let mut chunks = Vec::new();
+    let mut at = 0usize;
+    loop {
+        let control = stream[at];
+        let word = |from: usize| ((stream[from] as usize) << 8 | stream[from + 1] as usize) + 1;
+        match control {
+            0 => {
+                assert_eq!(at + 1, stream.len(), "the closing byte should be the last");
+                return chunks;
+            }
+            1 | 2 => {
+                let size = word(at + 1);
+                chunks.push((size, None));
+                at += 3 + size;
+            }
+            _ => {
+                assert!(control >= 0x80, "control byte {control:#04x} is none the format has");
+                let unpacked = ((control as usize & 0x1f) << 16) + word(at + 1);
+                let packed = word(at + 3);
+                chunks.push((unpacked, Some(packed)));
+                at += if control >= 0xc0 { 6 } else { 5 } + packed;
+            }
+        }
+    }
+}
+
+/// Words in an order that never settles, so that the text packs well but not
+/// to nothing.
+fn chatter(len: usize, mut seed: u32) -> Vec<u8> {
+    const WORDS: [&[u8]; 16] = [b"chunk ", b"header ", b"packed ", b"stored ", b"window ", b"the ", b"of ", b"and ", b"size ", b"limit ", b"byte ", b"stream ", b"a ", b"to ", b"is\n", b"reset "];
+    let mut out = Vec::with_capacity(len + 8);
+    while out.len() < len {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        out.extend_from_slice(WORDS[(seed >> 7) as usize % 16]);
+    }
+    out.truncate(len);
+    out
+}
+
+#[test]
+fn a_packed_chunk_is_filled_to_what_its_header_can_count_rather_than_closed_every_32_kib() {
+    let data = chatter(3 << 19, 5);
+    let properties = Properties { lc: 3, lp: 0, pb: 2, dict_size: 1 << 21 };
+    let stream = lzma2::compress(&data, properties, 32).unwrap();
+    assert!(lzma2::decompress(&stream, lzma2::dictionary_code(properties.dict_size), data.len()).unwrap() == data);
+
+    let chunks = chunks_of(&stream);
+    assert_eq!(chunks.iter().map(|(unpacked, _)| unpacked).sum::<usize>(), data.len());
+    for &(unpacked, packed) in &chunks {
+        let packed = packed.expect("text should never be stored");
+        assert!(unpacked <= 1 << 21 && packed <= 1 << 16, "a chunk of {unpacked} bytes packed to {packed} is more than its header can say");
+    }
+
+    // Every chunk but the last should be nearly full one way or the other.
+    let (last, full) = chunks.split_last().unwrap();
+    for &(unpacked, packed) in full {
+        assert!(packed.unwrap() >= 48 << 10 || unpacked == 1 << 21, "a chunk was closed at {unpacked} bytes packed to {packed:?} with input still to come");
+    }
+    assert!(chunks.len() < data.len() / (32 << 10) / 2, "{} chunks for {} bytes, {last:?} last", chunks.len(), data.len());
+}
+
+#[test]
+fn what_does_not_pack_is_stored_in_chunks_of_at_most_64_kib_and_packing_resumes_after_it() {
+    let noise = common::pseudo_random(400_000, 3);
+    let text = chatter(300_000, 9);
+    let data = [text.as_slice(), noise.as_slice(), text.as_slice(), &[0u8; 70_000]].concat();
+
+    let properties = Properties { lc: 3, lp: 0, pb: 2, dict_size: 1 << 20 };
+    for depth in [8usize, 32] {
+        let stream = lzma2::compress(&data, properties, depth).unwrap();
+        assert!(lzma2::decompress(&stream, lzma2::dictionary_code(properties.dict_size), data.len()).unwrap() == data, "depth {depth}");
+
+        let chunks = chunks_of(&stream);
+        let stored: usize = chunks.iter().filter(|(_, packed)| packed.is_none()).map(|(unpacked, _)| unpacked).sum();
+        assert!(chunks.iter().all(|&(unpacked, packed)| packed.is_some() || unpacked <= 1 << 16), "depth {depth}: {chunks:?}");
+        assert!((300_000..=460_000).contains(&stored), "depth {depth}: {stored} bytes were stored of 400,000 that do not pack");
+        assert!(matches!(chunks.first(), Some((_, Some(_)))) && matches!(chunks.last(), Some((_, Some(_)))), "depth {depth}: the text at either end should be packed: {chunks:?}");
+        assert!(stream.len() < 400_000 + 2 * 70_000 + 8_000, "depth {depth}: {} bytes", stream.len());
+    }
+
+    // Noise alone, from the first byte: the first chunk carries the
+    // dictionary reset whether it is stored or not.
+    let stream = lzma2::compress(&noise, properties, 32).unwrap();
+    assert_eq!(stream[0], 1, "a stored first chunk has to reset the dictionary");
+    assert!(lzma2::decompress(&stream, lzma2::dictionary_code(properties.dict_size), noise.len()).unwrap() == noise);
+    assert!(stream.len() <= noise.len() + 3 * noise.len().div_ceil(40_000) + 1, "{} bytes for {} of noise", stream.len(), noise.len());
+}
