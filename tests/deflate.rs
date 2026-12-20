@@ -262,6 +262,33 @@ fn a_piece_compressed_after_its_history_refers_back_into_it() {
 }
 
 #[test]
+fn matches_of_the_minimum_length_are_found() {
+    // Three bytes out of a small set, then one of noise, over and over:
+    // nothing ever repeats for four bytes, and a quarter of the size is to be
+    // had from the threes.
+    let mut state = 0x1234_5678u32;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        state
+    };
+    let table: Vec<[u8; 3]> = (0..48).map(|_| [(next() >> 9) as u8, (next() >> 9) as u8, (next() >> 9) as u8]).collect();
+    let mut data = Vec::with_capacity(200_004);
+    while data.len() < 200_000 {
+        data.extend_from_slice(&table[(next() >> 7) as usize % table.len()]);
+        data.push((next() >> 11) as u8);
+    }
+
+    let literals_only = compress(&data, Level::Fast).len();
+    for level in [Level::Default, Level::Best] {
+        let packed = compress(&data, level);
+        assert_eq!(decompress(&packed, data.len()).unwrap(), data, "{level:?}");
+        assert!(packed.len() * 100 < literals_only * 90, "{level:?}: matches of three bytes should take a tenth off the {literals_only} bytes that Huffman coding alone gives, got {}", packed.len());
+    }
+}
+
+#[test]
 fn round_trips_multi_block_input() {
     let mut data = Vec::with_capacity(1_500_000);
     let mut x: u32 = 0x1234_5678;

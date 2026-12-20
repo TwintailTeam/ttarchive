@@ -7,7 +7,11 @@ pub(crate) const MAX_DISTANCE: usize = 32_768;
 const HASH_BITS: u32 = 16;
 
 const HASH_BYTES: usize = 4;
+const SHORT_HASH_BITS: u32 = 15;
 const NIL: i32 = -1;
+
+/// A match of the minimum length this far back costs more than its literals.
+const TOO_FAR: usize = 4096;
 
 /// Where stream positions stop fitting an `i32` comfortably, and the tables
 /// are rebuilt from the window to start counting again.
@@ -24,17 +28,17 @@ struct Config {
     max_chain: u32,
     good_length: usize,
     nice_length: usize,
-    lazy: bool,
+    max_lazy: usize,
     insert_all: bool,
 }
 
 impl Config {
     fn for_level(level: Level) -> Self {
         match level {
-            Level::None => Config { max_chain: 0, good_length: 0, nice_length: 0, lazy: false, insert_all: false },
-            Level::Fast => Config { max_chain: 16, good_length: 8, nice_length: 32, lazy: false, insert_all: false },
-            Level::Default => Config { max_chain: 96, good_length: 32, nice_length: 128, lazy: true, insert_all: true },
-            Level::Best => Config { max_chain: 1024, good_length: 128, nice_length: MAX_MATCH, lazy: true, insert_all: true },
+            Level::None => Config { max_chain: 0, good_length: 0, nice_length: 0, max_lazy: 0, insert_all: false },
+            Level::Fast => Config { max_chain: 16, good_length: 8, nice_length: 32, max_lazy: 0, insert_all: false },
+            Level::Default => Config { max_chain: 96, good_length: 16, nice_length: 128, max_lazy: 32, insert_all: true },
+            Level::Best => Config { max_chain: 1024, good_length: 128, nice_length: 258, max_lazy: 258, insert_all: true },
         }
     }
 }
@@ -48,8 +52,13 @@ impl Config {
 pub(crate) struct MatchFinder {
     head: Vec<i32>,
     prev: Vec<i32>,
+
+    /// The last position at which each three-byte sequence was seen. Empty,
+    /// with `short_bits` zero, at the level that does not look for them.
+    short: Vec<i32>,
     config: Config,
     hash_bits: u32,
+    short_bits: u32,
     mask: usize,
 
     /// The stream position of the next byte to be tokenized.
@@ -77,9 +86,12 @@ impl MatchFinder {
         MatchFinder::sized(level, wanted.max(10), MAX_DISTANCE.min(len.max(256).next_power_of_two()))
     }
 
-    pub(crate) fn sized_placeholder() -> Self { MatchFinder { head: Vec::new(), prev: Vec::new(), config: Config::for_level(Level::None), hash_bits: 0, mask: 0, next: 0, hashed: 0 } }
+    pub(crate) fn sized_placeholder() -> Self { MatchFinder { head: Vec::new(), prev: Vec::new(), short: Vec::new(), config: Config::for_level(Level::None), hash_bits: 0, short_bits: 0, mask: 0, next: 0, hashed: 0 } }
 
-    fn sized(level: Level, hash_bits: u32, window: usize) -> Self { MatchFinder { head: vec![NIL; 1usize << hash_bits], prev: vec![NIL; window], config: Config::for_level(level), hash_bits, mask: window - 1, next: 0, hashed: 0 } }
+    fn sized(level: Level, hash_bits: u32, window: usize) -> Self {
+        let short_bits = if level == Level::Fast { 0 } else { SHORT_HASH_BITS.min(hash_bits) };
+        MatchFinder { head: vec![NIL; 1usize << hash_bits], prev: vec![NIL; window], short: if short_bits == 0 { Vec::new() } else { vec![NIL; 1usize << short_bits] }, config: Config::for_level(level), hash_bits, short_bits, mask: window - 1, next: 0, hashed: 0 }
+    }
 
     #[inline]
     fn match_length(data: &[u8], a: usize, b: usize, limit: usize) -> usize {
@@ -146,23 +158,45 @@ impl MatchFinder {
             chain -= 1;
         }
 
-        if best_dist == 0 {
+        if best_dist == 0 || (best_len == MIN_MATCH && best_dist > TOO_FAR) {
             return None;
         }
         Some((best_len, best_dist))
     }
 
-    /// Enter `pos` in the table, and return the head of the chain of earlier
-    /// positions that share its hash.
+    /// Enter `pos` in both tables, and return what each held for it: the
+    /// head of the chain of positions that share its four bytes, and the last
+    /// position that shared its three.
     #[inline]
-    fn insert(&mut self, data: &[u8], pos: usize, offset: isize) -> i32 {
+    fn insert(&mut self, data: &[u8], pos: usize, offset: isize) -> (i32, i32) {
         let key = u32::from_le_bytes(data[pos..pos + HASH_BYTES].try_into().unwrap());
         let here = (pos as isize + offset) as i32;
 
         let slot = (key.wrapping_mul(0x9E37_79B1) >> (32 - self.hash_bits)) as usize;
         let previous = std::mem::replace(&mut self.head[slot], here);
         self.prev[here as usize & self.mask] = previous;
-        previous
+
+        if self.short_bits == 0 {
+            return (previous, NIL);
+        }
+        let slot = ((key & 0x00ff_ffff).wrapping_mul(0x9E37_79B1) >> (32 - self.short_bits)) as usize;
+        (previous, std::mem::replace(&mut self.short[slot], here))
+    }
+
+    /// A match found by its first three bytes, close by. The chains are keyed
+    /// on four, so a match of the minimum length is beyond them.
+    #[inline]
+    fn find_short(&self, data: &[u8], pos: usize, end: usize, candidate: i32, offset: isize) -> Option<(usize, usize)> {
+        let here = pos as isize + offset;
+        let lowest = (here - TOO_FAR.min(self.prev.len()) as isize).max(offset).max(0) as i32;
+        if candidate < lowest || end - pos < MIN_MATCH {
+            return None;
+        }
+        let cpos = (candidate as isize - offset) as usize;
+        if data[cpos..cpos + MIN_MATCH] != data[pos..pos + MIN_MATCH] {
+            return None;
+        }
+        Some((Self::match_length(data, cpos, pos, (end - pos).min(MAX_MATCH)), pos - cpos))
     }
 
     /// Pass over `count` bytes without looking for matches in them.
@@ -184,6 +218,7 @@ impl MatchFinder {
         if self.next + (end - start) >= REBASE_AT {
             self.head.fill(NIL);
             self.prev.fill(NIL);
+            self.short.fill(NIL);
             self.next = start.min(window);
             self.hashed = 0;
         }
@@ -228,23 +263,30 @@ impl MatchFinder {
                 continue;
             }
 
-            let candidate = self.insert(data, pos, offset);
-            let Some((mut len, mut dist)) = self.find(data, pos, end, MIN_MATCH - 1, candidate, offset) else {
+            let (candidate, nearby) = self.insert(data, pos, offset);
+            let found = self.find(data, pos, end, MIN_MATCH - 1, candidate, offset).or_else(|| self.find_short(data, pos, end, nearby, offset));
+            let Some((mut len, mut dist)) = found else {
                 out.push(Token::Literal(data[pos]));
                 pos += 1;
                 continue;
             };
 
+            // Before settling on a match, see whether starting one byte later
+            // finds a longer one, and keep asking for as long as it does.
             let mut probed = 0usize;
-            if self.config.lazy && len < self.config.nice_length && pos + 1 < hash_end {
-                let next_candidate = self.insert(data, pos + 1, offset);
-                probed = 1;
-                if let Some((next_len, next_dist)) = self.find(data, pos + 1, end, len, next_candidate, offset) {
-                    out.push(Token::Literal(data[pos]));
-                    pos += 1;
-                    probed = 0;
-                    len = next_len;
-                    dist = next_dist;
+            while len < self.config.max_lazy && pos + 1 < hash_end {
+                let (next_candidate, _) = self.insert(data, pos + 1, offset);
+                match self.find(data, pos + 1, end, len, next_candidate, offset) {
+                    Some((next_len, next_dist)) => {
+                        out.push(Token::Literal(data[pos]));
+                        pos += 1;
+                        len = next_len;
+                        dist = next_dist;
+                    }
+                    None => {
+                        probed = 1;
+                        break;
+                    }
                 }
             }
 
