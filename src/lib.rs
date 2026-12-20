@@ -520,7 +520,7 @@ impl Archive {
         let kind = self.resolve_for_read()?;
 
         match kind.dispatch() {
-            Dispatch::Tarball(wrapper) => pipeline::tarball::entries(&self.path, wrapper),
+            Dispatch::Tarball(wrapper) => pipeline::tarball::entries_within(&self.path, wrapper, self.extract_options.memory()),
             Dispatch::SevenZ => pipeline::sevenz::entries_within(&self.path, self.extract_options.password.as_ref(), self.extract_options.memory()),
             Dispatch::Zip => {
                 let volumes = zip::VolumeSet::discover(&self.path)?;

@@ -343,6 +343,25 @@ impl<R: Read> TarReader<R> {
     }
 }
 
+impl<R: Read + std::io::Seek> TarReader<R> {
+    /// Step over an entry's data without reading it.
+    ///
+    /// Seeking past the end of a file is not an error, so a caller that
+    /// cares whether the data was all there compares [`TarReader::position`]
+    /// with the length of what it is reading.
+    pub fn seek_past(&mut self, entry: &TarEntry) -> Result<()> {
+        if !entry.kind.carries_data() {
+            return Ok(());
+        }
+        let stored = entry.stored_size();
+        let total = stored.checked_add(header::padding(stored) as u64).and_then(|total| i64::try_from(total).ok()).ok_or_else(|| Error::malformed(format!("tar entry {:?} claims more bytes than a file can hold", entry.name)))?;
+
+        self.inner.seek_relative(total)?;
+        self.position += total as u64;
+        Ok(())
+    }
+}
+
 fn sane_size(size: u64) -> Result<u64> {
     if size > i64::MAX as u64 {
         return Err(Error::malformed(format!("tar entry claims {size} bytes, more than any file can hold")));

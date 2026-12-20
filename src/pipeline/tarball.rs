@@ -14,6 +14,7 @@ use crate::tar::header::{Format, Kind};
 use crate::tar::{TarReader, TarWriter};
 use crate::utils::error::{Error, Result, Unsupported};
 use crate::utils::io::COPY_BUF;
+use crate::utils::limits::MemoryLimit;
 use crate::utils::progress::Reporter;
 
 /// What a tar is compressed with, if anything.
@@ -56,13 +57,7 @@ impl Wrapper {
         }))
     }
 
-    fn streams(self) -> bool {
-        match self {
-            Wrapper::None | Wrapper::Gzip | Wrapper::Bzip2 | Wrapper::Lzma | Wrapper::Xz | Wrapper::Zstd | Wrapper::Lzip | Wrapper::Compress => true,
-        }
-    }
-
-    fn stream<'a, R: Read + 'a>(self, input: R) -> Result<Box<dyn Read + 'a>> {
+    fn stream<'a, R: Read + 'a>(self, input: R, _limit: MemoryLimit) -> Result<Box<dyn Read + 'a>> {
         match self {
             Wrapper::None => Ok(Box::new(input)),
             Wrapper::Gzip => Ok(Box::new(gzip::GzipReader::new(input))),
@@ -96,20 +91,6 @@ impl Wrapper {
             Wrapper::Xz => xz::encode::compress_at(piece, level.search_depth(), level),
             Wrapper::Zstd => zstd::encode::compress_at(piece, true, level.search_depth()),
             Wrapper::None | Wrapper::Lzma | Wrapper::Compress | Wrapper::Lzip => Err(self.unsupported()),
-        }
-    }
-
-    fn decode(self, packed: Vec<u8>) -> Result<Vec<u8>> {
-        let hint = packed.len().saturating_mul(4);
-        match self {
-            Wrapper::None => Ok(packed),
-            Wrapper::Gzip => gzip::decompress(&packed, hint),
-            Wrapper::Bzip2 => bzip2::decompress(&packed, hint),
-            Wrapper::Xz => xz::decompress(&packed, 0),
-            Wrapper::Zstd => zstd::decompress(&packed, 0),
-            Wrapper::Lzma => lzma::alone::decompress(&packed, hint),
-            Wrapper::Compress => compress::decompress(&packed, hint),
-            Wrapper::Lzip => lzip::decompress(&packed, hint),
         }
     }
 }
@@ -153,7 +134,7 @@ fn holds_a_tar(archive: &Path, wrapper: Wrapper) -> Result<bool> {
         return Ok(true);
     }
 
-    let mut reader = wrapper.stream(BufReader::with_capacity(COPY_BUF, crate::utils::io::open(archive)?))?;
+    let mut reader = wrapper.stream(BufReader::with_capacity(COPY_BUF, crate::utils::io::open(archive)?), MemoryLimit::default())?;
     let mut block = [0u8; crate::tar::header::BLOCK];
     if fill(&mut reader, &mut block)? < block.len() {
         return Ok(false);
@@ -179,7 +160,7 @@ fn holds_a_tar(archive: &Path, wrapper: Wrapper) -> Result<bool> {
 pub(crate) fn is_bare(archive: &Path, wrapper: Wrapper) -> Result<bool> { Ok(!holds_a_tar(archive, wrapper)?) }
 
 fn bare_entries(archive: &Path, wrapper: Wrapper) -> Result<Vec<crate::pipeline::entry::Entry>> {
-    let mut reader = wrapper.stream(BufReader::with_capacity(COPY_BUF, crate::utils::io::open(archive)?))?;
+    let mut reader = wrapper.stream(BufReader::with_capacity(COPY_BUF, crate::utils::io::open(archive)?), MemoryLimit::default())?;
     let mut chunk = vec![0u8; COPY_BUF];
     let mut size = 0u64;
     loop {
@@ -229,7 +210,7 @@ fn extract_bare(archive: &Path, dest: &Path, wrapper: Wrapper, options: &Extract
     reporter.set_totals(0, 1);
     reporter.start_entry(&name);
 
-    let mut reader = wrapper.stream(BufReader::with_capacity(COPY_BUF, crate::utils::io::open(archive)?))?;
+    let mut reader = wrapper.stream(BufReader::with_capacity(COPY_BUF, crate::utils::io::open(archive)?), MemoryLimit::default())?;
     let mut out = BufWriter::with_capacity(COPY_BUF, crate::utils::io::create(&target)?);
     let mut chunk = vec![0u8; COPY_BUF];
 
@@ -271,94 +252,51 @@ fn extract_bare(archive: &Path, dest: &Path, wrapper: Wrapper, options: &Extract
 
 const SPARSE_MINIMUM: u64 = 1 << 20;
 
-struct Scratch {
-    path: std::path::PathBuf,
-}
-
-impl Scratch {
-    fn create(beside: &Path) -> Option<(Self, File)> {
-        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-        let path = beside.join(format!(".ttarchive-scratch-{}-{stamp}", std::process::id()));
-
-        let file = File::create(&path).ok()?;
-        Some((Scratch { path }, file))
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) { let _ = fs::remove_file(&self.path); }
-}
-
+/// A tar whose entries can be reached in any order.
 enum Source {
     Plain(std::path::PathBuf),
     Buffered(Vec<u8>),
-    Spilled(Scratch),
-    Reopen(std::path::PathBuf, Wrapper),
+}
+
+/// How a tarball's bytes are to be had.
+enum Opened<'a> {
+    /// Entries can be reached in any order, so they are planned first and
+    /// then written by several threads.
+    Random(Source),
+
+    /// The decompressed tar is too large to hold, so it can only be read
+    /// once, from front to back. What was read while finding that out comes
+    /// first.
+    Stream(Box<dyn Read + 'a>),
 }
 
 impl Source {
-    fn once(path: &Path, wrapper: Wrapper) -> Result<Self> {
+    /// Open `path`, decompressing into memory while that stays under `hold`.
+    fn open<'a>(path: &Path, wrapper: Wrapper, hold: u64, limit: MemoryLimit, stopper: &'a Stopper) -> Result<Opened<'a>> {
         if wrapper == Wrapper::None {
-            return Ok(Source::Plain(path.to_path_buf()));
-        }
-        if wrapper.streams() {
-            return Ok(Source::Reopen(path.to_path_buf(), wrapper));
-        }
-        Ok(Source::Buffered(wrapper.decode(fs::read(path)?)?))
-    }
-
-    fn repeatable(path: &Path, wrapper: Wrapper, scratch: &Path, stopper: &Stopper) -> Result<Self> {
-        if wrapper == Wrapper::None {
-            return Ok(Source::Plain(path.to_path_buf()));
-        }
-        if !wrapper.streams() {
-            return Ok(Source::Buffered(wrapper.decode(fs::read(path)?)?));
+            return Ok(Opened::Random(Source::Plain(path.to_path_buf())));
         }
 
-        let mut reader = stopper.watch(wrapper.stream(BufReader::with_capacity(COPY_BUF, crate::utils::io::open(path)?))?);
+        let mut reader = stopper.watch(wrapper.stream(BufReader::with_capacity(COPY_BUF, crate::utils::io::open(path)?), limit)?);
         let mut held = Vec::new();
         let mut chunk = vec![0u8; COPY_BUF];
 
         loop {
-            let n = reader.read(&mut chunk)?;
+            let n = fill(&mut reader, &mut chunk)?;
             if n == 0 {
-                return Ok(Source::Buffered(held));
+                return Ok(Opened::Random(Source::Buffered(held)));
             }
             held.extend_from_slice(&chunk[..n]);
-            if held.len() as u64 > MEMORY_BUDGET {
-                break;
+            if held.len() as u64 > hold {
+                return Ok(Opened::Stream(Box::new(std::io::Cursor::new(held).chain(reader))));
             }
         }
-
-        let Some((scratch, file)) = Scratch::create(scratch) else {
-            return Ok(Source::Reopen(path.to_path_buf(), wrapper));
-        };
-
-        let mut out = BufWriter::with_capacity(COPY_BUF, file);
-        out.write_all(&held)?;
-        held = Vec::new();
-        drop(held);
-        std::io::copy(&mut reader, &mut out)?;
-        out.flush()?;
-
-        Ok(Source::Spilled(scratch))
     }
 
-    fn random_access(&self) -> Option<Access<'_>> {
+    fn access(&self) -> Access<'_> {
         match self {
-            Source::Plain(path) | Source::Reopen(path, Wrapper::None) => Some(Access::File(path)),
-            Source::Spilled(scratch) => Some(Access::File(&scratch.path)),
-            Source::Buffered(plain) => Some(Access::Memory(plain)),
-            Source::Reopen(..) => None,
-        }
-    }
-
-    fn reader(&self) -> Result<Box<dyn Read + '_>> {
-        match self {
-            Source::Plain(path) => Ok(Box::new(BufReader::with_capacity(COPY_BUF, crate::utils::io::open(path)?))),
-            Source::Buffered(plain) => Ok(Box::new(plain.as_slice())),
-            Source::Spilled(scratch) => Ok(Box::new(BufReader::with_capacity(COPY_BUF, File::open(&scratch.path)?))),
-            Source::Reopen(path, wrapper) => wrapper.stream(BufReader::with_capacity(COPY_BUF, crate::utils::io::open(path)?)),
+            Source::Plain(path) => Access::File(path),
+            Source::Buffered(plain) => Access::Memory(plain),
         }
     }
 }
@@ -374,6 +312,13 @@ impl Access<'_> {
         Ok(match self {
             Access::File(path) => Box::new(BufReader::with_capacity(COPY_BUF, crate::utils::io::open(path)?)),
             Access::Memory(plain) => Box::new(std::io::Cursor::new(*plain)),
+        })
+    }
+
+    fn len(&self) -> Result<u64> {
+        Ok(match self {
+            Access::File(path) => crate::utils::io::named(fs::metadata(path), path)?.len(),
+            Access::Memory(plain) => plain.len() as u64,
         })
     }
 }
@@ -786,10 +731,7 @@ fn write_bodies(source: &Source, found: &[Scanned], bodies: &[Body], options: &E
         return Ok(0);
     }
 
-    let Some(access) = source.random_access() else {
-        return write_bodies_in_order(source, found, bodies, options.memory(), restore, stopper, reporter);
-    };
-
+    let access = source.access();
     let written = std::sync::atomic::AtomicU64::new(0);
     let threads = thread_count(options.threads, bodies.len());
     let open = || Ok((access.open()?, vec![0u8; COPY_BUF]));
@@ -855,45 +797,6 @@ fn discard_if_condemned<T>(target: &Path, write: impl FnOnce() -> Result<T>) -> 
     })
 }
 
-fn write_bodies_in_order(source: &Source, found: &[Scanned], bodies: &[Body], limit: crate::utils::limits::MemoryLimit, restore: &Restore, stopper: &Stopper, reporter: &Reporter) -> Result<u64> {
-    let wanted: HashMap<usize, &Body> = bodies.iter().map(|body| (body.index, body)).collect();
-
-    let mut reader = TarReader::new(stopper.watch(source.reader()?)).within(limit);
-    let mut buffer = vec![0u8; COPY_BUF];
-    let mut written = 0u64;
-    let mut index = 0usize;
-
-    while let Some(entry) = reader.next_entry()? {
-        let slot = index;
-        index += 1;
-
-        stopper.check()?;
-        let Some(body) = wanted.get(&slot) else {
-            reader.skip_data(&entry)?;
-            continue;
-        };
-
-        reporter.start_entry(&entry.name);
-
-        written += discard_if_condemned(&body.target, || {
-            if entry.is_sparse() {
-                let mut file = crate::utils::io::create(&body.target)?;
-                return reader.restore_sparse(&entry, &mut file, &mut buffer, |n| reporter.add_bytes(n));
-            }
-            let mut out = BufWriter::with_capacity(COPY_BUF, crate::utils::io::create(&body.target)?);
-            let copied = reader.copy_data(&entry, &mut out, &mut buffer, |n| reporter.add_bytes(n))?;
-            out.flush()?;
-            Ok(copied)
-        })?;
-
-        restore.apply(&body.target, &found[slot].meta)?;
-
-        reporter.finish_entry();
-    }
-
-    Ok(written)
-}
-
 pub fn extract(archive: &Path, dest: &Path, wrapper: Wrapper, options: &ExtractOptions, reporter: &Reporter) -> Result<ExtractSummary> {
     if !holds_a_tar(archive, wrapper)? {
         return extract_bare(archive, dest, wrapper, options, reporter);
@@ -905,9 +808,38 @@ pub fn extract(archive: &Path, dest: &Path, wrapper: Wrapper, options: &ExtractO
     fs::create_dir_all(dest)?;
     let root = fs::canonicalize(dest)?;
 
-    let source = Source::repeatable(archive, wrapper, &root, &stopper)?;
+    let limit = options.memory();
+    let hold = MEMORY_BUDGET.min(options.memory_limit.unwrap_or(u64::MAX));
 
-    let found = scan(stopper.watch(source.reader()?))?;
+    let source = match Source::open(archive, wrapper, hold, limit, &stopper)? {
+        Opened::Random(source) => source,
+        Opened::Stream(stream) => {
+            let mut summary = ExtractSummary::default();
+            let reopen = || -> Result<Box<dyn Read + '_>> { Ok(Box::new(stopper.watch(wrapper.stream(BufReader::with_capacity(COPY_BUF, crate::utils::io::open(archive)?), limit)?))) };
+
+            // Stripping a shared root needs every name before the first
+            // file can be placed, and the stream can be read only once. So
+            // it is decoded a first time just for its names.
+            let (stream, strip) = if options.strip_root {
+                drop(stream);
+                let found = scan(reopen()?)?;
+                let chosen: Vec<&Scanned> = found.iter().filter(|e| layout::selected(&e.name, &options.selection)).collect();
+                reporter.set_totals(chosen.iter().map(|e| e.size).sum(), chosen.len() as u64);
+                (reopen()?, layout::strip_depth(chosen.iter().map(|e| e.name.as_str()), options))
+            } else {
+                (stream, options.strip_components)
+            };
+
+            extract_in_passing(TarReader::new(stream).within(limit), &root, strip, options, &restore, &stopper, reporter, &mut summary)?;
+
+            summary.owners_not_restored = restore.refused();
+            summary.volumes = vec![archive.to_path_buf()];
+            reporter.finish();
+            return Ok(summary);
+        }
+    };
+
+    let found = scan_at(source.access(), &stopper)?;
     let chosen: Vec<&Scanned> = found.iter().filter(|e| layout::selected(&e.name, &options.selection)).collect();
     let strip = layout::strip_depth(chosen.iter().map(|e| e.name.as_str()), options);
 
@@ -1010,19 +942,30 @@ pub fn extract(archive: &Path, dest: &Path, wrapper: Wrapper, options: &ExtractO
     summary.files += bodies.len() as u64;
     summary.bytes += write_bodies(&source, &found, &bodies, options, &restore, &stopper, reporter)?;
 
-    for (relative, link_target) in pending_links {
+    make_hard_links(&root, pending_links, options, &mut summary)?;
+    date_directories(&root, directories.iter().map(|(relative, index)| (relative.as_path(), &found[*index].meta)), &restore)?;
+
+    summary.skipped += rejected.skipped();
+    summary.owners_not_restored = restore.refused();
+    summary.volumes = vec![archive.to_path_buf()];
+    reporter.finish();
+    Ok(summary)
+}
+
+fn make_hard_links(root: &Path, links: impl IntoIterator<Item = (std::path::PathBuf, std::path::PathBuf)>, options: &ExtractOptions, summary: &mut ExtractSummary) -> Result<()> {
+    for (relative, link_target) in links {
         let path = root.join(&relative);
         let source = root.join(&link_target);
 
         if let Some(parent) = relative.parent().filter(|p| !p.as_os_str().is_empty()) {
-            layout::create_directory(&root, parent, options.overwrite)?;
+            layout::create_directory(root, parent, options.overwrite)?;
         }
         if !layout::should_write(&path, options.overwrite)? {
             summary.skipped += 1;
             continue;
         }
 
-        if crate::platform::policy::crosses_link(&root, &link_target) {
+        if crate::platform::policy::crosses_link(root, &link_target) {
             summary.refused += 1;
             continue;
         }
@@ -1034,23 +977,229 @@ pub fn extract(archive: &Path, dest: &Path, wrapper: Wrapper, options: &ExtractO
         sys::create_hard_link(&source, &path)?;
         summary.hardlinks += 1;
     }
+    Ok(())
+}
 
-    if restore.anything() {
-        directories.sort_by_key(|(relative, _)| std::cmp::Reverse(relative.components().count()));
+/// Give directories their recorded times and permissions, deepest first, now
+/// that nothing more will be written into them.
+fn date_directories<'a>(root: &Path, directories: impl Iterator<Item = (&'a Path, &'a EntryMeta)>, restore: &Restore) -> Result<()> {
+    if !restore.anything() {
+        return Ok(());
+    }
 
-        for (relative, index) in &directories {
-            let target = root.join(relative);
-            if target.exists() {
-                restore.apply(&target, &found[*index].meta)?;
+    let mut directories: Vec<(&Path, &EntryMeta)> = directories.collect();
+    directories.sort_by_key(|(relative, _)| std::cmp::Reverse(relative.components().count()));
+
+    for (relative, meta) in directories {
+        let target = root.join(relative);
+        if target.exists() {
+            restore.apply(&target, meta)?;
+        }
+    }
+    Ok(())
+}
+
+/// What one claimed path has added to the summary so far, so that a later
+/// entry of the same name can take it back.
+#[derive(Default)]
+struct Taken {
+    files: u64,
+    bytes: u64,
+    skipped: u64,
+    refused: u64,
+    specials: u64,
+    written: Option<std::path::PathBuf>,
+    turn: u32,
+}
+
+struct LaterLink {
+    slot: usize,
+    turn: u32,
+    relative: std::path::PathBuf,
+    name: String,
+    target: String,
+    meta: EntryMeta,
+}
+
+/// Extract a tar that can be read only once, writing each file as its bytes
+/// go by.
+///
+/// The planned extraction reads every header first, settles which entry
+/// wins each path, and only then writes. Here an entry is written before the
+/// ones after it are known, so when a later entry claims the same path, what
+/// the earlier one did is undone: its file is removed and its counts taken
+/// back. (A directory made only to hold that file stays, empty.) Links wait
+/// until every file is written, as they must be made last to be judged
+/// against everything else the archive holds.
+///
+/// A fault is met when the pass reaches it, so an extraction that fails
+/// leaves the entries before the fault on disk, where the planned one would
+/// often have written nothing yet.
+#[allow(clippy::too_many_arguments)]
+fn extract_in_passing<R: Read>(mut reader: TarReader<R>, root: &Path, strip: usize, options: &ExtractOptions, restore: &Restore, stopper: &Stopper, reporter: &Reporter, summary: &mut ExtractSummary) -> Result<()> {
+    let mut rejected = Rejected::default();
+    let mut claims = Claims::for_destination(root);
+    let mut slots: Vec<Taken> = Vec::new();
+
+    let mut symlinks: Vec<LaterLink> = Vec::new();
+    let mut hardlinks: Vec<(usize, u32, std::path::PathBuf, std::path::PathBuf)> = Vec::new();
+    let mut directories: Vec<(std::path::PathBuf, EntryMeta)> = Vec::new();
+    let mut buffer = vec![0u8; COPY_BUF];
+
+    while let Some(entry) = reader.next_entry()? {
+        stopper.check()?;
+
+        let mut name = entry.name.clone();
+        if entry.entry_kind() == EntryKind::Directory && !name.ends_with('/') {
+            name.push('/');
+        }
+
+        let wanted = !matches!(name.trim_end_matches('/'), "" | ".") && layout::selected(&name, &options.selection);
+        let placed = if wanted { layout::place(&name, strip, options, &mut rejected)? } else { None };
+        let Some(relative) = placed else {
+            reader.skip_data(&entry)?;
+            continue;
+        };
+
+        let kind = if name.ends_with('/') { EntryKind::Directory } else { EntryKind::File };
+        let slot = match claims.claim(&relative, slots.len(), kind, options.overwrite, &mut rejected)? {
+            Claim::Fresh => {
+                slots.push(Taken::default());
+                slots.len() - 1
+            }
+            Claim::Replaces(slot) => {
+                let earlier = std::mem::take(&mut slots[slot]);
+                summary.files -= earlier.files;
+                summary.bytes -= earlier.bytes;
+                summary.skipped -= earlier.skipped;
+                summary.refused -= earlier.refused;
+                summary.specials -= earlier.specials;
+                if let Some(written) = earlier.written {
+                    let _ = fs::remove_file(written);
+                }
+                slots[slot].turn = earlier.turn + 1;
+                slot
+            }
+            Claim::Drop => {
+                reader.skip_data(&entry)?;
+                continue;
+            }
+        };
+        let turn = slots[slot].turn;
+        let target = root.join(&relative);
+
+        if entry.kind == Kind::HardLink {
+            reporter.finish_entry();
+            let mut ignored = Rejected::default();
+            match layout::place(&entry.linkname, strip, options, &mut ignored)? {
+                Some(link_target) => hardlinks.push((slot, turn, relative, link_target)),
+                None => {
+                    summary.refused += 1;
+                    slots[slot].refused = 1;
+                }
+            }
+            reader.skip_data(&entry)?;
+            continue;
+        }
+
+        if matches!(entry.kind, Kind::CharDevice | Kind::BlockDevice | Kind::Fifo) {
+            reporter.finish_entry();
+            summary.specials += 1;
+            slots[slot].specials = 1;
+            reader.skip_data(&entry)?;
+            continue;
+        }
+
+        match entry.meta.kind {
+            EntryKind::Directory => {
+                layout::create_directory(root, &relative, options.overwrite)?;
+                directories.push((relative, entry.meta.clone()));
+                summary.directories += 1;
+                reporter.finish_entry();
+                reader.skip_data(&entry)?;
+            }
+
+            EntryKind::Symlink => {
+                reporter.finish_entry();
+                if options.restore_symlinks {
+                    symlinks.push(LaterLink { slot, turn, relative, name: entry.name.clone(), target: entry.linkname.clone(), meta: entry.meta.clone() });
+                } else {
+                    summary.skipped += 1;
+                    slots[slot].skipped = 1;
+                }
+                reader.skip_data(&entry)?;
+            }
+
+            EntryKind::File => {
+                if let Some(parent) = relative.parent().filter(|p| !p.as_os_str().is_empty()) {
+                    layout::create_directory(root, parent, options.overwrite)?;
+                }
+                if !layout::should_write(&target, options.overwrite)? {
+                    summary.skipped += 1;
+                    slots[slot].skipped = 1;
+                    reporter.finish_entry();
+                    reader.skip_data(&entry)?;
+                    continue;
+                }
+
+                reporter.start_entry(&entry.name);
+                let bytes = discard_if_condemned(&target, || {
+                    if entry.is_sparse() {
+                        let mut file = crate::utils::io::create(&target)?;
+                        return reader.restore_sparse(&entry, &mut file, &mut buffer, |n| reporter.add_bytes(n));
+                    }
+                    let mut out = BufWriter::with_capacity(COPY_BUF, crate::utils::io::create(&target)?);
+                    let copied = reader.copy_data(&entry, &mut out, &mut buffer, |n| reporter.add_bytes(n))?;
+                    out.flush()?;
+                    Ok(copied)
+                })?;
+                restore.apply(&target, &entry.meta)?;
+
+                summary.files += 1;
+                summary.bytes += bytes;
+                slots[slot] = Taken { files: 1, bytes, written: Some(target), turn, ..Taken::default() };
+                reporter.finish_entry();
             }
         }
     }
 
+    symlinks.retain(|link| slots[link.slot].turn == link.turn);
+    let planned_links: crate::platform::policy::PlannedLinks = symlinks.iter().map(|link| root.join(&link.relative)).collect();
+
+    for link in &symlinks {
+        stopper.check()?;
+        let target = root.join(&link.relative);
+        if let Some(parent) = link.relative.parent().filter(|p| !p.as_os_str().is_empty()) {
+            layout::create_directory(root, parent, options.overwrite)?;
+        }
+
+        // Had the link been known before the files, an entry stored beneath
+        // it would have been refused for passing through a link. It was
+        // written into a real directory of the link's name instead, which is
+        // the same archive playing the same trick, so the link is refused.
+        let beneath = fs::symlink_metadata(&target).is_ok_and(|found| found.is_dir());
+        if beneath || crate::platform::policy::symlink_target_escapes(root, &target, &link.target, &planned_links) {
+            if options.unsafe_entries == crate::pipeline::UnsafeEntries::Skip {
+                summary.refused += 1;
+                continue;
+            }
+            return Err(Error::UnsafeEntryPath { name: link.name.clone(), reason: crate::utils::error::PathRejection::SymlinkEscape });
+        }
+        if !layout::should_write(&target, options.overwrite)? {
+            summary.skipped += 1;
+            continue;
+        }
+        sys::create_symlink(&link.target, &target)?;
+        restore.apply(&target, &link.meta)?;
+        summary.symlinks += 1;
+    }
+
+    make_hard_links(root, hardlinks.into_iter().filter(|(slot, turn, ..)| slots[*slot].turn == *turn).map(|(_, _, relative, link_target)| (relative, link_target)), options, summary)?;
+    date_directories(root, directories.iter().map(|(relative, meta)| (relative.as_path(), meta)), restore)?;
+
+    summary.refused += rejected.refused;
     summary.skipped += rejected.skipped();
-    summary.owners_not_restored = restore.refused();
-    summary.volumes = vec![archive.to_path_buf()];
-    reporter.finish();
-    Ok(summary)
+    Ok(())
 }
 
 struct Owners {
@@ -1093,22 +1242,44 @@ impl Owners {
     }
 }
 
-pub fn entries(archive: &Path, wrapper: Wrapper) -> Result<Vec<crate::pipeline::entry::Entry>> {
+pub fn entries(archive: &Path, wrapper: Wrapper) -> Result<Vec<crate::pipeline::entry::Entry>> { entries_within(archive, wrapper, MemoryLimit::default()) }
+
+pub fn entries_within(archive: &Path, wrapper: Wrapper, limit: MemoryLimit) -> Result<Vec<crate::pipeline::entry::Entry>> {
     if !holds_a_tar(archive, wrapper)? {
         return bare_entries(archive, wrapper);
     }
 
-    let source = Source::once(archive, wrapper)?;
-
-    let mut reader = TarReader::new(source.reader()?);
+    let listed = |entry: &crate::tar::TarEntry| crate::pipeline::entry::Entry { name: entry.name.clone(), size: entry.size, meta: entry.meta.clone(), detail: crate::pipeline::entry::EntryDetail::Tar(crate::pipeline::entry::TarDetail { typeflag: entry.kind.to_byte(), linkname: entry.linkname.clone(), uname: entry.uname.clone(), gname: entry.gname.clone(), devmajor: entry.devmajor, devminor: entry.devminor, sparse: entry.sparse.is_some() }) };
     let mut out = Vec::new();
 
-    while let Some(entry) = reader.next_entry()? {
-        out.push(crate::pipeline::entry::Entry { name: entry.name.clone(), size: entry.size, meta: entry.meta.clone(), detail: crate::pipeline::entry::EntryDetail::Tar(crate::pipeline::entry::TarDetail { typeflag: entry.kind.to_byte(), linkname: entry.linkname.clone(), uname: entry.uname.clone(), gname: entry.gname.clone(), devmajor: entry.devmajor, devminor: entry.devminor, sparse: entry.sparse.is_some() }) });
-        reader.skip_data(&entry)?;
+    // A plain tar is a file, so the data between its headers can be stepped
+    // over. A compressed one has to be decoded to reach the next header.
+    if wrapper == Wrapper::None {
+        let file = crate::utils::io::open(archive)?;
+        let len = file.metadata()?.len();
+        let mut reader = TarReader::new(BufReader::with_capacity(COPY_BUF, file)).within(limit);
+        while let Some(entry) = reader.next_entry()? {
+            out.push(listed(&entry));
+            step_over(&mut reader, &entry, len)?;
+        }
+        return Ok(out);
     }
 
+    let mut reader = TarReader::new(wrapper.stream(BufReader::with_capacity(COPY_BUF, crate::utils::io::open(archive)?), limit)?).within(limit);
+    while let Some(entry) = reader.next_entry()? {
+        out.push(listed(&entry));
+        reader.skip_data(&entry)?;
+    }
     Ok(out)
+}
+
+/// Move past an entry's data in a tar `len` bytes long without reading it.
+fn step_over<R: Read + std::io::Seek>(reader: &mut TarReader<R>, entry: &crate::tar::TarEntry, len: u64) -> Result<()> {
+    reader.seek_past(entry)?;
+    if reader.position() > len {
+        return Err(Error::malformed(format!("tar entry {:?} ends early", entry.name)));
+    }
+    Ok(())
 }
 
 struct Scanned {
@@ -1122,19 +1293,37 @@ struct Scanned {
     sparse: Option<crate::tar::sparse::Map>,
 }
 
+fn scanned(entry: &crate::tar::TarEntry) -> Scanned {
+    let mut name = entry.name.clone();
+    if entry.entry_kind() == EntryKind::Directory && !name.ends_with('/') {
+        name.push('/');
+    }
+
+    Scanned { name, size: if entry.kind.carries_data() { entry.size } else { 0 }, stored: if entry.kind.carries_data() { entry.stored_size() } else { 0 }, offset: entry.data_offset, kind: entry.kind, linkname: entry.linkname.clone(), meta: entry.meta.clone(), sparse: entry.sparse.clone() }
+}
+
 fn scan<R: Read>(plain: R) -> Result<Vec<Scanned>> {
     let mut reader = TarReader::new(plain);
     let mut found = Vec::new();
 
     while let Some(entry) = reader.next_entry()? {
-        let mut name = entry.name.clone();
-        if entry.entry_kind() == EntryKind::Directory && !name.ends_with('/') {
-            name.push('/');
-        }
-
-        found.push(Scanned { name, size: if entry.kind.carries_data() { entry.size } else { 0 }, stored: if entry.kind.carries_data() { entry.stored_size() } else { 0 }, offset: entry.data_offset, kind: entry.kind, linkname: entry.linkname.clone(), meta: entry.meta.clone(), sparse: entry.sparse.clone() });
-
+        found.push(scanned(&entry));
         reader.skip_data(&entry)?;
+    }
+
+    Ok(found)
+}
+
+/// [`scan`] for a tar that can be sought in: only its headers are read.
+fn scan_at(access: Access<'_>, stopper: &Stopper) -> Result<Vec<Scanned>> {
+    let len = access.len()?;
+    let mut reader = TarReader::new(access.open()?);
+    let mut found = Vec::new();
+
+    while let Some(entry) = reader.next_entry()? {
+        stopper.check()?;
+        found.push(scanned(&entry));
+        step_over(&mut reader, &entry, len)?;
     }
 
     Ok(found)
