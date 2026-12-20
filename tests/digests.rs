@@ -99,6 +99,28 @@ fn the_hardware_sha_paths_agree_with_the_software_ones() {
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
 #[test]
+fn a_cpu_that_has_the_sha_instructions_gets_to_use_them() {
+    use ttarchive::crypto::sha_ni;
+
+    // The instructions are used only if they pass a comparison with the
+    // software at first use. A path that computes the wrong hash therefore
+    // goes unnoticed: everything still works, a third as fast. The aarch64
+    // SHA-1 path did exactly that for want of its round constants.
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    let offered = is_x86_feature_detected!("sha") && is_x86_feature_detected!("ssse3") && is_x86_feature_detected!("sse4.1");
+    #[cfg(target_arch = "aarch64")]
+    let offered = std::arch::is_aarch64_feature_detected!("sha2");
+
+    if !offered {
+        eprintln!("skipping: this cpu offers no sha extensions");
+        return;
+    }
+    assert!(sha_ni::sha1_available(), "the cpu has the instructions, but the sha1 path does not agree with the software");
+    assert!(sha_ni::sha256_available(), "the cpu has the instructions, but the sha256 path does not agree with the software");
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+#[test]
 fn the_hardware_sha_paths_agree_at_every_length_and_however_the_input_is_cut() {
     use ttarchive::crypto::{sha1, sha256};
 

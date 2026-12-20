@@ -93,18 +93,6 @@ pub(crate) fn compress(state: &mut [u32; 5], block: &[u8; BLOCK_LEN]) {
     software_block(state, block);
 }
 
-#[cfg(target_arch = "aarch64")]
-pub(crate) fn schedule(block: &[u8; BLOCK_LEN]) -> [u32; 80] {
-    let mut w = [0u32; 80];
-    for (slot, chunk) in w[..16].iter_mut().zip(block.chunks_exact(4)) {
-        *slot = u32::from_be_bytes(chunk.try_into().expect("four bytes"));
-    }
-    for i in 16..80 {
-        w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
-    }
-    w
-}
-
 pub fn software_block(state: &mut [u32; 5], block: &[u8; BLOCK_LEN]) {
     {
         let mut w = [0u32; 16];

@@ -103,22 +103,19 @@ pub(crate) fn sha1_blocks(state: &mut [u32; 5], data: &[u8]) {
     unsafe { sha1_rounds(state, data) }
 }
 
+/// Compress every whole 64-byte block of `data` into `state`.
 #[cfg(target_arch = "aarch64")]
 pub(crate) fn sha256_blocks(state: &mut [u32; 8], data: &[u8]) {
-    for block in data.chunks_exact(64) {
-        let w = sha256::schedule(block.try_into().expect("whole block"));
-        // SAFETY: reached only once `cpu::sha2()` has reported SHA2 and NEON.
-        unsafe { sha256_rounds(state, &w) };
-    }
+    // SAFETY: both callers run only once `cpu::sha2()` has reported the SHA2
+    // and NEON instructions this function is compiled with.
+    unsafe { sha256_rounds(state, data) }
 }
 
+/// Compress every whole 64-byte block of `data` into `state`.
 #[cfg(target_arch = "aarch64")]
 pub(crate) fn sha1_blocks(state: &mut [u32; 5], data: &[u8]) {
-    for block in data.chunks_exact(64) {
-        let w = sha1::schedule(block.try_into().expect("whole block"));
-        // SAFETY: reached only once `cpu::sha2()` has reported SHA2 and NEON.
-        unsafe { sha1_rounds(state, &w) };
-    }
+    // SAFETY: as for `sha256_blocks`.
+    unsafe { sha1_rounds(state, data) }
 }
 
 /// SHA-256 over whole blocks with the SHA extensions.
@@ -296,60 +293,110 @@ unsafe fn sha1_rounds(state: &mut [u32; 5], data: &[u8]) {
     }
 }
 
+/// SHA-256 over whole blocks with the ARMv8 SHA2 instructions, the message
+/// schedule extended by `sha256su0` and `sha256su1` as it is consumed.
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "sha2,neon")]
-unsafe fn sha256_rounds(state: &mut [u32; 8], w: &[u32; 64]) {
+unsafe fn sha256_rounds(state: &mut [u32; 8], data: &[u8]) {
     use std::arch::aarch64::*;
 
+    // SAFETY: every load and store is inside `state`, `k` or a 64-byte chunk
+    // of `data`; the instructions are enabled for this function.
     unsafe {
         let k = sha256::constants();
 
         let mut abcd = vld1q_u32(state.as_ptr());
         let mut efgh = vld1q_u32(state.as_ptr().add(4));
-        let kept_abcd = abcd;
-        let kept_efgh = efgh;
 
-        for quartet in 0..16 {
-            let at = quartet * 4;
-            let scheduled = vaddq_u32(vld1q_u32(w.as_ptr().add(at)), vld1q_u32(k.as_ptr().add(at)));
+        for block in data.chunks_exact(64) {
+            let kept_abcd = abcd;
+            let kept_efgh = efgh;
 
-            let carried = abcd;
-            abcd = vsha256hq_u32(abcd, efgh, scheduled);
-            efgh = vsha256h2q_u32(efgh, carried, scheduled);
+            let mut w = [vdupq_n_u32(0); 4];
+            for (index, slot) in w.iter_mut().enumerate() {
+                *slot = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(block.as_ptr().add(index * 16))));
+            }
+
+            for quartet in 0..16 {
+                let now = quartet % 4;
+                let scheduled = vaddq_u32(w[now], vld1q_u32(k.as_ptr().add(quartet * 4)));
+
+                let carried = abcd;
+                abcd = vsha256hq_u32(abcd, efgh, scheduled);
+                efgh = vsha256h2q_u32(efgh, carried, scheduled);
+
+                // The words four quartets on take this slot. They are built
+                // from this quartet and the three after it, all still here.
+                if quartet < 12 {
+                    w[now] = vsha256su1q_u32(vsha256su0q_u32(w[now], w[(quartet + 1) % 4]), w[(quartet + 2) % 4], w[(quartet + 3) % 4]);
+                }
+            }
+
+            abcd = vaddq_u32(abcd, kept_abcd);
+            efgh = vaddq_u32(efgh, kept_efgh);
         }
 
-        vst1q_u32(state.as_mut_ptr(), vaddq_u32(abcd, kept_abcd));
-        vst1q_u32(state.as_mut_ptr().add(4), vaddq_u32(efgh, kept_efgh));
+        vst1q_u32(state.as_mut_ptr(), abcd);
+        vst1q_u32(state.as_mut_ptr().add(4), efgh);
     }
 }
 
+/// SHA-1 over whole blocks with the ARMv8 SHA1 instructions.
+///
+/// `sha1c`, `sha1p` and `sha1m` each do four rounds with one of the three
+/// round functions, but none of them adds the round constant: the caller
+/// adds it to the four message words first. Leaving that out, as this once
+/// did, gives a hash that is simply wrong, which the check at first use
+/// caught, so the instructions were never used.
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "sha2,neon")]
-unsafe fn sha1_rounds(state: &mut [u32; 5], w: &[u32; 80]) {
+unsafe fn sha1_rounds(state: &mut [u32; 5], data: &[u8]) {
     use std::arch::aarch64::*;
 
+    const K: [u32; 4] = [0x5a82_7999, 0x6ed9_eba1, 0x8f1b_bcdc, 0xca62_c1d6];
+
+    // SAFETY: every load and store is inside `state` or a 64-byte chunk of
+    // `data`; the instructions are enabled for this function.
     unsafe {
         let mut abcd = vld1q_u32(state.as_ptr());
-        let mut carry = state[4];
-        let kept_abcd = abcd;
-        let kept_carry = carry;
+        let mut e = state[4];
 
-        for quartet in 0..20 {
-            let at = quartet * 4;
-            let scheduled = vld1q_u32(w.as_ptr().add(at));
-            let next = vsha1h_u32(vgetq_lane_u32(abcd, 0));
+        for block in data.chunks_exact(64) {
+            let kept_abcd = abcd;
+            let kept_e = e;
 
-            abcd = match quartet / 5 {
-                0 => vsha1cq_u32(abcd, carry, scheduled),
-                1 => vsha1pq_u32(abcd, carry, scheduled),
-                2 => vsha1mq_u32(abcd, carry, scheduled),
-                _ => vsha1pq_u32(abcd, carry, scheduled),
-            };
-            carry = next;
+            let mut w = [vdupq_n_u32(0); 4];
+            for (index, slot) in w.iter_mut().enumerate() {
+                *slot = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(block.as_ptr().add(index * 16))));
+            }
+
+            for quartet in 0..20 {
+                let now = quartet % 4;
+                let scheduled = vaddq_u32(w[now], vdupq_n_u32(K[quartet / 5]));
+
+                // E for the next four rounds is this A turned thirty bits,
+                // which has to be taken before the rounds replace it.
+                let next_e = vsha1h_u32(vgetq_lane_u32(abcd, 0));
+                abcd = match quartet / 5 {
+                    0 => vsha1cq_u32(abcd, e, scheduled),
+                    2 => vsha1mq_u32(abcd, e, scheduled),
+                    _ => vsha1pq_u32(abcd, e, scheduled),
+                };
+                e = next_e;
+
+                // The words four quartets on take this slot. They are built
+                // from this quartet and the three after it, all still here.
+                if quartet < 16 {
+                    w[now] = vsha1su1q_u32(vsha1su0q_u32(w[now], w[(quartet + 1) % 4], w[(quartet + 2) % 4]), w[(quartet + 3) % 4]);
+                }
+            }
+
+            abcd = vaddq_u32(abcd, kept_abcd);
+            e = e.wrapping_add(kept_e);
         }
 
-        vst1q_u32(state.as_mut_ptr(), vaddq_u32(abcd, kept_abcd));
-        state[4] = carry.wrapping_add(kept_carry);
+        vst1q_u32(state.as_mut_ptr(), abcd);
+        state[4] = e;
     }
 }
 
