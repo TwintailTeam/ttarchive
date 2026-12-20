@@ -310,7 +310,7 @@ impl<S: Sink> ZipWriter<S> {
             extra::write_zip64(&mut extra_field, need, values.uncompressed_size, values.compressed_size, 0, 0);
         }
 
-        extra::write_extended_timestamp(&mut extra_field, meta.mtime.unwrap_or(0));
+        extra::write_times(&mut extra_field, meta.mtime.unwrap_or(0));
         if let (Some(uid), Some(gid)) = (meta.uid, meta.gid) {
             extra::write_infozip_unix2(&mut extra_field, uid, gid);
         }
@@ -383,7 +383,7 @@ impl<S: Sink> ZipWriter<S> {
 
             let mut extra_field = Vec::new();
             extra::write_zip64(&mut extra_field, need, record.uncompressed_size, record.compressed_size, record.local_header_offset, 0);
-            extra::write_extended_timestamp(&mut extra_field, record.mtime);
+            extra::write_times(&mut extra_field, record.mtime);
             if let (Some(uid), Some(gid)) = (record.uid, record.gid) {
                 extra::write_infozip_unix2(&mut extra_field, uid, gid);
             }

@@ -292,3 +292,145 @@ fn a_pax_record_with_an_empty_value_falls_back_to_the_header_field() {
     assert_eq!(summary.files, 1, "the entry was dropped");
     assert_eq!(fs::read(dir.join("out/kept.txt")).unwrap(), b"still");
 }
+
+fn signed_mtime(path: &Path) -> i64 {
+    match fs::metadata(path).unwrap().modified().unwrap().duration_since(UNIX_EPOCH) {
+        Ok(after) => after.as_secs() as i64,
+        Err(before) => -(before.duration().as_secs() as i64),
+    }
+}
+
+#[test]
+fn a_zip_carries_times_before_1970_and_past_2106_through_its_own_round_trip() {
+    let dir = TempDir::new("time-far");
+    const IN_1965: i64 = -152_625_600;
+    const IN_1969: i64 = -43_200;
+    const IN_2110: i64 = 4_418_020_800;
+    let files = [("src/y1965.txt", IN_1965), ("src/y1969.txt", IN_1969), ("src/y2110.txt", IN_2110)];
+
+    for (name, when) in files {
+        let path = dir.write(name, name);
+        let time = if when < 0 { UNIX_EPOCH - Duration::from_secs(when.unsigned_abs()) } else { at(when as u64) };
+        let kept = File::options().write(true).open(&path).unwrap().set_times(FileTimes::new().set_modified(time).set_accessed(time));
+        if kept.is_err() || signed_mtime(&path) != when {
+            eprintln!("skipping: this file system does not keep a modification time of {when}");
+            return;
+        }
+    }
+
+    let archive = dir.join("t.zip");
+    Archive::new(&archive).create_from([dir.join("src")]).unwrap();
+
+    let listed = Archive::new(&archive).entries().unwrap();
+    for (name, when) in files {
+        let entry = listed.iter().find(|entry| entry.name == name).unwrap();
+        assert_eq!(entry.meta.mtime, Some(when), "{name} as listed");
+    }
+
+    Archive::new(&archive).extract_to(dir.join("out")).unwrap();
+    assert_eq!(signed_mtime(&dir.join("out/src/y1965.txt")), IN_1965, "a file from 1965 must not come back dated 1980");
+    assert_eq!(signed_mtime(&dir.join("out/src/y1969.txt")), IN_1969);
+    assert_eq!(signed_mtime(&dir.join("out/src/y2110.txt")), IN_2110, "a file from 2110 must not come back dated 2107");
+
+    if have("7zz") {
+        let out = Command::new("7zz").args(["l", "-slt"]).arg(&archive).env("TZ", "UTC").output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        for day in ["Modified = 1965-03-01", "Modified = 1969-12-31", "Modified = 2110-01-01"] {
+            assert!(text.contains(day), "7zz does not show {day:?} for our archive:\n{text}");
+        }
+    }
+}
+
+/// A ZIP of one stored entry whose records carry `extra` and the DOS date
+/// and time given.
+fn zip_with_extra(extra: &[u8], dos_date: u16, dos_time: u16) -> Vec<u8> {
+    let (name, body) = (b"f.txt", b"body");
+    let crc = ttarchive::utils::crc32::checksum(body).to_le_bytes();
+    let sizes = (body.len() as u32).to_le_bytes();
+    let lengths = [(name.len() as u16).to_le_bytes(), (extra.len() as u16).to_le_bytes()].concat();
+
+    let mut out = Vec::new();
+    out.extend_from_slice(&[0x50, 0x4B, 0x03, 0x04, 10, 0, 0, 0, 0, 0]);
+    for part in [&dos_time.to_le_bytes()[..], &dos_date.to_le_bytes(), &crc, &sizes, &sizes, &lengths, name, extra, body] {
+        out.extend_from_slice(part);
+    }
+
+    let central_at = out.len();
+    out.extend_from_slice(&[0x50, 0x4B, 0x01, 0x02, 30, 3, 10, 0, 0, 0, 0, 0]);
+    for part in [&dos_time.to_le_bytes()[..], &dos_date.to_le_bytes(), &crc, &sizes, &sizes, &lengths, &[0; 6], &(0o100644u32 << 16).to_le_bytes(), &[0; 4], name, extra] {
+        out.extend_from_slice(part);
+    }
+    let central_len = out.len() - central_at;
+
+    out.extend_from_slice(&[0x50, 0x4B, 0x05, 0x06, 0, 0, 0, 0, 1, 0, 1, 0]);
+    out.extend_from_slice(&(central_len as u32).to_le_bytes());
+    out.extend_from_slice(&(central_at as u32).to_le_bytes());
+    out.extend_from_slice(&[0, 0]);
+    out
+}
+
+fn extended_timestamp(stored: u32) -> Vec<u8> {
+    let mut field = vec![0x55, 0x54, 5, 0, 0x01];
+    field.extend_from_slice(&stored.to_le_bytes());
+    field
+}
+
+fn ntfs_times(seconds: i64) -> Vec<u8> {
+    let ticks = ((seconds + 11_644_473_600) as u64) * 10_000_000;
+    let mut field = vec![0x0A, 0x00, 32, 0, 0, 0, 0, 0, 0x01, 0x00, 24, 0];
+    for _ in 0..3 {
+        field.extend_from_slice(&ticks.to_le_bytes());
+    }
+    field
+}
+
+fn listed_mtime(dir: &TempDir, name: &str, archive: &[u8]) -> Option<i64> {
+    let path = dir.write(name, archive);
+    Archive::new(&path).entries().unwrap()[0].meta.mtime
+}
+
+const DOS_1980: (u16, u16) = (0x0021, 0);
+
+#[test]
+fn an_extended_timestamp_with_its_top_bit_set_is_read_against_the_dos_date() {
+    let dir = TempDir::new("time-ut-sign");
+    const IN_2040: i64 = 2_222_164_800;
+    let dos_2040_06_01_noon: (u16, u16) = ((60 << 9) | (6 << 5) | 1, 12 << 11);
+    let dos_2038_01_18_evening: (u16, u16) = ((58 << 9) | (1 << 5) | 18, 18 << 11);
+
+    // What zip and bsdtar write for a file from 1969: a negative count,
+    // beside the earliest date the DOS field has.
+    let from_1969 = zip_with_extra(&extended_timestamp(-43_200i32 as u32), DOS_1980.0, DOS_1980.1);
+    assert_eq!(listed_mtime(&dir, "1969.zip", &from_1969), Some(-43_200), "a count with its top bit set beside a DOS date of 1980 is a time before 1970, not one in 2106");
+
+    // And for a file from 2040: the count wrapped into the same 32 bits,
+    // beside a DOS date that says 2040.
+    let from_2040 = zip_with_extra(&extended_timestamp(IN_2040 as u32), dos_2040_06_01_noon.0, dos_2040_06_01_noon.1);
+    assert_eq!(listed_mtime(&dir, "2040.zip", &from_2040), Some(IN_2040), "a count with its top bit set beside a DOS date past 2038 is not a time in 1904");
+
+    // The first second a signed count cannot hold, written some hours west
+    // of Greenwich, where the local date is still the day before.
+    let at_the_edge = zip_with_extra(&extended_timestamp(0x8000_0000), dos_2038_01_18_evening.0, dos_2038_01_18_evening.1);
+    assert_eq!(listed_mtime(&dir, "edge.zip", &at_the_edge), Some(0x8000_0000));
+
+    // Below the top bit there is nothing to decide.
+    let plain = zip_with_extra(&extended_timestamp(1_000_000_000), DOS_1980.0, DOS_1980.1);
+    assert_eq!(listed_mtime(&dir, "plain.zip", &plain), Some(1_000_000_000));
+}
+
+#[test]
+fn an_ntfs_time_field_is_believed_over_an_extended_timestamp_wherever_it_stands() {
+    let dir = TempDir::new("time-ntfs-first");
+    const IN_1965: i64 = -152_625_600;
+    const IN_2110: i64 = 4_418_020_800;
+
+    for (label, exact) in [("1965", IN_1965), ("2110", IN_2110)] {
+        let wrapped = extended_timestamp(exact as u32);
+
+        let first = [ntfs_times(exact), wrapped.clone()].concat();
+        assert_eq!(listed_mtime(&dir, &format!("{label}-first.zip"), &zip_with_extra(&first, DOS_1980.0, DOS_1980.1)), Some(exact), "{label}, NTFS field first");
+
+        let last = [wrapped, ntfs_times(exact)].concat();
+        assert_eq!(listed_mtime(&dir, &format!("{label}-last.zip"), &zip_with_extra(&last, DOS_1980.0, DOS_1980.1)), Some(exact), "{label}, NTFS field last");
+    }
+}
