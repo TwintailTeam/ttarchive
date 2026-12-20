@@ -7,6 +7,7 @@ use crate::codecs::{Level, bzip2, compress, gzip, lzip, lzma, xz, zstd};
 use crate::pipeline::layout::{self, Claim, Claims, Rejected};
 use crate::pipeline::{CreateOptions, CreateSummary, ExtractOptions, ExtractSummary, MEMORY_BUDGET, Restore, Stopper, pool, thread_count};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use crate::platform::accounts::Accounts;
 use crate::platform::{EntryKind, EntryMeta, sys};
@@ -132,13 +133,19 @@ impl Wrapper {
         }
     }
 
-    fn compress_piece(self, piece: &[u8], level: Level) -> Result<Vec<u8>> {
+    /// Compress one piece, giving up once `stop` is raised. The pieces of
+    /// xz, lzip and zstd are long enough to take seconds, so those look at
+    /// the flag as they go; the others are over before it would matter.
+    fn compress_piece(self, piece: &[u8], level: Level, stop: &AtomicBool) -> Result<Vec<u8>> {
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
         match self {
             Wrapper::Gzip => gzip::compress(piece, level, &gzip::Member::default()),
             Wrapper::Bzip2 => bzip2::compress(piece, level.bzip2_block_size()),
-            Wrapper::Xz => xz::encode::compress_at(piece, level.search_depth(), level),
-            Wrapper::Zstd => zstd::encode::compress_at(piece, true, level.search_depth()),
-            Wrapper::Lzip => lzip::compress_at(piece, level.search_depth(), level),
+            Wrapper::Xz => xz::encode::compress_at_unless(piece, level.search_depth(), level, stop),
+            Wrapper::Zstd => zstd::encode::compress_at_unless(piece, true, level.search_depth(), stop),
+            Wrapper::Lzip => lzip::compress_at_unless(piece, level.search_depth(), level, stop),
             Wrapper::None | Wrapper::Lzma | Wrapper::Compress => Err(self.unsupported()),
         }
     }
@@ -377,20 +384,27 @@ trait ReadSeek: Read + std::io::Seek {}
 impl<T: Read + std::io::Seek> ReadSeek for T {}
 
 trait Encoding: Sized {
-    fn start(out: BufWriter<File>, depth: usize, level: Level, threads: usize) -> Result<Self>;
+    fn start(out: BufWriter<File>, depth: usize, level: Level, threads: usize, stop: Option<Arc<AtomicBool>>) -> Result<Self>;
     fn push(&mut self, bytes: &[u8]) -> Result<()>;
     fn finish(self) -> Result<BufWriter<File>>;
 
-    fn once(plain: &[u8], depth: usize, level: Level, threads: usize) -> Result<Vec<u8>>;
+    fn once(plain: &[u8], depth: usize, level: Level, threads: usize, stop: Option<Arc<AtomicBool>>) -> Result<Vec<u8>>;
     fn threshold(level: Level) -> usize;
 }
 
 impl Encoding for lzma::alone::Writer<BufWriter<File>> {
-    fn start(out: BufWriter<File>, depth: usize, level: Level, threads: usize) -> Result<Self> { Ok(lzma::alone::Writer::new(out, depth, level)?.on_threads(threads)) }
+    fn start(out: BufWriter<File>, depth: usize, level: Level, threads: usize, stop: Option<Arc<AtomicBool>>) -> Result<Self> {
+        let writer = lzma::alone::Writer::new(out, depth, level)?.on_threads(threads);
+        Ok(match stop {
+            Some(flag) => writer.stopping_on(flag),
+            None => writer,
+        })
+    }
+
     fn push(&mut self, bytes: &[u8]) -> Result<()> { lzma::alone::Writer::push(self, bytes) }
     fn finish(self) -> Result<BufWriter<File>> { lzma::alone::Writer::finish(self) }
 
-    fn once(plain: &[u8], depth: usize, level: Level, threads: usize) -> Result<Vec<u8>> { lzma::alone::compress_on(plain, depth, level, threads) }
+    fn once(plain: &[u8], depth: usize, level: Level, threads: usize, stop: Option<Arc<AtomicBool>>) -> Result<Vec<u8>> { lzma::alone::compress_unless(plain, depth, level, threads, stop) }
     fn threshold(level: Level) -> usize { lzma::encode::dictionary_at(usize::MAX, level) as usize }
 }
 
@@ -401,10 +415,11 @@ struct Staged<E: Encoding> {
     depth: usize,
     level: Level,
     threads: usize,
+    stop: Option<Arc<AtomicBool>>,
 }
 
 impl<E: Encoding> Staged<E> {
-    fn new(file: BufWriter<File>, depth: usize, level: Level, threads: usize) -> Self { Staged { held: Vec::new(), stream: None, file: Some(file), depth, level, threads } }
+    fn new(file: BufWriter<File>, depth: usize, level: Level, threads: usize, stop: Option<Arc<AtomicBool>>) -> Self { Staged { held: Vec::new(), stream: None, file: Some(file), depth, level, threads, stop } }
 
     fn push(&mut self, bytes: &[u8]) -> Result<()> {
         if let Some(stream) = &mut self.stream {
@@ -417,7 +432,7 @@ impl<E: Encoding> Staged<E> {
         }
 
         let file = self.file.take().ok_or_else(|| Error::malformed("internal: the tarball sink was already finished"))?;
-        let mut stream = E::start(file, self.depth, self.level, self.threads)?;
+        let mut stream = E::start(file, self.depth, self.level, self.threads, self.stop.clone())?;
         stream.push(&std::mem::take(&mut self.held))?;
         self.stream = Some(stream);
         Ok(())
@@ -428,7 +443,7 @@ impl<E: Encoding> Staged<E> {
             Some(stream) => stream.finish()?,
             None => {
                 let mut file = self.file.ok_or_else(|| Error::malformed("internal: the tarball sink was already finished"))?;
-                file.write_all(&E::once(&self.held, self.depth, self.level, self.threads)?)?;
+                file.write_all(&E::once(&self.held, self.depth, self.level, self.threads, self.stop)?)?;
                 file
             }
         };
@@ -445,6 +460,7 @@ struct Parallel {
     queued: Vec<Vec<u8>>,
     chunk: usize,
     threads: usize,
+    stop: Option<Arc<AtomicBool>>,
 }
 
 impl Parallel {
@@ -461,7 +477,7 @@ impl Parallel {
     const PER_THREAD: usize = 128 << 20;
     const BUDGET_MAX: usize = 2 << 30;
 
-    fn new(out: BufWriter<File>, wrapper: Wrapper, level: Level, threads: Option<usize>) -> Self {
+    fn new(out: BufWriter<File>, wrapper: Wrapper, level: Level, threads: Option<usize>, stop: Option<Arc<AtomicBool>>) -> Self {
         let wanted = thread_count(threads, usize::MAX);
         let chunk = wrapper.piece(level);
 
@@ -469,7 +485,7 @@ impl Parallel {
         let each = chunk + chunk / 2 + wrapper.worker_memory(level);
         let threads = ((budget / each).max(1)).min(wanted);
 
-        Parallel { out, wrapper, level, filling: Vec::new(), queued: Vec::new(), chunk, threads }
+        Parallel { out, wrapper, level, filling: Vec::new(), queued: Vec::new(), chunk, threads, stop }
     }
 
     fn wave(&mut self) -> Result<()> {
@@ -477,7 +493,8 @@ impl Parallel {
             return Ok(());
         }
 
-        let (wrapper, level) = (self.wrapper, self.level);
+        static NEVER: AtomicBool = AtomicBool::new(false);
+        let (wrapper, level, stop) = (self.wrapper, self.level, self.stop.as_deref().unwrap_or(&NEVER));
         let pieces = std::mem::take(&mut self.queued);
         let packed: Vec<std::sync::Mutex<Option<Vec<u8>>>> = (0..pieces.len()).map(|_| std::sync::Mutex::new(None)).collect();
 
@@ -486,7 +503,7 @@ impl Parallel {
             self.threads.min(pieces.len()),
             || Ok(()),
             |(), slot| {
-                let done = wrapper.compress_piece(&pieces[slot], level)?;
+                let done = wrapper.compress_piece(&pieces[slot], level, stop)?;
                 *packed[slot].lock().unwrap_or_else(|p| p.into_inner()) = Some(done);
                 Ok(())
             },
@@ -565,13 +582,13 @@ impl Write for Sink {
 }
 
 impl Sink {
-    fn open(path: &Path, wrapper: Wrapper, level: Level, threads: Option<usize>) -> Result<Self> {
+    fn open(path: &Path, wrapper: Wrapper, level: Level, threads: Option<usize>, stop: Option<Arc<AtomicBool>>) -> Result<Self> {
         let file = BufWriter::with_capacity(COPY_BUF, crate::utils::io::create(path)?);
 
         Ok(match wrapper {
             Wrapper::None => Sink::Plain(file),
-            w if w.splits() => Sink::Split(Box::new(Parallel::new(file, wrapper, level, threads))),
-            Wrapper::Lzma => Sink::Lzma(Box::new(Staged::new(file, level.search_depth(), level, thread_count(threads, usize::MAX)))),
+            w if w.splits() => Sink::Split(Box::new(Parallel::new(file, wrapper, level, threads, stop))),
+            Wrapper::Lzma => Sink::Lzma(Box::new(Staged::new(file, level.search_depth(), level, thread_count(threads, usize::MAX), stop))),
             other => return Err(other.unsupported()),
         })
     }
@@ -611,9 +628,10 @@ where
     reporter.set_totals(total, sources.len() as u64);
 
     let mut summary = CreateSummary { volumes: 1, specials, ..CreateSummary::default() };
+    let stopper = Stopper::of(options);
 
     {
-        let sink = Sink::open(archive, wrapper, options.level, options.threads)?;
+        let sink = Sink::open(archive, wrapper, options.level, options.threads, stopper.flag())?;
         let mut tar = TarWriter::with_format(sink, Format::Pax);
         let mut owners = Owners::new();
 
@@ -622,6 +640,7 @@ where
         for (index, source) in sources.iter().enumerate() {
             let named = owners.named(&source.meta);
             let (name, path, meta, size) = (&source.name, &source.path, &named, &source.size);
+            stopper.check()?;
             reporter.start_entry(name);
 
             if let Some(target) = links.get(&index) {
@@ -642,7 +661,7 @@ where
                     summary.symlinks += 1;
                 }
                 EntryKind::File => {
-                    let mut file = crate::utils::io::open(path)?;
+                    let mut file = stopper.watch(crate::utils::io::open(path)?);
 
                     if options.sparse && *size >= SPARSE_MINIMUM {
                         if tar.add_sparse_from(name, meta, &mut file, *size)? {

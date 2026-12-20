@@ -1,8 +1,9 @@
 use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::codecs::zstd::entropy::Entropy;
 use crate::codecs::zstd::matcher::{Matcher, Parsed};
-use crate::utils::error::Result;
+use crate::utils::error::{Error, Result};
 use crate::utils::xxhash::XxHash64;
 
 pub const MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
@@ -150,7 +151,10 @@ impl<W: Write> Writer<W> {
         Ok(Writer { out, blocks: Blocks::new(depth, usize::MAX), held: Vec::new(), done: 0, framed: Vec::with_capacity(BLOCK_MAX + 16), digest: XxHash64::new(0), checksum })
     }
 
-    pub fn push(&mut self, bytes: &[u8]) -> Result<()> {
+    pub fn push(&mut self, bytes: &[u8]) -> Result<()> { self.push_unless(bytes, &NEVER) }
+
+    /// [`Writer::push`], given up between two blocks once `stop` is raised.
+    fn push_unless(&mut self, bytes: &[u8], stop: &AtomicBool) -> Result<()> {
         self.digest.update(bytes);
 
         let mut rest = bytes;
@@ -163,6 +167,9 @@ impl<W: Write> Writer<W> {
             // The newest block is kept back until more arrives, so the one
             // that turns out to be the last can be marked as such.
             while self.held.len() - self.done > BLOCK_MAX {
+                if stop.load(Ordering::Relaxed) {
+                    return Err(Error::Cancelled);
+                }
                 self.block(false)?;
             }
 
@@ -220,12 +227,18 @@ pub fn compress(data: &[u8], checksum: bool) -> Result<Vec<u8>> { compress_at(da
 /// Compress `data` into one frame that records its length.
 ///
 /// `depth` picks the match finder, as for [`Writer::new`].
-pub fn compress_at(data: &[u8], checksum: bool, depth: usize) -> Result<Vec<u8>> {
+pub fn compress_at(data: &[u8], checksum: bool, depth: usize) -> Result<Vec<u8>> { compress_at_unless(data, checksum, depth, &NEVER) }
+
+/// A flag nobody raises, for the callers that have none.
+static NEVER: AtomicBool = AtomicBool::new(false);
+
+/// [`compress_at`], given up within a block once `stop` is raised.
+pub(crate) fn compress_at_unless(data: &[u8], checksum: bool, depth: usize, stop: &AtomicBool) -> Result<Vec<u8>> {
     let out = Vec::with_capacity(data.len() / 3 + 64);
 
     if data.len() > WINDOW_SIZE {
         let mut writer = Writer::start(out, checksum, depth, Some(data.len() as u64))?;
-        writer.push(data)?;
+        writer.push_unless(data, stop)?;
         return writer.finish();
     }
 
@@ -239,6 +252,9 @@ pub fn compress_at(data: &[u8], checksum: bool, depth: usize) -> Result<Vec<u8>>
 
         let mut at = 0usize;
         while at < data.len() {
+            if stop.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
             let end = (at + BLOCK_MAX).min(data.len());
             blocks.write(data, at, end, data.len(), end == data.len(), &mut out);
             at = end;

@@ -297,8 +297,17 @@ impl<W: Write> Writer<W> {
 }
 
 pub fn compress_at(data: &[u8], depth: usize, level: crate::codecs::Level) -> Result<Vec<u8>> {
+    static NEVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    compress_at_unless(data, depth, level, &NEVER)
+}
+
+/// [`compress_at`], given up within a megabyte or so once `stop` is raised.
+pub(crate) fn compress_at_unless(data: &[u8], depth: usize, level: crate::codecs::Level, stop: &std::sync::atomic::AtomicBool) -> Result<Vec<u8>> {
     let mut writer = Writer::new(Vec::with_capacity(data.len() / 2 + 64), depth, level)?;
     for piece in data.chunks(1 << 20) {
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
         writer.push(piece)?;
     }
     writer.finish()

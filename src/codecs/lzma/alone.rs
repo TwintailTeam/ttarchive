@@ -76,6 +76,13 @@ impl<W: Write> Writer<W> {
         self
     }
 
+    /// Give up, with [`Error::Cancelled`](crate::utils::error::Error::Cancelled),
+    /// once `flag` is raised.
+    pub(crate) fn stopping_on(mut self, flag: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
+        self.encoder.stop_on(flag);
+        self
+    }
+
     pub fn push(&mut self, bytes: &[u8]) -> Result<()> {
         self.window.push(bytes);
         self.drain(false)
@@ -115,7 +122,10 @@ pub fn compress_at(data: &[u8], depth: usize, level: crate::codecs::Level) -> Re
 
 /// [`compress_at`] on up to `threads` threads, which share the search for
 /// matches. The stream is the same bytes for any number of them.
-pub fn compress_on(data: &[u8], depth: usize, level: crate::codecs::Level, threads: usize) -> Result<Vec<u8>> {
+pub fn compress_on(data: &[u8], depth: usize, level: crate::codecs::Level, threads: usize) -> Result<Vec<u8>> { compress_unless(data, depth, level, threads, None) }
+
+/// [`compress_on`], given up once `stop` is raised.
+pub(crate) fn compress_unless(data: &[u8], depth: usize, level: crate::codecs::Level, threads: usize, stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>) -> Result<Vec<u8>> {
     let dict = encode::dictionary_at(data.len(), level);
     let properties = Properties::from_byte(encode::properties_byte(DEFAULT_PROPS), dict)?;
 
@@ -125,6 +135,9 @@ pub fn compress_on(data: &[u8], depth: usize, level: crate::codecs::Level, threa
     out.extend_from_slice(&(data.len() as u64).to_le_bytes());
 
     let mut encoder = encode::Encoder::new(properties);
+    if let Some(flag) = stop {
+        encoder.stop_on(flag);
+    }
     let mut finder = encode::Finder::new(data.len(), properties.dict_size as usize, depth);
     let mut coder = encode::RangeEncoder::new(out);
     encoder.encode_span_on(&encode::Feed::whole(data), 0, data.len(), &mut finder, &mut coder, threads)?;

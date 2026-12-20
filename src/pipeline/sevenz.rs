@@ -436,12 +436,13 @@ pub fn create<I: IntoIterator<Item = P>, P: AsRef<Path>>(archive: &Path, inputs:
     reporter.set_totals(total_bytes, sources.len() as u64);
 
     let mut summary = CreateSummary { specials, ..CreateSummary::default() };
+    let stopper = Stopper::of(options);
 
     match options.volume_size {
         Some(size) => {
             let sink = BufWriter::with_capacity(COPY_BUF, VolumeSink::create(archive, size)?);
             let mut writer = SevenZWriter::new(sink, write_options(options, packing))?;
-            fill(&mut writer, &sources, options, packing, &mut summary, reporter)?;
+            fill(&mut writer, &sources, options, packing, &mut summary, reporter, &stopper)?;
 
             let paths = writer.finish()?.into_inner().map_err(|e| Error::Io(e.into_error()))?.finish()?;
             summary.volumes = paths.len() as u32;
@@ -451,7 +452,7 @@ pub fn create<I: IntoIterator<Item = P>, P: AsRef<Path>>(archive: &Path, inputs:
         None => {
             let out = BufWriter::with_capacity(COPY_BUF, crate::utils::io::create(archive)?);
             let mut writer = SevenZWriter::new(out, write_options(options, packing))?;
-            fill(&mut writer, &sources, options, packing, &mut summary, reporter)?;
+            fill(&mut writer, &sources, options, packing, &mut summary, reporter, &stopper)?;
 
             let finished = writer.finish()?.into_inner().map_err(|e| Error::Io(e.into_error()))?;
             summary.volumes = 1;
@@ -515,15 +516,18 @@ fn block_threads(threads: usize, level: Level, longest: u64) -> usize {
     ((budget / each).max(1) as usize).min(threads)
 }
 
-fn fill<W: Write + Seek>(writer: &mut SevenZWriter<W>, sources: &[create::Source], options: &CreateOptions, packing: Packing, summary: &mut CreateSummary, reporter: &Reporter) -> Result<()> {
+fn fill<W: Write + Seek>(writer: &mut SevenZWriter<W>, sources: &[create::Source], options: &CreateOptions, packing: Packing, summary: &mut CreateSummary, reporter: &Reporter, stopper: &Stopper) -> Result<()> {
     let runs = folder_runs(sources);
+    if let Some(flag) = stopper.flag() {
+        writer.set_cancel(flag);
+    }
 
     // LZMA2 is packed in blocks, by threads the writer keeps for the whole
     // archive: the entries are fed to it in order and it does the rest.
     if packing == Packing::Lzma2 && options.level != Level::None {
         let longest = runs.iter().map(|(_, held)| *held).max().unwrap_or(0);
         writer.set_threads(block_threads(thread_count(options.threads, usize::MAX), options.level, longest));
-        return fill_in_order(writer, sources, summary, reporter);
+        return fill_in_order(writer, sources, summary, reporter, stopper);
     }
 
     // The other coders pack a folder on one thread, so it is whole folders
@@ -536,7 +540,7 @@ fn fill<W: Write + Seek>(writer: &mut SevenZWriter<W>, sources: &[create::Source
     let workers = ((budget / each).max(1) as usize).min(wanted);
 
     if workers <= 1 {
-        return fill_in_order(writer, sources, summary, reporter);
+        return fill_in_order(writer, sources, summary, reporter, stopper);
     }
 
     let seed = writer.seed();
@@ -551,7 +555,7 @@ fn fill<W: Write + Seek>(writer: &mut SevenZWriter<W>, sources: &[create::Source
         pool::for_each(waiting.len(), workers.min(waiting.len()), || Ok(()), |(), slot| {
             let mut apart = seed.writer();
             let mut counted = CreateSummary::default();
-            fill_in_order(&mut apart, &sources[runs[waiting[slot]].0.clone()], &mut counted, reporter)?;
+            fill_in_order(&mut apart, &sources[runs[waiting[slot]].0.clone()], &mut counted, reporter, stopper)?;
             *packed[slot].lock().unwrap_or_else(|p| p.into_inner()) = Some((apart.into_fragment()?, counted));
             Ok(())
         })?;
@@ -574,7 +578,7 @@ fn fill<W: Write + Seek>(writer: &mut SevenZWriter<W>, sources: &[create::Source
         // rather than kept in memory until its turn.
         if *held > 2 * DEFAULT_BLOCK_SIZE {
             pack_waiting(writer, &mut waiting, summary)?;
-            fill_in_order(writer, &sources[range.clone()], summary, reporter)?;
+            fill_in_order(writer, &sources[range.clone()], summary, reporter, stopper)?;
             continue;
         }
 
@@ -586,8 +590,9 @@ fn fill<W: Write + Seek>(writer: &mut SevenZWriter<W>, sources: &[create::Source
     pack_waiting(writer, &mut waiting, summary)
 }
 
-fn fill_in_order<W: Write + Seek>(writer: &mut SevenZWriter<W>, sources: &[create::Source], summary: &mut CreateSummary, reporter: &Reporter) -> Result<()> {
+fn fill_in_order<W: Write + Seek>(writer: &mut SevenZWriter<W>, sources: &[create::Source], summary: &mut CreateSummary, reporter: &Reporter, stopper: &Stopper) -> Result<()> {
     for source in sources {
+        stopper.check()?;
         reporter.start_entry(&source.name);
 
         match source.meta.kind {
@@ -601,7 +606,7 @@ fn fill_in_order<W: Write + Seek>(writer: &mut SevenZWriter<W>, sources: &[creat
                 summary.symlinks += 1;
             }
             EntryKind::File => {
-                let mut file = crate::utils::io::open(&source.path)?;
+                let mut file = stopper.watch(crate::utils::io::open(&source.path)?);
                 writer.add_stream(&item(source, attributes_of(&source.meta)), &mut file, source.size)?;
                 reporter.add_bytes(source.size);
                 summary.bytes += source.size;

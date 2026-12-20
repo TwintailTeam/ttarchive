@@ -59,8 +59,14 @@ fn block_header(dict_code: u8) -> Vec<u8> {
     header
 }
 
-pub fn compress(data: &[u8], props: Properties, depth: usize) -> Result<Vec<u8>> {
-    let payload = lzma2::compress(data, props, depth)?;
+pub fn compress(data: &[u8], props: Properties, depth: usize) -> Result<Vec<u8>> { compress_unless(data, props, depth, &NEVER) }
+
+/// A flag nobody raises, for the callers that have none.
+static NEVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// [`compress`], given up within a chunk or so once `stop` is raised.
+pub(crate) fn compress_unless(data: &[u8], props: Properties, depth: usize, stop: &std::sync::atomic::AtomicBool) -> Result<Vec<u8>> {
+    let payload = lzma2::compress_unless(data, props, depth, stop)?;
     let dict_code = lzma2::dictionary_code(props.dict_size);
 
     let mut out = Vec::with_capacity(payload.len() + 128);
@@ -194,8 +200,11 @@ impl<W: Write> Writer<W> {
 
 pub fn compress_default(data: &[u8], depth: usize) -> Result<Vec<u8>> { compress_at(data, depth, crate::codecs::Level::Default) }
 
-pub fn compress_at(data: &[u8], depth: usize, level: crate::codecs::Level) -> Result<Vec<u8>> {
+pub fn compress_at(data: &[u8], depth: usize, level: crate::codecs::Level) -> Result<Vec<u8>> { compress_at_unless(data, depth, level, &NEVER) }
+
+/// [`compress_at`], given up within a chunk or so once `stop` is raised.
+pub(crate) fn compress_at_unless(data: &[u8], depth: usize, level: crate::codecs::Level, stop: &std::sync::atomic::AtomicBool) -> Result<Vec<u8>> {
     let dict = crate::codecs::lzma::encode::dictionary_at(data.len(), level);
     let props = Properties { lc: 3, lp: 0, pb: 2, dict_size: dict };
-    compress(data, props, depth)
+    compress_unless(data, props, depth, stop)
 }

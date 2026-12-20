@@ -252,10 +252,18 @@ pub struct CreateOptions {
 
     /// Which encryption scheme to use when `password` is set.
     pub encryption: Encryption,
+
+    /// Stop the creation when this turns true.
+    ///
+    /// Checked before each entry, on every read of a file being stored, and
+    /// by the threads that compress, each within a couple of megabytes of
+    /// its work, so a long creation stops in well under a second. The call
+    /// returns [`crate::Error::Cancelled`].
+    pub cancel: Option<Arc<AtomicBool>>,
 }
 
 impl Default for CreateOptions {
-    fn default() -> Self { CreateOptions { level: Level::default(), method: None, store_symlinks: true, recursive: true, threads: None, comment: Vec::new(), sparse: false, volume_size: None, password: None, encryption: Encryption::default() } }
+    fn default() -> Self { CreateOptions { level: Level::default(), method: None, store_symlinks: true, recursive: true, threads: None, comment: Vec::new(), sparse: false, volume_size: None, password: None, encryption: Encryption::default(), cancel: None } }
 }
 
 /// What an extraction produced.
@@ -400,6 +408,14 @@ pub(crate) struct Stopper {
 
 impl Stopper {
     pub(crate) fn new(options: &ExtractOptions) -> Self { Stopper { flag: options.cancel.clone() } }
+
+    /// The stopper of a creation.
+    pub(crate) fn of(options: &CreateOptions) -> Self { Stopper { flag: options.cancel.clone() } }
+
+    /// The flag itself, for code that cannot borrow the stopper: a
+    /// compressor's own threads, or a codec that knows nothing of this
+    /// module.
+    pub(crate) fn flag(&self) -> Option<Arc<AtomicBool>> { self.flag.clone() }
 
     /// A stopper nobody can trip, for callers that offer no way to cancel.
     pub(crate) fn never() -> Self { Stopper { flag: None } }

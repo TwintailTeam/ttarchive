@@ -377,6 +377,7 @@ pub struct SevenZWriter<W: Write + Seek> {
     keys: Option<(Arc<sevenz_aes::Keys>, Vec<u8>)>,
     threads: usize,
     shared: Option<Shared>,
+    cancel: Option<Arc<AtomicBool>>,
 }
 
 /// What a writer's folders are packed with, to pack more of them elsewhere.
@@ -390,6 +391,7 @@ pub struct SevenZWriter<W: Write + Seek> {
 pub struct Seed {
     options: Options,
     keys: Option<(Arc<sevenz_aes::Keys>, Vec<u8>)>,
+    cancel: Option<Arc<AtomicBool>>,
 }
 
 impl Seed {
@@ -398,7 +400,7 @@ impl Seed {
 
     /// The same, packing each folder on up to `threads` threads; see
     /// [`SevenZWriter::set_threads`].
-    pub fn writer_on(&self, threads: usize) -> SevenZWriter<std::io::Cursor<Vec<u8>>> { SevenZWriter { out: std::io::Cursor::new(Vec::new()), options: self.options.clone(), position: 0, folders: Vec::new(), files: Vec::new(), open: None, keys: self.keys.clone(), threads: threads.max(1), shared: None } }
+    pub fn writer_on(&self, threads: usize) -> SevenZWriter<std::io::Cursor<Vec<u8>>> { SevenZWriter { out: std::io::Cursor::new(Vec::new()), options: self.options.clone(), position: 0, folders: Vec::new(), files: Vec::new(), open: None, keys: self.keys.clone(), threads: threads.max(1), shared: None, cancel: self.cancel.clone() } }
 }
 
 /// Folders packed apart from the archive they are for, and their entries.
@@ -419,7 +421,7 @@ impl SevenZWriter<std::io::Cursor<Vec<u8>>> {
 
 impl<W: Write + Seek> SevenZWriter<W> {
     /// What other writers need to pack folders for this archive.
-    pub fn seed(&self) -> Seed { Seed { options: self.options.clone(), keys: self.keys.clone() } }
+    pub fn seed(&self) -> Seed { Seed { options: self.options.clone(), keys: self.keys.clone(), cancel: self.cancel.clone() } }
 
     /// Add folders that were packed elsewhere, after everything written so
     /// far. The folder being written, if any, is closed first.
@@ -453,8 +455,18 @@ impl<W: Write + Seek> SevenZWriter<W> {
         };
 
         out.write_all(&[0u8; spec::SIGNATURE_HEADER_LEN])?;
-        Ok(SevenZWriter { out, options, position: 0, folders: Vec::new(), files: Vec::new(), open: None, keys, threads: 1, shared: None })
+        Ok(SevenZWriter { out, options, position: 0, folders: Vec::new(), files: Vec::new(), open: None, keys, threads: 1, shared: None, cancel: None })
     }
+
+    /// Have the threads that pack blocks give up once `flag` is raised.
+    /// Set this before anything is added.
+    ///
+    /// A block can be hundreds of megabytes, and the thread packing one
+    /// would otherwise finish it before anything it was asked to do next.
+    /// With the flag raised each stops within a chunk and the call that is
+    /// waiting for them returns [`Error::Cancelled`]. The writer does not
+    /// look at the flag itself: its caller stops handing it data.
+    pub fn set_cancel(&mut self, flag: Arc<AtomicBool>) { self.cancel = Some(flag); }
 
     /// Pack with up to `threads` threads. Set this before anything is
     /// added.
@@ -608,7 +620,12 @@ impl<W: Write + Seek> SevenZWriter<W> {
 
                 let stage = if self.threads > 1 {
                     let threads = self.threads;
-                    self.shared.get_or_insert_with(|| Shared { crew: lzma2::Crew::new(|(block, props, depth, expected): BlockJob, stop: &AtomicBool| lzma2::pack_block(&block, props, depth, expected, stop), threads), routes: VecDeque::new(), closing: VecDeque::new(), done: Vec::new() });
+                    let cancel = self.cancel.clone();
+                    let pack = move |(block, props, depth, expected): BlockJob, stop: &AtomicBool| match &cancel {
+                        Some(cancel) => lzma2::pack_block(&block, props, depth, expected, &[stop, cancel]),
+                        None => lzma2::pack_block(&block, props, depth, expected, &[stop]),
+                    };
+                    self.shared.get_or_insert_with(|| Shared { crew: lzma2::Crew::new(pack, threads), routes: VecDeque::new(), closing: VecDeque::new(), done: Vec::new() });
                     Stage::Blocks(Cutter { block, filling: Vec::new(), full: Vec::new(), props, depth: level.search_depth(), expected: hint })
                 } else {
                     Stage::Lzma2(Box::new(lzma2::Writer::new(tap.clone(), props, level.search_depth(), hint).in_blocks(block)))

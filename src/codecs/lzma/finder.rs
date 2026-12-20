@@ -3,7 +3,7 @@
 //! two- and three-byte tables beside them for the short matches. They follow
 //! the HC4 and BT4 finders of the LZMA SDK and xz.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 
 use crate::codecs::lzma::encode::{Feed, MATCH_MAX_LEN};
@@ -340,8 +340,10 @@ impl Finder {
     /// and the tables end as it would leave them.
     ///
     /// `parse` has to take in every position up to `to`, as it would with
-    /// the finder itself.
-    pub(crate) fn ahead<R>(&mut self, data: &[u8], base: usize, to: usize, helpers: usize, parse: impl FnOnce(&mut Ahead) -> R) -> Result<R> {
+    /// the finder itself, unless `stop` is raised: then the helpers leave
+    /// off, `parse` may too, and the call ends in [`Error::Cancelled`] with
+    /// the tables in no state to be used again.
+    pub(crate) fn ahead<R>(&mut self, data: &[u8], base: usize, to: usize, helpers: usize, stop: Option<&AtomicBool>, parse: impl FnOnce(&mut Ahead) -> R) -> Result<R> {
         let from = self.next;
         let span = to - from;
         if self.pos as u64 + span as u64 >= u32::MAX as u64 {
@@ -373,7 +375,7 @@ impl Finder {
 
                 let (found, ready) = mpsc::sync_channel(BATCHES_AHEAD);
                 let (spare, spares) = mpsc::channel();
-                workers.push(scope.spawn(move || help(search, lane, helpers, hash_mask, data, base, from..to, pos, cyclic_pos, short, mine, son, found, spares)));
+                workers.push(scope.spawn(move || help(search, lane, helpers, hash_mask, data, base, from..to, pos, cyclic_pos, short, mine, son, found, spares, stop)));
                 lanes.push(Lane { found: ready, spare, batch: Vec::new(), at: 0 });
             }
 
@@ -392,6 +394,9 @@ impl Finder {
         self.pos += span as u32;
         self.cyclic_pos = ((cyclic_pos as u64 + span as u64) % self.ring as u64) as u32;
 
+        if stop.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            return Err(Error::Cancelled);
+        }
         if lost {
             return Err(Error::WorkerPanic);
         }
@@ -692,7 +697,7 @@ fn first_slot(lane: usize, helpers: usize, bits: u32) -> usize { (((lane as u64)
 /// for the count of matches and the longest length, then each match's
 /// length and distance.
 #[allow(clippy::too_many_arguments)]
-fn help(search: Search, lane: usize, helpers: usize, hash_mask: u32, data: &[u8], base: usize, span: std::ops::Range<usize>, mut pos: u32, mut cyclic_pos: u32, short: &mut [u32], main: &mut [u32], son: &[AtomicU32], found: mpsc::SyncSender<Vec<u32>>, spare: mpsc::Receiver<Vec<u32>>) {
+fn help(search: Search, lane: usize, helpers: usize, hash_mask: u32, data: &[u8], base: usize, span: std::ops::Range<usize>, mut pos: u32, mut cyclic_pos: u32, short: &mut [u32], main: &mut [u32], son: &[AtomicU32], found: mpsc::SyncSender<Vec<u32>>, spare: mpsc::Receiver<Vec<u32>>, stop: Option<&AtomicBool>) {
     let bits = (hash_mask + 1).trailing_zeros();
     let first = first_slot(lane, helpers, bits);
     let mut son = SharedSons(son);
@@ -700,6 +705,12 @@ fn help(search: Search, lane: usize, helpers: usize, hash_mask: u32, data: &[u8]
     let mut at = span.start;
 
     while at < span.end {
+        // Called off, the tables are not going to be used again, so there
+        // is no end of the span to reach.
+        if stop.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            return;
+        }
+
         let end = (at + BATCH).min(span.end);
         let mut batch = spare.try_recv().unwrap_or_default();
         batch.clear();

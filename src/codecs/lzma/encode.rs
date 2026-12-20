@@ -1,4 +1,6 @@
 use std::io::Write;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::codecs::Level;
 use crate::codecs::lzma::decode::Properties;
@@ -6,7 +8,7 @@ use crate::codecs::lzma::finder::{Matcher, Matches, memcmplen};
 use crate::codecs::lzma::range::{MOVE_BITS, PROB_BITS, PROB_INIT, Prob, TOP, probs};
 pub use crate::codecs::lzma::finder::Finder;
 pub use crate::codecs::sliding::{Feed, Sliding};
-use crate::utils::error::Result;
+use crate::utils::error::{Error, Result};
 
 const STATES: usize = 12;
 const MAX_POS_BITS: u32 = 4;
@@ -419,7 +421,15 @@ pub struct Encoder {
     dist_table_size: u32,
     match_price_count: u32,
     align_price_count: u32,
+
+    /// A flag that calls the coding off, and whether it has.
+    stop: Option<Arc<AtomicBool>>,
+    stopped: bool,
 }
+
+/// How many positions are coded between two looks at the flag that calls
+/// the coding off.
+const STOP_EVERY: usize = 1 << 12;
 
 impl Encoder {
     pub fn new(props: Properties) -> Self {
@@ -446,8 +456,15 @@ impl Encoder {
             dist_table_size: (dist_bits * 2).clamp(START_POS_MODEL_INDEX, 64),
             match_price_count: 0,
             align_price_count: 0,
+            stop: None,
+            stopped: false,
         }
     }
+
+    /// Give the coding up, within a few thousand positions, once `flag` is
+    /// raised. A span being coded then ends in [`Error::Cancelled`], and
+    /// what was written of it is of no use.
+    pub(crate) fn stop_on(&mut self, flag: Arc<AtomicBool>) { self.stop = Some(flag); }
 
     /// Set up for the way `finder` searches: nothing for the fast parser,
     /// the price tables for the one that weighs its choices.
@@ -1316,6 +1333,9 @@ impl Encoder {
 
     pub fn encode_span<W: Write>(&mut self, feed: &Feed, from: usize, to: usize, finder: &mut Finder, rc: &mut RangeEncoder<W>) -> Result<()> {
         self.encode_while(feed, from, to, finder, rc, usize::MAX);
+        if self.stopped {
+            return Err(Error::Cancelled);
+        }
         rc.hand_over()
     }
 
@@ -1342,7 +1362,8 @@ impl Encoder {
         let base = feed.base();
         let data = feed.slice(base, feed.end());
         self.begin(finder, from);
-        finder.ahead(data, base, to, helpers, |ahead| self.run(data, base, from, to, ahead, rc, usize::MAX))?;
+        let stop = self.stop.clone();
+        finder.ahead(data, base, to, helpers, stop.as_deref(), |ahead| self.run(data, base, from, to, ahead, rc, usize::MAX))?;
         rc.hand_over()
     }
 
@@ -1387,7 +1408,17 @@ impl Encoder {
             idx = 1;
         }
 
+        let mut look = idx;
+
         while idx < to_idx {
+            if idx >= look {
+                if self.stop.as_ref().is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                    self.stopped = true;
+                    break;
+                }
+                look = idx + STOP_EVERY;
+            }
+
             let position = (base.wrapping_add(idx)) as u32;
             let (back, len) = if self.fast { self.optimum_fast(finder, data, base, idx, to_idx) } else { self.optimum_normal(finder, data, base, idx, to_idx, position) };
 

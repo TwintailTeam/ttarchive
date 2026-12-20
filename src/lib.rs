@@ -465,17 +465,22 @@ impl Archive {
         self
     }
 
-    /// Stop an extraction when `flag` turns true.
+    /// Stop an extraction or a creation when `flag` turns true.
     ///
-    /// The flag is read before each entry and while copying one, so the call
-    /// returns [`Error::Cancelled`] without finishing the archive. Files already
-    /// written stay where they are; nothing is rolled back.
+    /// Extracting, the flag is read before each entry and while copying one,
+    /// so the call returns [`Error::Cancelled`] without finishing the
+    /// archive. Files already written stay where they are; nothing is rolled
+    /// back.
+    ///
+    /// Creating, it is read before each entry, on every read of a file, and
+    /// by the threads that compress, so the call returns
+    /// [`Error::Cancelled`] in well under a second at any level.
     ///
     /// [`Archive::entries`] reads the flag too when it lists a tarball, since
     /// a compressed one has to be decoded from end to end to be listed.
-    /// Creating an archive does not read it.
     pub fn with_cancel(mut self, flag: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
-        self.extract_options.cancel = Some(flag);
+        self.extract_options.cancel = Some(flag.clone());
+        self.create_options.cancel = Some(flag);
         self
     }
 

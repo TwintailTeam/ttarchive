@@ -363,12 +363,14 @@ impl<W: Write> Writer<W> {
 /// Pack `block` as an LZMA2 stream that is left open: every chunk it needs,
 /// the first resetting the dictionary, and no closing byte.
 ///
-/// `stop` is looked at now and then, and the work given up once it is set.
-pub(crate) fn pack_block(block: &[u8], props: Properties, depth: usize, expected: usize, stop: &AtomicBool) -> Result<Vec<u8>> {
+/// The flags in `stop` are looked at now and then, and the work given up
+/// once any is set: the one that says the result is no longer wanted, and
+/// the caller's own, if it has one.
+pub(crate) fn pack_block(block: &[u8], props: Properties, depth: usize, expected: usize, stop: &[&AtomicBool]) -> Result<Vec<u8>> {
     let mut writer = Writer::new(Vec::with_capacity(block.len() / 3 + 64), props, depth, expected);
 
     for piece in block.chunks(ONE_SHOT_PIECE) {
-        if stop.load(Ordering::Relaxed) {
+        if stop.iter().any(|flag| flag.load(Ordering::Relaxed)) {
             return Err(Error::Cancelled);
         }
         writer.push(piece)?;
@@ -421,7 +423,7 @@ impl<W: Write> BlockWriter<W> {
             return BlockWriter(Mode::Inline(Box::new(Writer::new(out, props, depth, expected).in_blocks(block))));
         }
 
-        let packer = move |bytes: Vec<u8>, stop: &AtomicBool| pack_block(&bytes, props, depth, expected, stop);
+        let packer = move |bytes: Vec<u8>, stop: &AtomicBool| pack_block(&bytes, props, depth, expected, &[stop]);
         BlockWriter(Mode::Shared(Box::new(Shared { out, crew: Crew::new(packer, threads), block, filling: Vec::new(), done: Vec::new() })))
     }
 
@@ -638,13 +640,22 @@ pub fn decompress(data: &[u8], prop: u8, expected: usize) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-pub fn compress(data: &[u8], props: Properties, depth: usize) -> Result<Vec<u8>> {
+pub fn compress(data: &[u8], props: Properties, depth: usize) -> Result<Vec<u8>> { compress_unless(data, props, depth, &NEVER) }
+
+/// A flag nobody raises, for the callers that have none.
+static NEVER: AtomicBool = AtomicBool::new(false);
+
+/// [`compress`], given up within a chunk or so once `stop` is raised.
+pub(crate) fn compress_unless(data: &[u8], props: Properties, depth: usize, stop: &AtomicBool) -> Result<Vec<u8>> {
     let mut writer = Writer::new(Vec::with_capacity(data.len() / 3 + 64), props, depth, data.len());
 
     // The writer keeps its own copy of what it has yet to pack and of the
     // dictionary behind it. Handed everything at once, it would copy all of
     // it; handed a piece at a time, it lets go of what it is done with.
     for piece in data.chunks(ONE_SHOT_PIECE) {
+        if stop.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
         writer.push(piece)?;
     }
     writer.finish()

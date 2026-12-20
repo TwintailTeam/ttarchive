@@ -3,7 +3,7 @@ use std::io::{BufWriter, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use crate::codecs::{Level, Method};
-use crate::pipeline::{CreateOptions, CreateSummary, MEMORY_BUDGET, pool, thread_count};
+use crate::pipeline::{CreateOptions, CreateSummary, MEMORY_BUDGET, Stopper, pool, thread_count};
 use crate::platform::{EntryKind, EntryMeta, policy, sys};
 use crate::utils::crc32::Crc32;
 use crate::utils::error::{Error, Result, Unsupported};
@@ -56,8 +56,9 @@ pub(crate) fn create<I: IntoIterator<Item = P>, P: AsRef<Path>>(archive: &Path, 
         return Err(Error::Unsupported(Unsupported::CompressionMethod(method.code())));
     }
 
+    let stopper = Stopper::of(options);
     let batch_threads = thread_count(options.threads, file_indices.len());
-    let mut compressed = Batch::new(&sources, &file_indices, method, options.level, batch_threads, reporter);
+    let mut compressed = Batch::new(&sources, &file_indices, method, options.level, batch_threads, reporter, &stopper);
 
     let large = Streaming { method, level: options.level, threads: thread_count(options.threads, usize::MAX) };
 
@@ -68,7 +69,7 @@ pub(crate) fn create<I: IntoIterator<Item = P>, P: AsRef<Path>>(archive: &Path, 
             let sink = VolumeSink::create(archive, size)?;
             let mut writer = ZipWriter::new(sink)?;
             configure(&mut writer, options);
-            write_entries(&mut writer, &sources, &mut compressed, &mut summary, reporter, &large)?;
+            write_entries(&mut writer, &sources, &mut compressed, &mut summary, reporter, &large, &stopper)?;
 
             let paths = writer.finish()?.finish()?;
             summary.volumes = paths.len() as u32;
@@ -80,7 +81,7 @@ pub(crate) fn create<I: IntoIterator<Item = P>, P: AsRef<Path>>(archive: &Path, 
             let sink = SingleSink(BufWriter::with_capacity(COPY_BUF, out));
             let mut writer = ZipWriter::new(sink)?;
             configure(&mut writer, options);
-            write_entries(&mut writer, &sources, &mut compressed, &mut summary, reporter, &large)?;
+            write_entries(&mut writer, &sources, &mut compressed, &mut summary, reporter, &large, &stopper)?;
 
             let file = writer.finish()?.0.into_inner().map_err(|e| Error::Io(e.into_error()))?;
             summary.volumes = 1;
@@ -135,9 +136,10 @@ struct Streaming {
     threads: usize,
 }
 
-fn write_entries<S: Sink>(writer: &mut ZipWriter<S>, sources: &[Source], compressed: &mut Batch<'_>, summary: &mut CreateSummary, reporter: &Reporter, large: &Streaming) -> Result<()> {
+fn write_entries<S: Sink>(writer: &mut ZipWriter<S>, sources: &[Source], compressed: &mut Batch<'_>, summary: &mut CreateSummary, reporter: &Reporter, large: &Streaming, stopper: &Stopper) -> Result<()> {
     let method = large.method;
     for source in sources {
+        stopper.check()?;
         reporter.start_entry(&source.name);
 
         match source.meta.kind {
@@ -156,10 +158,10 @@ fn write_entries<S: Sink>(writer: &mut ZipWriter<S>, sources: &[Source], compres
                     summary.bytes += prepared.uncompressed_size;
                     writer.add_prepared(prepared)?;
                 } else if matches!(method, Method::Store | Method::Deflate) {
-                    write_large_entry(writer, source, large, reporter)?;
+                    write_large_entry(writer, source, large, reporter, stopper)?;
                     summary.bytes += source.size;
                 } else {
-                    let mut file = File::open(&source.path)?;
+                    let mut file = stopper.watch(File::open(&source.path)?);
                     writer.add_file(&source.name, &source.meta, &mut file, source.size)?;
                     reporter.add_bytes(source.size);
                     summary.bytes += source.size;
@@ -175,7 +177,7 @@ fn write_entries<S: Sink>(writer: &mut ZipWriter<S>, sources: &[Source], compres
     Ok(())
 }
 
-fn write_large_entry<S: Sink>(writer: &mut ZipWriter<S>, source: &Source, large: &Streaming, reporter: &Reporter) -> Result<()> {
+fn write_large_entry<S: Sink>(writer: &mut ZipWriter<S>, source: &Source, large: &Streaming, reporter: &Reporter, stopper: &Stopper) -> Result<()> {
     let Streaming { method, level, threads } = *large;
     let path = source.path.clone();
     let total = source.size;
@@ -195,6 +197,7 @@ fn write_large_entry<S: Sink>(writer: &mut ZipWriter<S>, source: &Source, large:
             let open = || Ok((File::open(&path)?, vec![0u8; WINDOW + PARALLEL_CHUNK as usize]));
 
             pool::for_each(wave, workers, open, |(file, buffer), slot| {
+                stopper.check()?;
                 let index = next_chunk + slot;
                 let offset = index as u64 * PARALLEL_CHUNK;
                 let len = PARALLEL_CHUNK.min(total - offset) as usize;
@@ -251,12 +254,13 @@ struct Batch<'a> {
     level: Level,
     threads: usize,
     reporter: &'a Reporter,
+    stopper: &'a Stopper,
     next: usize,
     ready: std::collections::VecDeque<PreparedEntry>,
 }
 
 impl<'a> Batch<'a> {
-    fn new(sources: &'a [Source], indices: &'a [usize], method: Method, level: Level, threads: usize, reporter: &'a Reporter) -> Self { Batch { sources, indices, method, level, threads, reporter, next: 0, ready: std::collections::VecDeque::new() } }
+    fn new(sources: &'a [Source], indices: &'a [usize], method: Method, level: Level, threads: usize, reporter: &'a Reporter, stopper: &'a Stopper) -> Self { Batch { sources, indices, method, level, threads, reporter, stopper, next: 0, ready: std::collections::VecDeque::new() } }
 
     fn take(&mut self) -> Result<PreparedEntry> {
         if self.ready.is_empty() {
@@ -280,18 +284,19 @@ impl<'a> Batch<'a> {
             return Ok(());
         }
 
-        let (sources, indices, method, level, reporter) = (self.sources, self.indices, self.method, self.level, self.reporter);
+        let (sources, indices, method, level, reporter, stopper) = (self.sources, self.indices, self.method, self.level, self.reporter, self.stopper);
         let start = self.next;
 
         let slots: Vec<std::sync::Mutex<Option<PreparedEntry>>> = (0..wave).map(|_| std::sync::Mutex::new(None)).collect();
         let buffer = || Ok(Vec::<u8>::with_capacity(COPY_BUF));
 
         pool::for_each(wave, self.threads.min(wave), buffer, |scratch, slot| {
+            stopper.check()?;
             let source = &sources[indices[start + slot]];
 
             scratch.clear();
             scratch.reserve(source.size as usize);
-            let mut input = File::open(&source.path)?;
+            let mut input = stopper.watch(File::open(&source.path)?);
             let mut chunk = [0u8; COPY_BUF];
             loop {
                 let n = input.read(&mut chunk)?;
