@@ -80,26 +80,65 @@ pub(crate) fn sha512_block(state: &mut [u64; 8], block: &[u8; 128]) {
     unsafe { sha512_rounds(state, &w) };
 }
 
-pub(crate) fn sha256_block(state: &mut [u32; 8], block: &[u8; 64]) {
-    let w = sha256::schedule(block);
-    unsafe { sha256_rounds(state, &w) };
+pub(crate) fn sha256_block(state: &mut [u32; 8], block: &[u8; 64]) { sha256_blocks(state, block) }
+
+pub(crate) fn sha1_block(state: &mut [u32; 5], block: &[u8; 64]) { sha1_blocks(state, block) }
+
+/// Compress every whole 64-byte block of `data` into `state`.
+///
+/// The caller must have seen [`sha256_available`] return true, or be the
+/// self-test that decides it, which runs only after the CPU reported the
+/// instructions.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+pub(crate) fn sha256_blocks(state: &mut [u32; 8], data: &[u8]) {
+    // SAFETY: both callers run only once `cpu::sha2()` has reported the SHA,
+    // SSSE3 and SSE4.1 instructions this function is compiled with.
+    unsafe { sha256_rounds(state, data) }
 }
 
-pub(crate) fn sha1_block(state: &mut [u32; 5], block: &[u8; 64]) {
-    let w = sha1::schedule(block);
-    unsafe { sha1_rounds(state, &w) };
+/// Compress every whole 64-byte block of `data` into `state`.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+pub(crate) fn sha1_blocks(state: &mut [u32; 5], data: &[u8]) {
+    // SAFETY: as for `sha256_blocks`.
+    unsafe { sha1_rounds(state, data) }
 }
 
+#[cfg(target_arch = "aarch64")]
+pub(crate) fn sha256_blocks(state: &mut [u32; 8], data: &[u8]) {
+    for block in data.chunks_exact(64) {
+        let w = sha256::schedule(block.try_into().expect("whole block"));
+        // SAFETY: reached only once `cpu::sha2()` has reported SHA2 and NEON.
+        unsafe { sha256_rounds(state, &w) };
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+pub(crate) fn sha1_blocks(state: &mut [u32; 5], data: &[u8]) {
+    for block in data.chunks_exact(64) {
+        let w = sha1::schedule(block.try_into().expect("whole block"));
+        // SAFETY: reached only once `cpu::sha2()` has reported SHA2 and NEON.
+        unsafe { sha1_rounds(state, &w) };
+    }
+}
+
+/// SHA-256 over whole blocks with the SHA extensions.
+///
+/// The message schedule is extended with `sha256msg1` and `sha256msg2`, four
+/// words at a time, alongside the rounds that consume it. Computing it in
+/// scalar code first, as this once did, costs about twice what the rounds do.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "sha,sse2,ssse3,sse4.1")]
-unsafe fn sha256_rounds(state: &mut [u32; 8], w: &[u32; 64]) {
+unsafe fn sha256_rounds(state: &mut [u32; 8], data: &[u8]) {
     #[cfg(target_arch = "x86")]
     use std::arch::x86::*;
     #[cfg(target_arch = "x86_64")]
     use std::arch::x86_64::*;
 
+    // SAFETY: every load and store is unaligned and inside `state`, `k` or a
+    // 64-byte chunk of `data`; the instructions are enabled for this function.
     unsafe {
         let k = sha256::constants();
+        let big_endian = _mm_set_epi64x(0x0c0d_0e0f_0809_0a0b, 0x0405_0607_0001_0203);
 
         let abcd = _mm_loadu_si128(state.as_ptr() as *const __m128i);
         let efgh = _mm_loadu_si128(state.as_ptr().add(4) as *const __m128i);
@@ -109,19 +148,58 @@ unsafe fn sha256_rounds(state: &mut [u32; 8], w: &[u32; 64]) {
         let mut abef = _mm_alignr_epi8(shuffled, reversed, 8);
         let mut cdgh = _mm_blend_epi16(reversed, shuffled, 0xf0);
 
-        let kept_abef = abef;
-        let kept_cdgh = cdgh;
+        for block in data.chunks_exact(64) {
+            let kept_abef = abef;
+            let kept_cdgh = cdgh;
 
-        for quartet in 0..16 {
-            let at = quartet * 4;
-            let packed = _mm_set_epi32(w[at + 3].wrapping_add(k[at + 3]) as i32, w[at + 2].wrapping_add(k[at + 2]) as i32, w[at + 1].wrapping_add(k[at + 1]) as i32, w[at].wrapping_add(k[at]) as i32);
+            let mut w = [_mm_setzero_si128(); 4];
+            for (index, slot) in w.iter_mut().enumerate() {
+                *slot = _mm_shuffle_epi8(_mm_loadu_si128(block.as_ptr().add(index * 16) as *const __m128i), big_endian);
+            }
 
-            cdgh = _mm_sha256rnds2_epu32(cdgh, abef, packed);
-            abef = _mm_sha256rnds2_epu32(abef, cdgh, _mm_shuffle_epi32(packed, 0x0e));
+            // Sixteen quartets of rounds, written out so that which message
+            // words each one touches is fixed when this is compiled.
+            //
+            // Words 16 and up are built as they are needed. The quartet after
+            // the one in hand comes from the four before it: `fold` has
+            // `sha256msg1` combine the oldest two, and `extend` adds the rest,
+            // which needs the quartet in hand.
+            macro_rules! quartet {
+                ($quartet:literal $(, $step:ident)*) => {{
+                    const NOW: usize = $quartet % 4;
+                    let packed = _mm_add_epi32(w[NOW], _mm_loadu_si128(k.as_ptr().add($quartet * 4) as *const __m128i));
+                    cdgh = _mm_sha256rnds2_epu32(cdgh, abef, packed);
+                    abef = _mm_sha256rnds2_epu32(abef, cdgh, _mm_shuffle_epi32(packed, 0x0e));
+                    $(quartet!(@$step $quartet);)*
+                }};
+                (@extend $quartet:literal) => {{
+                    let middle = _mm_alignr_epi8(w[$quartet % 4], w[($quartet + 3) % 4], 4);
+                    w[($quartet + 1) % 4] = _mm_sha256msg2_epu32(_mm_add_epi32(w[($quartet + 1) % 4], middle), w[$quartet % 4]);
+                }};
+                (@fold $quartet:literal) => {{
+                    w[($quartet + 3) % 4] = _mm_sha256msg1_epu32(w[($quartet + 3) % 4], w[$quartet % 4]);
+                }};
+            }
+            quartet!(0);
+            quartet!(1, fold);
+            quartet!(2, fold);
+            quartet!(3, extend, fold);
+            quartet!(4, extend, fold);
+            quartet!(5, extend, fold);
+            quartet!(6, extend, fold);
+            quartet!(7, extend, fold);
+            quartet!(8, extend, fold);
+            quartet!(9, extend, fold);
+            quartet!(10, extend, fold);
+            quartet!(11, extend, fold);
+            quartet!(12, extend, fold);
+            quartet!(13, extend);
+            quartet!(14, extend);
+            quartet!(15);
+
+            abef = _mm_add_epi32(abef, kept_abef);
+            cdgh = _mm_add_epi32(cdgh, kept_cdgh);
         }
-
-        abef = _mm_add_epi32(abef, kept_abef);
-        cdgh = _mm_add_epi32(cdgh, kept_cdgh);
 
         let folded = _mm_shuffle_epi32(abef, 0x1b);
         let other = _mm_shuffle_epi32(cdgh, 0xb1);
@@ -131,55 +209,87 @@ unsafe fn sha256_rounds(state: &mut [u32; 8], w: &[u32; 64]) {
     }
 }
 
+/// SHA-1 over whole blocks with the SHA extensions, the schedule extended by
+/// `sha1msg1` and `sha1msg2` as it is consumed.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "sha,sse2,ssse3,sse4.1")]
-unsafe fn sha1_rounds(state: &mut [u32; 5], w: &[u32; 80]) {
+unsafe fn sha1_rounds(state: &mut [u32; 5], data: &[u8]) {
     #[cfg(target_arch = "x86")]
     use std::arch::x86::*;
     #[cfg(target_arch = "x86_64")]
     use std::arch::x86_64::*;
 
+    // SAFETY: every load and store is unaligned and inside `state` or a
+    // 64-byte chunk of `data`; the instructions are enabled for this function.
     unsafe {
+        let reversed = _mm_set_epi64x(0x0001_0203_0405_0607, 0x0809_0a0b_0c0d_0e0f);
+
         let mut abcd = _mm_shuffle_epi32(_mm_loadu_si128(state.as_ptr() as *const __m128i), 0x1b);
         let mut carry = _mm_set_epi32(state[4] as i32, 0, 0, 0);
 
-        let kept_abcd = abcd;
-        let kept_carry = carry;
+        for block in data.chunks_exact(64) {
+            let kept_abcd = abcd;
+            let kept_carry = carry;
 
-        let group = |at: usize| _mm_set_epi32(w[at] as i32, w[at + 1] as i32, w[at + 2] as i32, w[at + 3] as i32);
+            let mut w = [_mm_setzero_si128(); 4];
+            for (index, slot) in w.iter_mut().enumerate() {
+                *slot = _mm_shuffle_epi8(_mm_loadu_si128(block.as_ptr().add(index * 16) as *const __m128i), reversed);
+            }
 
-        carry = _mm_add_epi32(carry, group(0));
-        let mut held = abcd;
-        abcd = _mm_sha1rnds4_epu32(abcd, carry, 0);
-        carry = held;
+            // Twenty quartets of rounds, written out for the same reason as
+            // in SHA-256. Each later quartet of the schedule is built over
+            // three steps, one from each of the three quartets before it:
+            // `fold` (`sha1msg1`), `mix` (an exclusive or), then `extend`
+            // (`sha1msg2`, which also does the rotation).
+            macro_rules! quartet {
+                ($quartet:literal, $function:literal $(, $step:ident)*) => {{
+                    carry = _mm_sha1nexte_epu32(carry, w[$quartet % 4]);
+                    let held = abcd;
+                    abcd = _mm_sha1rnds4_epu32(abcd, carry, $function);
+                    carry = held;
+                    $(quartet!(@$step $quartet);)*
+                }};
+                (@extend $quartet:literal) => {{
+                    w[($quartet + 1) % 4] = _mm_sha1msg2_epu32(w[($quartet + 1) % 4], w[$quartet % 4]);
+                }};
+                (@fold $quartet:literal) => {{
+                    w[($quartet + 3) % 4] = _mm_sha1msg1_epu32(w[($quartet + 3) % 4], w[$quartet % 4]);
+                }};
+                (@mix $quartet:literal) => {{
+                    w[($quartet + 2) % 4] = _mm_xor_si128(w[($quartet + 2) % 4], w[$quartet % 4]);
+                }};
+            }
 
-        for quartet in 1..5 {
-            carry = _mm_sha1nexte_epu32(carry, group(quartet * 4));
-            held = abcd;
+            // The first quartet adds its words to E directly; the rest go
+            // through `sha1nexte`, which also brings in the rotated A.
+            carry = _mm_add_epi32(carry, w[0]);
+            let held = abcd;
             abcd = _mm_sha1rnds4_epu32(abcd, carry, 0);
             carry = held;
-        }
-        for quartet in 5..10 {
-            carry = _mm_sha1nexte_epu32(carry, group(quartet * 4));
-            held = abcd;
-            abcd = _mm_sha1rnds4_epu32(abcd, carry, 1);
-            carry = held;
-        }
-        for quartet in 10..15 {
-            carry = _mm_sha1nexte_epu32(carry, group(quartet * 4));
-            held = abcd;
-            abcd = _mm_sha1rnds4_epu32(abcd, carry, 2);
-            carry = held;
-        }
-        for quartet in 15..20 {
-            carry = _mm_sha1nexte_epu32(carry, group(quartet * 4));
-            held = abcd;
-            abcd = _mm_sha1rnds4_epu32(abcd, carry, 3);
-            carry = held;
-        }
 
-        carry = _mm_sha1nexte_epu32(carry, kept_carry);
-        abcd = _mm_add_epi32(abcd, kept_abcd);
+            quartet!(1, 0, fold);
+            quartet!(2, 0, fold, mix);
+            quartet!(3, 0, extend, fold, mix);
+            quartet!(4, 0, extend, fold, mix);
+            quartet!(5, 1, extend, fold, mix);
+            quartet!(6, 1, extend, fold, mix);
+            quartet!(7, 1, extend, fold, mix);
+            quartet!(8, 1, extend, fold, mix);
+            quartet!(9, 1, extend, fold, mix);
+            quartet!(10, 2, extend, fold, mix);
+            quartet!(11, 2, extend, fold, mix);
+            quartet!(12, 2, extend, fold, mix);
+            quartet!(13, 2, extend, fold, mix);
+            quartet!(14, 2, extend, fold, mix);
+            quartet!(15, 3, extend, fold, mix);
+            quartet!(16, 3, extend, fold, mix);
+            quartet!(17, 3, extend, mix);
+            quartet!(18, 3, extend);
+            quartet!(19, 3);
+
+            carry = _mm_sha1nexte_epu32(carry, kept_carry);
+            abcd = _mm_add_epi32(abcd, kept_abcd);
+        }
 
         _mm_storeu_si128(state.as_mut_ptr() as *mut __m128i, _mm_shuffle_epi32(abcd, 0x1b));
         state[4] = _mm_extract_epi32(carry, 3) as u32;

@@ -73,9 +73,7 @@ impl Sha1 {
     fn compress_all(&mut self, data: &[u8]) {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
         if crate::crypto::sha_ni::sha1_available() {
-            for block in data.chunks_exact(BLOCK_LEN) {
-                crate::crypto::sha_ni::sha1_block(&mut self.state, block.try_into().expect("whole block"));
-            }
+            crate::crypto::sha_ni::sha1_blocks(&mut self.state, data);
             return;
         }
 
@@ -85,6 +83,7 @@ impl Sha1 {
     }
 }
 
+#[cfg(target_arch = "aarch64")]
 pub(crate) fn schedule(block: &[u8; BLOCK_LEN]) -> [u32; 80] {
     let mut w = [0u32; 80];
     for (slot, chunk) in w[..16].iter_mut().zip(block.chunks_exact(4)) {

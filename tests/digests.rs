@@ -98,6 +98,34 @@ fn the_hardware_sha_paths_agree_with_the_software_ones() {
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+#[test]
+fn the_hardware_sha_paths_agree_at_every_length_and_however_the_input_is_cut() {
+    use ttarchive::crypto::{sha1, sha256};
+
+    // The hardware paths take as many whole blocks as a call gives them and
+    // extend the message schedule in the same instructions as the rounds, so
+    // the cases that matter are runs of several blocks, a schedule that
+    // differs in every word, and input arriving in pieces that straddle them.
+    let data = pattern(1_200, 0xabcd);
+    for len in 0..=600 {
+        let slice = &data[len % 7..len % 7 + len];
+        assert_eq!(hex(&sha256::digest(slice)), hex(&software_sha256(slice)), "sha256 at {len} bytes");
+        assert_eq!(hex(&sha1::digest(slice)), hex(&software_sha1(slice)), "sha1 at {len} bytes");
+    }
+
+    for piece in [1usize, 3, 63, 64, 65, 127, 128, 129, 200, 333] {
+        let mut two = sha256::Sha256::new();
+        let mut one = sha1::Sha1::new();
+        for chunk in data.chunks(piece) {
+            two.update(chunk);
+            one.update(chunk);
+        }
+        assert_eq!(hex(&two.finish()), hex(&software_sha256(&data)), "sha256 in {piece} byte pieces");
+        assert_eq!(hex(&one.finish()), hex(&software_sha1(&data)), "sha1 in {piece} byte pieces");
+    }
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
 fn software_sha512(data: &[u8]) -> [u8; 64] {
     let mut state = [0x6a09_e667_f3bc_c908u64, 0xbb67_ae85_84ca_a73b, 0x3c6e_f372_fe94_f82b, 0xa54f_f53a_5f1d_36f1, 0x510e_527f_ade6_82d1, 0x9b05_688c_2b3e_6c1f, 0x1f83_d9ab_fb41_bd6b, 0x5be0_cd19_137e_2179];
     let padded = pad_be(data, 128, 16);
