@@ -155,7 +155,20 @@ impl Aes {
         u32::from_le_bytes([self.round_keys[b], self.round_keys[b + 1], self.round_keys[b + 2], self.round_keys[b + 3]])
     }
 
+    /// Encrypt one block, with the CPU's AES instructions where it has them.
     pub fn encrypt_block(&self, block: &mut [u8; BLOCK_SIZE]) {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+        if crate::crypto::aes_ni::available() {
+            crate::crypto::aes_ni::encrypt_block(&self.round_keys, self.rounds, block);
+            return;
+        }
+        self.encrypt_block_portable(block);
+    }
+
+    /// Encrypt one block without the CPU's AES instructions, whether or not
+    /// it has them. This is what runs where there are none, and what the
+    /// hardware paths are checked against.
+    pub fn encrypt_block_portable(&self, block: &mut [u8; BLOCK_SIZE]) {
         let mut s = [0u32; 4];
         for (c, slot) in s.iter_mut().enumerate() {
             *slot = u32::from_le_bytes([block[c * 4], block[c * 4 + 1], block[c * 4 + 2], block[c * 4 + 3]]) ^ self.round_key(c);
@@ -202,13 +215,30 @@ impl AesDecrypt {
         Some(AesDecrypt { round_keys, rounds })
     }
 
+    pub fn rounds(&self) -> usize { self.rounds }
+
+    /// The schedule of the equivalent inverse cipher: the encryption keys
+    /// with every round but the first and last passed through InvMixColumns.
+    pub fn round_key_bytes(&self) -> &[u8; 240] { &self.round_keys }
+
     #[inline]
     fn round_key(&self, index: usize) -> u32 {
         let b = index * 4;
         u32::from_le_bytes([self.round_keys[b], self.round_keys[b + 1], self.round_keys[b + 2], self.round_keys[b + 3]])
     }
 
+    /// Decrypt one block, with the CPU's AES instructions where it has them.
     pub fn decrypt_block(&self, block: &mut [u8; BLOCK_SIZE]) {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+        if crate::crypto::aes_ni::available() {
+            crate::crypto::aes_ni::decrypt_block(&self.round_keys, self.rounds, block);
+            return;
+        }
+        self.decrypt_block_portable(block);
+    }
+
+    /// Decrypt one block without the CPU's AES instructions.
+    pub fn decrypt_block_portable(&self, block: &mut [u8; BLOCK_SIZE]) {
         let last = self.rounds * 4;
         let mut s = [0u32; 4];
         for (c, slot) in s.iter_mut().enumerate() {
@@ -257,8 +287,12 @@ impl AesCtr {
             return Some(AesCtr { backend: Backend::Hardware(hardware), counter: 1, keystream: [0u8; BLOCK_SIZE], used: BLOCK_SIZE });
         }
 
-        Some(AesCtr { backend: Backend::Software(Aes::new(key)?), counter: 1, keystream: [0u8; BLOCK_SIZE], used: BLOCK_SIZE })
+        Self::portable(key)
     }
+
+    /// Counter mode without the CPU's AES instructions, whether or not it
+    /// has them.
+    pub fn portable(key: &[u8]) -> Option<Self> { Some(AesCtr { backend: Backend::Software(Aes::new(key)?), counter: 1, keystream: [0u8; BLOCK_SIZE], used: BLOCK_SIZE }) }
 
     pub fn is_hardware_accelerated(&self) -> bool {
         match self.backend {
@@ -275,7 +309,7 @@ impl AesCtr {
         match &self.backend {
             Backend::Software(cipher) => {
                 self.keystream = value;
-                cipher.encrypt_block(&mut self.keystream);
+                cipher.encrypt_block_portable(&mut self.keystream);
             }
             #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
             Backend::Hardware(cipher) => {
@@ -316,7 +350,7 @@ impl AesCtr {
                 while data.len() - offset >= BLOCK_SIZE {
                     let mut block = self.counter.to_le_bytes();
                     self.counter = self.counter.wrapping_add(1);
-                    cipher.encrypt_block(&mut block);
+                    cipher.encrypt_block_portable(&mut block);
 
                     let chunk = &mut data[offset..offset + BLOCK_SIZE];
                     for (byte, key) in chunk.iter_mut().zip(block.iter()) {
@@ -358,8 +392,11 @@ impl CbcDecrypt {
             return Some(CbcDecrypt { backend: CbcBackend::Hardware(hardware), chain: iv });
         }
 
-        Some(CbcDecrypt { backend: CbcBackend::Software(AesDecrypt::new(key)?), chain: iv })
+        Self::portable(key, iv)
     }
+
+    /// CBC decryption without the CPU's AES instructions.
+    pub fn portable(key: &[u8], iv: [u8; BLOCK_SIZE]) -> Option<Self> { Some(CbcDecrypt { backend: CbcBackend::Software(AesDecrypt::new(key)?), chain: iv }) }
 
     pub fn is_hardware_accelerated(&self) -> bool {
         match self.backend {
@@ -381,13 +418,71 @@ impl CbcDecrypt {
                     ciphertext.copy_from_slice(block);
 
                     let mut plain = ciphertext;
-                    cipher.decrypt_block(&mut plain);
+                    cipher.decrypt_block_portable(&mut plain);
                     for (byte, previous) in plain.iter_mut().zip(self.chain.iter()) {
                         *byte ^= previous;
                     }
 
                     block.copy_from_slice(&plain);
                     self.chain = ciphertext;
+                }
+            }
+        }
+    }
+}
+
+/// AES in CBC mode, encrypting whole blocks in place.
+///
+/// Each block is chained to the one before, so encryption cannot be spread
+/// over several blocks at once the way decryption can. The state carries
+/// from one call to the next, so data may be fed in pieces of whole blocks.
+pub struct CbcEncrypt {
+    backend: CbcEncryptBackend,
+    chain: [u8; BLOCK_SIZE],
+}
+
+enum CbcEncryptBackend {
+    Software(Aes),
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+    Hardware(crate::crypto::aes_ni::AesNi),
+}
+
+impl CbcEncrypt {
+    pub fn new(key: &[u8], iv: [u8; BLOCK_SIZE]) -> Option<Self> {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+        if let Some(hardware) = crate::crypto::aes_ni::AesNi::new(key) {
+            return Some(CbcEncrypt { backend: CbcEncryptBackend::Hardware(hardware), chain: iv });
+        }
+
+        Self::portable(key, iv)
+    }
+
+    /// CBC encryption without the CPU's AES instructions.
+    pub fn portable(key: &[u8], iv: [u8; BLOCK_SIZE]) -> Option<Self> { Some(CbcEncrypt { backend: CbcEncryptBackend::Software(Aes::new(key)?), chain: iv }) }
+
+    pub fn is_hardware_accelerated(&self) -> bool {
+        match self.backend {
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+            CbcEncryptBackend::Hardware(_) => true,
+            CbcEncryptBackend::Software(_) => false,
+        }
+    }
+
+    /// Encrypt `data`, which must be whole blocks, where it lies.
+    pub fn apply(&mut self, data: &mut [u8]) {
+        debug_assert_eq!(data.len() % BLOCK_SIZE, 0);
+
+        match &self.backend {
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+            CbcEncryptBackend::Hardware(cipher) => cipher.cbc_encrypt(&mut self.chain, data),
+            CbcEncryptBackend::Software(cipher) => {
+                for block in data.chunks_exact_mut(BLOCK_SIZE) {
+                    for (byte, previous) in block.iter_mut().zip(self.chain.iter()) {
+                        *byte ^= previous;
+                    }
+                    let block: &mut [u8; BLOCK_SIZE] = block.try_into().expect("whole block");
+                    cipher.encrypt_block_portable(block);
+                    self.chain = *block;
                 }
             }
         }

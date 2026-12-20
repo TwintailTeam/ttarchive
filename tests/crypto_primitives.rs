@@ -264,7 +264,7 @@ fn hardware_and_software_ctr_agree() {
         let mut expected = Vec::new();
         for counter in 1u128..=40 {
             let mut block = counter.to_le_bytes();
-            cipher.encrypt_block(&mut block);
+            cipher.encrypt_block_portable(&mut block);
             expected.extend_from_slice(&block);
         }
 
@@ -320,6 +320,91 @@ fn hardware_and_software_cbc_agree() {
                 backend.apply(piece);
             }
             assert_eq!(piecewise, whole, "key length {key_len}, chunk {chunk}");
+        }
+    }
+}
+
+#[test]
+fn cbc_encryption_matches_the_nist_vectors_with_and_without_the_cpu() {
+    use ttarchive::crypto::aes::{CbcDecrypt, CbcEncrypt};
+
+    // NIST SP 800-38A, F.2.1, F.2.3 and F.2.5.
+    let plain = unhex("6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710");
+    let iv: [u8; 16] = unhex("000102030405060708090a0b0c0d0e0f").try_into().unwrap();
+    let vectors = [
+        ("2b7e151628aed2a6abf7158809cf4f3c", "7649abac8119b246cee98e9b12e9197d5086cb9b507219ee95db113a917678b273bed6b8e3c1743b7116e69e222295163ff1caa1681fac09120eca307586e1a7"),
+        ("8e73b0f7da0e6452c810f32b809079e562f8ead2522c6b7b", "4f021db243bc633d7178183a9fa071e8b4d9ada9ad7dedf4e5e738763f69145a571b242012fb7ae07fa9baac3df102e008b0e27988598881d920a9e64f5615cd"),
+        ("603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4", "f58c4c04d6e5f1ba779eabfb5f7bfbd69cfc4e967edb808d679f777bc6702c7d39f23369a9d9bacfa530e26304231461b2eb05e2c39be9fcda6c19078c6a9d1b"),
+    ];
+
+    for (key, cipher) in vectors {
+        let key = unhex(key);
+
+        for (label, mut encrypt) in [("as the cpu allows", CbcEncrypt::new(&key, iv).unwrap()), ("portable", CbcEncrypt::portable(&key, iv).unwrap())] {
+            let mut whole = plain.clone();
+            encrypt.apply(&mut whole);
+            assert_eq!(hex(&whole), cipher, "{} bit key, {label}", key.len() * 8);
+        }
+
+        // The chain has to carry from one call to the next.
+        let mut pieces = plain.clone();
+        let mut encrypt = CbcEncrypt::new(&key, iv).unwrap();
+        for piece in pieces.chunks_mut(16) {
+            encrypt.apply(piece);
+        }
+        assert_eq!(hex(&pieces), cipher, "{} bit key, a block at a time", key.len() * 8);
+
+        for mut decrypt in [CbcDecrypt::new(&key, iv).unwrap(), CbcDecrypt::portable(&key, iv).unwrap()] {
+            let mut back = unhex(cipher);
+            decrypt.apply(&mut back);
+            assert_eq!(hex(&back), hex(&plain), "{} bit key", key.len() * 8);
+        }
+
+        assert_eq!(hex(&sevenz_aes::cbc_encrypt(&plain, &key, iv).unwrap()), cipher, "{} bit key, through the 7z helper", key.len() * 8);
+    }
+}
+
+#[test]
+fn every_aes_entry_point_gives_the_same_answer_with_and_without_the_cpu() {
+    use ttarchive::crypto::aes::{Aes, AesDecrypt, CbcDecrypt, CbcEncrypt};
+
+    let material: Vec<u8> = (0..4096u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+
+    for key_len in [16usize, 24, 32] {
+        let key = &material[key_len..2 * key_len];
+        let (forward, backward) = (Aes::new(key).unwrap(), AesDecrypt::new(key).unwrap());
+
+        for block in material.chunks_exact(16).take(64) {
+            let plain: [u8; 16] = block.try_into().unwrap();
+
+            let (mut fast, mut plainly) = (plain, plain);
+            forward.encrypt_block(&mut fast);
+            forward.encrypt_block_portable(&mut plainly);
+            assert_eq!(fast, plainly, "{key_len} byte key, encrypting one block");
+
+            let (mut opened, mut opened_plainly) = (fast, fast);
+            backward.decrypt_block(&mut opened);
+            backward.decrypt_block_portable(&mut opened_plainly);
+            assert_eq!((opened, opened_plainly), (plain, plain), "{key_len} byte key, decrypting one block");
+        }
+
+        let iv: [u8; 16] = material[200..216].try_into().unwrap();
+        for len in [16usize, 32, 48, 64, 80, 128, 144, 1024, 4080] {
+            let (mut fast, mut plainly) = (material[..len].to_vec(), material[..len].to_vec());
+            CbcEncrypt::new(key, iv).unwrap().apply(&mut fast);
+            CbcEncrypt::portable(key, iv).unwrap().apply(&mut plainly);
+            assert_eq!(fast, plainly, "{key_len} byte key, cbc encrypting {len} bytes");
+
+            CbcDecrypt::new(key, iv).unwrap().apply(&mut fast);
+            CbcDecrypt::portable(key, iv).unwrap().apply(&mut plainly);
+            assert_eq!((&fast[..], &plainly[..]), (&material[..len], &material[..len]), "{key_len} byte key, cbc decrypting {len} bytes");
+        }
+
+        for len in [0usize, 1, 15, 16, 17, 63, 64, 65, 127, 128, 129, 1000, 4096] {
+            let (mut fast, mut plainly) = (material[..len].to_vec(), material[..len].to_vec());
+            AesCtr::new(key).unwrap().apply(&mut fast);
+            AesCtr::portable(key).unwrap().apply(&mut plainly);
+            assert_eq!(fast, plainly, "{key_len} byte key, counter mode over {len} bytes");
         }
     }
 }

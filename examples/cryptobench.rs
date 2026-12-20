@@ -1,7 +1,7 @@
 #![allow(clippy::chunks_exact_to_as_chunks, reason = "mirrors the crate-level allow in src/lib.rs")]
 use std::time::Instant;
 
-use ttarchive::crypto::aes::{Aes, AesCtr, AesDecrypt, BLOCK_SIZE};
+use ttarchive::crypto::aes::{Aes, AesCtr, AesDecrypt, BLOCK_SIZE, CbcDecrypt, CbcEncrypt};
 use ttarchive::crypto::hmac::pbkdf2_sha1;
 use ttarchive::crypto::sevenz_aes;
 use ttarchive::crypto::{Password, sha1, sha256, sha512};
@@ -80,6 +80,11 @@ fn main() {
         let _ = sevenz_aes::cbc_encrypt(&data, &derived, properties.iv).expect("encrypt");
     });
 
+    let mut chained = data.clone();
+    let mut cbc = CbcEncrypt::new(&derived, properties.iv).expect("256 bit key");
+    println!("  cbc encrypt accelerated: {}", cbc.is_hardware_accelerated());
+    timed("aes-256 cbc encrypt in place", BYTES, || cbc.apply(&mut chained));
+
     {
         use std::io::Read;
         let reader = sevenz_aes::CbcDecryptReader::new(&encrypted[..], &derived, properties.iv).expect("reader");
@@ -91,6 +96,31 @@ fn main() {
             sevenz_aes::CbcDecryptReader::new(&encrypted[..], &derived, properties.iv).expect("reader").read_to_end(&mut out).expect("decrypt");
         });
     }
+
+    println!();
+    println!("WITHOUT THE CPU'S AES INSTRUCTIONS");
+    let small = BYTES / 8;
+    timed("portable aes-256 encrypt_block", small, || {
+        let mut block = [0u8; BLOCK_SIZE];
+        for chunk in data[..small].chunks_exact(BLOCK_SIZE) {
+            block.copy_from_slice(chunk);
+            cipher.encrypt_block_portable(&mut block);
+        }
+    });
+    timed("portable aes-256 decrypt_block", small, || {
+        let mut block = [0u8; BLOCK_SIZE];
+        for chunk in data[..small].chunks_exact(BLOCK_SIZE) {
+            block.copy_from_slice(chunk);
+            inverse.decrypt_block_portable(&mut block);
+        }
+    });
+    let mut scratch = data[..small].to_vec();
+    let mut plain_ctr = AesCtr::portable(&key).expect("256 bit key");
+    timed("portable aes-256 ctr", small, || plain_ctr.apply(&mut scratch));
+    let mut plain_cbc = CbcDecrypt::portable(&key, [7u8; BLOCK_SIZE]).expect("256 bit key");
+    timed("portable aes-256 cbc decrypt", small, || plain_cbc.apply(&mut scratch));
+    let mut plain_chain = CbcEncrypt::portable(&key, [7u8; BLOCK_SIZE]).expect("256 bit key");
+    timed("portable aes-256 cbc encrypt", small, || plain_chain.apply(&mut scratch));
 
     println!();
     println!("KEY DERIVATION");
