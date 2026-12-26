@@ -54,6 +54,7 @@ pub struct ZipWriter<S: Sink> {
     level: Level,
     method: Option<Method>,
     encryption: Option<(Password, Encryption)>,
+    threads: usize,
 }
 
 struct Directory {
@@ -68,10 +69,12 @@ struct Directory {
 impl<S: Sink> ZipWriter<S> {
     pub fn new(mut sink: S) -> Result<Self> {
         let start = sink.stream_position()?;
-        Ok(ZipWriter { sink: CountingWriter::new(sink, start), records: Vec::new(), comment: Vec::new(), level: Level::default(), method: None, encryption: None })
+        Ok(ZipWriter { sink: CountingWriter::new(sink, start), records: Vec::new(), comment: Vec::new(), level: Level::default(), method: None, encryption: None, threads: 1 })
     }
 
     pub fn set_level(&mut self, level: Level) { self.level = level; }
+
+    pub fn set_threads(&mut self, threads: usize) { self.threads = threads.max(1); }
 
     pub fn set_method(&mut self, method: Option<Method>) { self.method = method; }
 
@@ -100,8 +103,22 @@ impl<S: Sink> ZipWriter<S> {
         self.write_entry(name, meta, Method::Store, target, crc, target.len() as u64)
     }
 
-    pub fn add_file(&mut self, name: &str, meta: &EntryMeta, source: &mut impl std::io::Read, expected_size: u64) -> Result<()> {
+    pub fn add_file(&mut self, name: &str, meta: &EntryMeta, source: &mut (impl std::io::Read + std::io::Seek), expected_size: u64) -> Result<()> {
         let method = self.level_method();
+        let start = self.sink.offset();
+
+        if self.write_streamed(name, meta, method, source, expected_size)? {
+            return Ok(());
+        }
+
+        self.sink.get_mut().rewind_to(start)?;
+        self.sink.rewind_to(start);
+        source.seek(SeekFrom::Start(0))?;
+        self.write_streamed(name, meta, Method::Store, source, expected_size)?;
+        Ok(())
+    }
+
+    fn write_streamed(&mut self, name: &str, meta: &EntryMeta, method: Method, source: &mut (impl std::io::Read + std::io::Seek), expected_size: u64) -> Result<bool> {
         let (raw_name, utf8) = encode_name(name, false)?;
         let dos = datetime::to_dos(meta.mtime.unwrap_or(0));
         let encrypt = self.encryption.clone();
@@ -131,21 +148,26 @@ impl<S: Sink> ZipWriter<S> {
         let mut uncompressed = 0u64;
         let mut buf = vec![0u8; crate::utils::io::COPY_BUF];
 
-        match &encrypt {
+        let produced = match &encrypt {
             None => {
-                let mut encoder = crate::codecs::encoder(method, &mut self.sink, self.level)?;
+                let mut encoder = crate::codecs::encoder_sized(method, &mut self.sink, self.level, Some(expected_size), self.threads)?;
                 copy_compressing(source, &mut *encoder, &mut buf, &mut crc, &mut uncompressed)?;
-                encoder.finish()?;
+                encoder.finish()?
             }
             Some((password, scheme)) => {
                 let mut sealed = EncryptWriter::new(&mut self.sink, password, *scheme, check_byte)?;
-                {
-                    let mut encoder = crate::codecs::encoder(method, &mut sealed, self.level)?;
+                let produced = {
+                    let mut encoder = crate::codecs::encoder_sized(method, &mut sealed, self.level, Some(expected_size), self.threads)?;
                     copy_compressing(source, &mut *encoder, &mut buf, &mut crc, &mut uncompressed)?;
-                    encoder.finish()?;
-                }
+                    encoder.finish()?
+                };
                 sealed.finish()?;
+                produced
             }
+        };
+
+        if method != Method::Store && produced >= uncompressed {
+            return Ok(false);
         }
 
         let end = self.sink.offset();
@@ -170,7 +192,7 @@ impl<S: Sink> ZipWriter<S> {
 
         self.records.push(CentralRecord { raw_name, method, flags: entry_flags, dos_time: dos.time, dos_date: dos.date, crc32: stored_crc, compressed_size: compressed, uncompressed_size: uncompressed, local_header_offset: local_offset, external_attributes: attributes::encode(meta, host_system()), mtime: meta.mtime.unwrap_or(0), uid: meta.uid, gid: meta.gid, disk_start: disk, aes: values.aes });
 
-        Ok(())
+        Ok(true)
     }
 
     pub fn add_produced(&mut self, name: &str, meta: &EntryMeta, method: Method, expected_size: u64, produce: impl FnOnce(&mut dyn Write) -> Result<(u32, u64)>) -> Result<()> {
@@ -372,10 +394,6 @@ impl<S: Sink> ZipWriter<S> {
         let mut entries_on_last_disk = 0u64;
         let mut counted_disk = 0u32;
 
-        // Info-ZIP looks for a Zip64 locator in the twenty bytes before the
-        // end record and gives up on the archive if the end record starts a
-        // volume. Placing the last header with room for the closing records
-        // behind it keeps them together.
         let closing_room = 22 + self.comment.len() as u64 + ZIP64_END_LEN;
 
         for (index, record) in records.iter().enumerate() {
@@ -431,11 +449,6 @@ impl<S: Sink> ZipWriter<S> {
         let count = records.len() as u64;
         self.records = records;
 
-        // The records that close the archive name the volume they sit on and
-        // the volume the directory starts on, so both are read only once the
-        // closing records have their place. Asking for room for all of them
-        // at once keeps them on one volume, and whether Zip64 is needed is
-        // judged as if that had already cost a volume.
         let (_, local_before) = self.sink.get_mut().locate(directory_offset);
         let needs_zip64 = count > U16_MAX as u64 || directory_size >= U32_MAX as u64 || local_before >= U32_MAX as u64 || self.sink.get_mut().disks() >= U16_MAX as u32;
 
@@ -496,7 +509,6 @@ impl<S: Sink> ZipWriter<S> {
     }
 }
 
-/// The Zip64 end record and its locator, written as one piece.
 const ZIP64_END_LEN: u64 = 76;
 
 struct LocalHeaderValues {
@@ -550,8 +562,6 @@ fn encode_name(name: &str, is_dir: bool) -> Result<(Vec<u8>, bool)> {
         name.push('/');
     }
 
-    // The header counts the name in sixteen bits. A longer one would be cut
-    // to whatever its length leaves in them, and every header after it lost.
     if name.len() > U16_MAX as usize {
         return Err(Error::Unsupported(Unsupported::Other("a ZIP entry name longer than 65,535 bytes, the most the format can record")));
     }
@@ -560,13 +570,6 @@ fn encode_name(name: &str, is_dir: bool) -> Result<(Vec<u8>, bool)> {
     Ok((name.into_bytes(), needs_utf8))
 }
 
-/// Whether an entry whose packed size is not yet known has to be given Zip64
-/// fields now, while its local header can still be written with them.
-///
-/// Data that does not compress comes out a little larger than it went in:
-/// deflate adds five bytes to every 64 KiB it has to store, bzip2 about one
-/// part in a hundred, and encryption a salt and a tag. An entry just under
-/// 4 GiB can so pack to just over, and by then the header is long gone.
 fn may_need_zip64(expected: u64, offset: u64) -> bool { needs_zip64(expected.saturating_add(expected / 64 + (1 << 16)), expected, offset) }
 
 fn needs_zip64(compressed: u64, uncompressed: u64, offset: u64) -> bool { compressed >= U32_MAX as u64 || uncompressed >= U32_MAX as u64 || offset >= U32_MAX as u64 }

@@ -11,8 +11,6 @@ use ttarchive::sevenz::writer::{Filter, Item, Options, Packing, SevenZWriter};
 
 fn item(name: &str) -> Item { Item { name: name.into(), mtime: Some(1_700_000_000), mtime_nanos: 0, attributes: Some(0x20) } }
 
-/// Hands out its bytes in pieces of ever-changing size, so that nothing in
-/// the writer can lean on where one read ends and the next begins.
 struct Ragged<'a> {
     data: &'a [u8],
     at: usize,
@@ -56,7 +54,7 @@ fn every_coder_and_filter_gives_back_what_it_was_fed_in_pieces() {
     let prose = common::compressible(300_000);
     let small = b"three files share each folder".to_vec();
 
-    let packings = [Packing::Lzma2, Packing::Deflate, Packing::Bzip2, Packing::Copy];
+    let packings = [Packing::Lzma2, Packing::Deflate, Packing::Bzip2, Packing::Ppmd, Packing::Copy];
     let filters = [None, Some(Filter::Branch(Branch::X86)), Some(Filter::Branch(Branch::Arm64)), Some(Filter::Delta(3)), Some(Filter::Swap4)];
 
     let mut index = 0;

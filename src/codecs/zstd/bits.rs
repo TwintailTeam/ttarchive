@@ -1,14 +1,10 @@
 use crate::utils::error::{Error, Result};
 
-#[inline(always)]
-fn mask(count: u32) -> u64 { if count >= 64 { u64::MAX } else { (1u64 << count) - 1 } }
-
 pub struct BackwardBits<'a> {
     data: &'a [u8],
     container: u64,
-    held: u32,
-    next: usize,
-    overrun: bool,
+    consumed: u32,
+    at: usize,
 }
 
 impl<'a> BackwardBits<'a> {
@@ -18,64 +14,45 @@ impl<'a> BackwardBits<'a> {
             return Err(Error::malformed("zstd bitstream ends in a zero byte, so its start cannot be located"));
         }
 
-        let mut reader = BackwardBits { data, container: 0, held: 0, next: data.len(), overrun: false };
-        reader.pull();
-
         let padding = last.leading_zeros() + 1;
-        reader.held -= padding;
-        Ok(reader)
+        let (at, container) = if data.len() >= 8 {
+            let at = data.len() - 8;
+            (at, u64::from_le_bytes(data[at..].try_into().expect("the branch above leaves exactly eight bytes")))
+        } else {
+            let mut padded = [0u8; 8];
+            padded[..data.len()].copy_from_slice(data);
+            (0, u64::from_le_bytes(padded))
+        };
+
+        let consumed = 8 * (8 - data.len().min(8)) as u32 + padding;
+        Ok(BackwardBits { data, container, consumed, at })
     }
 
-    #[inline]
-    fn pull(&mut self) {
-        if self.held <= 56 && self.next >= 8 {
-            let whole = ((64 - self.held) / 8) as usize;
-            let window = self.data[self.next - 8..self.next].try_into().unwrap_or([0; 8]);
-            let group = u64::from_le_bytes(window) >> ((8 - whole) * 8);
-            self.container = self.container.checked_shl(8 * whole as u32).unwrap_or(0) | group;
-            self.held += 8 * whole as u32;
-            self.next -= whole;
+    #[inline(always)]
+    pub fn refill(&mut self) {
+        if self.consumed > 64 {
             return;
         }
 
-        while self.held <= 56 && self.next > 0 {
-            self.next -= 1;
-            self.container = (self.container << 8) | self.data[self.next] as u64;
-            self.held += 8;
+        let back = ((self.consumed >> 3) as usize).min(self.at);
+        if back > 0 {
+            self.at -= back;
+            self.consumed -= 8 * back as u32;
+            self.container = u64::from_le_bytes(self.data[self.at..self.at + 8].try_into().expect("at stays eight bytes short of the end"));
         }
     }
 
-    /// Top the container up from the stream.
-    ///
-    /// Reading never needs this, since a short container refills itself. A
-    /// hot loop calls it at a point of its choosing so the reads that follow
-    /// all find their bits already there.
+    pub fn is_exhausted(&self) -> bool { self.consumed > 64 }
+
+    pub fn is_finished(&self) -> bool { self.consumed == 64 && self.at == 0 }
+
     #[inline(always)]
-    pub fn refill(&mut self) {
-        if self.held <= 55 && self.next >= 8 {
-            // One bit short of full, so a read of no bits at all never has
-            // to shift the container by its whole width.
-            let whole = (63 - self.held) / 8;
-            let window: [u8; 8] = self.data[self.next - 8..self.next].try_into().unwrap_or([0; 8]);
-            let group = u64::from_le_bytes(window) >> ((8 - whole) * 8);
-            self.container = self.container.checked_shl(8 * whole).unwrap_or(0) | group;
-            self.held += 8 * whole;
-            self.next -= whole as usize;
-        }
-    }
-
-    pub fn is_exhausted(&self) -> bool { self.overrun }
-
-    /// Whether every bit was read and none was asked for past the start.
-    ///
-    /// A stream is written to be read down to its first bit and no further, so
-    /// anything else means the stream and its reader disagree about the data.
-    pub fn is_finished(&self) -> bool { !self.overrun && self.held == 0 && self.next == 0 }
+    fn look(&self, count: u32) -> u64 { (self.container.wrapping_shl(self.consumed) >> 1) >> (63 - count) }
 
     #[inline]
     pub fn peek(&mut self, count: u32) -> u64 {
-        if self.held >= count {
-            return (self.container >> (self.held - count)) & mask(count);
+        if self.consumed + count < 64 {
+            return self.look(count);
         }
         self.peek_refilled(count)
     }
@@ -85,24 +62,24 @@ impl<'a> BackwardBits<'a> {
         if count == 0 {
             return 0;
         }
-        self.pull();
+        self.refill();
 
-        if self.held >= count {
-            (self.container >> (self.held - count)) & mask(count)
-        } else {
-            let short = count - self.held;
-            (self.container & mask(self.held)) << short
+        if self.consumed >= 64 {
+            return 0;
         }
+
+        let available = 64 - self.consumed;
+        if available >= count { if count < 64 { self.look(count) } else { self.container.wrapping_shl(self.consumed) } } else { self.look(available) << (count - available) }
     }
 
     #[inline]
-    pub fn consume(&mut self, count: u32) {
-        if self.held >= count {
-            self.held -= count;
-        } else {
-            self.held = 0;
-            self.overrun = true;
-        }
+    pub fn consume(&mut self, count: u32) { self.consumed = self.consumed.saturating_add(count); }
+
+    #[inline(always)]
+    pub(crate) fn take(&mut self, count: u32) -> u64 {
+        let value = self.look(count);
+        self.consumed += count;
+        value
     }
 
     #[inline]

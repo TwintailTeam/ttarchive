@@ -127,7 +127,7 @@ pub fn decompress(data: &[u8], size_hint: usize) -> Result<Vec<u8>> {
 
 pub fn compress(data: &[u8], level: Level, member: &Member) -> Result<Vec<u8>> {
     let mut out = Vec::new();
-    write_header(&mut out, member);
+    write_header(&mut out, member)?;
 
     let mut encoder = Box::new(DeflateEncoder::new(&mut out, level));
     encoder.write_all(data)?;
@@ -138,7 +138,17 @@ pub fn compress(data: &[u8], level: Level, member: &Member) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-fn write_header(out: &mut Vec<u8>, member: &Member) {
+fn write_header(out: &mut Vec<u8>, member: &Member) -> Result<()> {
+    if member.extra.as_ref().is_some_and(|extra| extra.len() > u16::MAX as usize) {
+        return Err(Error::Unsupported(Unsupported::Other("a gzip extra field longer than 65,535 bytes, the most the format can record")));
+    }
+    if member.name.as_ref().is_some_and(|name| name.contains(&0)) {
+        return Err(Error::Unsupported(Unsupported::Other("a gzip member name holding a zero byte, which ends the name in the header")));
+    }
+    if member.comment.as_ref().is_some_and(|comment| comment.contains(&0)) {
+        return Err(Error::Unsupported(Unsupported::Other("a gzip member comment holding a zero byte, which ends the comment in the header")));
+    }
+
     let mut flags = 0u8;
     if member.text {
         flags |= FTEXT;
@@ -172,6 +182,8 @@ fn write_header(out: &mut Vec<u8>, member: &Member) {
         out.extend_from_slice(comment);
         out.push(0);
     }
+
+    Ok(())
 }
 
 pub struct GzipEncoder<W: Write> {
@@ -183,7 +195,7 @@ pub struct GzipEncoder<W: Write> {
 impl<W: Write> GzipEncoder<W> {
     pub fn new(mut out: W, level: Level) -> Result<Self> {
         let mut header = Vec::new();
-        write_header(&mut header, &Member::default());
+        write_header(&mut header, &Member::default())?;
         out.write_all(&header)?;
 
         Ok(GzipEncoder { inner: Some(DeflateEncoder::new(out, level)), crc: Crc32::new(), length: 0 })
@@ -278,7 +290,7 @@ impl<R: Read> Read for Feed<R> {
 
 pub struct GzipReader<R> {
     stage: Stage<R>,
-    crc: crate::utils::crc32::Crc32,
+    crc: Crc32,
     produced: u32,
     members: u64,
 }
@@ -291,15 +303,11 @@ enum Stage<R> {
 }
 
 impl<R: Read> GzipReader<R> {
-    pub fn new(inner: R) -> Self { GzipReader { stage: Stage::Between(Some((inner, Vec::new()))), crc: crate::utils::crc32::Crc32::new(), produced: 0, members: 0 } }
+    pub fn new(inner: R) -> Self { GzipReader { stage: Stage::Between(Some((inner, Vec::new()))), crc: Crc32::new(), produced: 0, members: 0 } }
 
     fn start_member(&mut self, inner: R, pending: Vec<u8>) -> std::io::Result<bool> {
         let mut feed = Feed::new(pending, inner);
 
-        // Whatever follows a complete member without starting another is not
-        // part of the stream: padding, or a signature someone appended. gzip
-        // and bzip2 pass over it with a warning, and so do the tars built on
-        // them.
         let mut fixed = feed.up_to(10)?;
         if fixed.iter().all(|&b| b == 0) || (self.members > 0 && !fixed.starts_with(&MAGIC)) {
             self.stage = Stage::Done;
@@ -351,7 +359,7 @@ impl<R: Read> GzipReader<R> {
         }
 
         self.members += 1;
-        self.crc = crate::utils::crc32::Crc32::new();
+        self.crc = Crc32::new();
         self.produced = 0;
         self.stage = Stage::Member(Box::new(InflateReader::new(feed)));
         Ok(true)

@@ -1,15 +1,18 @@
 pub(crate) mod model;
 pub(crate) mod range;
 
-use std::io::Read;
+use std::io::{self, Read, Write};
 
+use crate::codecs::Encoder;
+use crate::codecs::ppmd::Counting;
 use crate::utils::error::{Error, Result, Unsupported};
 use crate::utils::limits::MemoryLimit;
 use model::{Ppmd7, SYM_END, SYM_ERROR};
+use range::RangeDecoder;
+use range::RangeEncoder;
 
 pub const MIN_MEM_SIZE: u32 = 2048;
 
-/// The largest sub-allocator the format has: 4 GiB less three of its units.
 pub const MAX_MEM_SIZE: u32 = u32::MAX - 12 * 3;
 
 pub fn from_properties<R: Read>(inner: R, properties: &[u8], expected: u64) -> Result<Reader<R>> {
@@ -20,9 +23,63 @@ pub fn from_properties<R: Read>(inner: R, properties: &[u8], expected: u64) -> R
     Reader::new(inner, expected, order, mem_size)
 }
 
+fn settings(order: u32, mem_size: u32) -> Result<()> {
+    if !(model::MIN_ORDER..=model::MAX_ORDER).contains(&order) {
+        return Err(Error::malformed(format!("ppmd var. H cannot encode at order {order}, outside {}..={}", model::MIN_ORDER, model::MAX_ORDER)));
+    }
+    if mem_size < MIN_MEM_SIZE {
+        return Err(Error::malformed(format!("ppmd var. H cannot encode with a {mem_size} byte sub-allocator, below the {MIN_MEM_SIZE} byte minimum")));
+    }
+    if mem_size > MAX_MEM_SIZE {
+        return Err(Error::Unsupported(Unsupported::Other("a PPMd coder declaring a larger sub-allocator than the format has")));
+    }
+    Ok(())
+}
+
+pub fn compress(data: &[u8], order: u32, mem_size: u32) -> Result<Vec<u8>> {
+    let mut writer = Writer::new(Vec::new(), order, mem_size)?;
+    writer.write_all(data)?;
+    writer.into_inner()
+}
+
+pub struct Writer<W: Write> {
+    model: Box<Ppmd7<RangeEncoder<Counting<W>>>>,
+}
+
+impl<W: Write> Writer<W> {
+    pub fn new(inner: W, order: u32, mem_size: u32) -> Result<Self> {
+        settings(order, mem_size)?;
+        let model = Ppmd7::<RangeEncoder<Counting<W>>>::new(Counting::new(inner), mem_size, order)?;
+        Ok(Writer { model: Box::new(model) })
+    }
+
+    pub fn into_inner(mut self) -> Result<W> {
+        self.model.finish()?;
+        Ok(self.model.into_inner().into_inner())
+    }
+}
+
+impl<W: Write> Write for Writer<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        for &byte in buf {
+            self.model.encode_symbol(byte)?;
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> { Ok(()) }
+}
+
+impl<W: Write> Encoder for Writer<W> {
+    fn finish(mut self: Box<Self>) -> Result<u64> {
+        self.model.finish()?;
+        Ok(self.model.into_inner().written())
+    }
+}
+
 enum Stage<R> {
     Start(R),
-    Running(Box<Ppmd7<R>>),
+    Running(Box<Ppmd7<RangeDecoder<R>>>),
     Done,
     Failed,
 }
@@ -37,11 +94,6 @@ pub struct Reader<R> {
 }
 
 impl<R: Read> Reader<R> {
-    /// A reader for a stream of the given order and sub-allocator size.
-    ///
-    /// Only what the format itself rules out is refused here. Nothing is set
-    /// aside until the first read, so [`Reader::within`] can still say how
-    /// much the stream may ask for.
     pub fn new(inner: R, expected: u64, order: u32, mem_size: u32) -> Result<Self> {
         if !(model::MIN_ORDER..=model::MAX_ORDER).contains(&order) {
             return Err(Error::malformed(format!("ppmd var. H declares order {order}, outside {}..={}", model::MIN_ORDER, model::MAX_ORDER)));
@@ -56,8 +108,6 @@ impl<R: Read> Reader<R> {
         Ok(Reader { stage: Stage::Start(inner), order, mem_size, expected, produced: 0, limit: MemoryLimit::UNLIMITED })
     }
 
-    /// Refuse a stream whose model would need more than `limit`. The format
-    /// lets a coder ask for almost 4 GiB.
     pub fn within(mut self, limit: MemoryLimit) -> Self {
         self.limit = limit;
         self
@@ -65,11 +115,11 @@ impl<R: Read> Reader<R> {
 }
 
 impl<R: Read> Reader<R> {
-    fn decode(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+    fn decode(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if matches!(self.stage, Stage::Start(_)) {
             let Stage::Start(inner) = std::mem::replace(&mut self.stage, Stage::Done) else { unreachable!("the stage was just checked") };
             self.limit.allow(self.mem_size as u64, "the model a PPMd coder declares")?;
-            self.stage = Stage::Running(Box::new(Ppmd7::new(inner, self.mem_size, self.order)?));
+            self.stage = Stage::Running(Box::new(Ppmd7::<RangeDecoder<R>>::new(inner, self.mem_size, self.order)?));
         }
         let Stage::Running(model) = &mut self.stage else { return Ok(0) };
 
@@ -114,9 +164,6 @@ impl<R: Read> Reader<R> {
             if !finished {
                 return Err(Error::malformed("ppmd var. H folder does not end where its range coder does").into());
             }
-            // A folder is packed without an end mark, so the coder coming to
-            // rest on the last packed byte is all that marks the end. Bytes
-            // past that belong to no symbol; 7-Zip refuses such a folder.
             if !model.at_end()? {
                 return Err(Error::malformed("ppmd var. H folder has packed bytes left over after its last symbol").into());
             }
@@ -127,7 +174,7 @@ impl<R: Read> Reader<R> {
 }
 
 impl<R: Read> Read for Reader<R> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if buf.is_empty() {
             return Ok(0);
         }

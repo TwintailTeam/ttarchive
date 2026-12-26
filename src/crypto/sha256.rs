@@ -62,8 +62,6 @@ impl Sha256 {
             chunk.copy_from_slice(&word.to_be_bytes());
         }
 
-        // The 7z key derivation is one long hash of the password, so what
-        // is left here once it is done should not outlive it.
         crate::crypto::Wipe::wipe(&mut self.state);
         crate::crypto::Wipe::wipe(&mut self.block);
         out

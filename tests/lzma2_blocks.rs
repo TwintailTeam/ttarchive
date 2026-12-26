@@ -14,8 +14,6 @@ const DICTIONARY: u32 = 1 << 16;
 const PROPS: Properties = Properties { lc: 3, lp: 0, pb: 2, dict_size: DICTIONARY };
 const DEPTH: usize = 32;
 
-/// Prose, then noise that will not pack, then prose again, so that a stream
-/// of it has packed chunks and stored ones.
 fn mixed(len: usize) -> Vec<u8> {
     let mut data = common::compressible(len);
     let noise = common::pseudo_random(len / 5, 0x5EED);
@@ -33,8 +31,6 @@ fn in_blocks(data: &[u8], threads: usize, step: usize) -> Vec<u8> {
     writer.finish().unwrap()
 }
 
-/// Where each chunk that resets the dictionary starts, as offsets into what
-/// the stream unpacks to.
 fn dictionary_resets(stream: &[u8]) -> Vec<usize> {
     let (mut at, mut unpacked, mut resets) = (0usize, 0usize, Vec::new());
 
@@ -95,6 +91,30 @@ fn a_stream_in_blocks_is_the_same_bytes_on_any_number_of_threads_and_decodes() {
 }
 
 #[test]
+fn text_after_noise_in_one_7z_block_packs_the_same_on_any_number_of_threads() {
+    let dir = common::TempDir::new("lzma2-noise-then-text");
+    let mut data = common::incompressible(5 << 20, 21);
+    data.extend(common::two_symbol(3 << 20, 5));
+    data.extend(common::compressible(3 << 20));
+    dir.write("src/mixed.bin", &data);
+
+    let pack = |threads: usize| {
+        let path = dir.join(format!("on-{threads}.7z"));
+        ttarchive::Archive::new(&path).set_threads(Some(threads)).create_from([dir.join("src")]).unwrap();
+        std::fs::read(&path).unwrap()
+    };
+
+    let alone = pack(1);
+    for threads in [2, 3, 8] {
+        let shared = pack(threads);
+        assert!(shared == alone, "{threads} threads wrote {} bytes, where one wrote {}", shared.len(), alone.len());
+    }
+
+    ttarchive::Archive::new(dir.join("on-8.7z")).extract_to(dir.join("out")).unwrap();
+    assert!(std::fs::read(dir.join("out/src/mixed.bin")).unwrap() == data);
+}
+
+#[test]
 fn xz_decodes_a_stream_in_blocks() {
     if !common::have("xz") {
         return common::skip("xz");
@@ -115,8 +135,6 @@ fn xz_decodes_a_stream_in_blocks() {
 
 #[test]
 fn a_stream_that_resets_its_dictionary_at_odd_offsets_decodes() {
-    // Built from three streams of liblzma's joined end to end, the joins at
-    // 1001 and 71,004 bytes: see the script beside the fixture.
     let packed = std::fs::read("tests/fixtures/xz/reset_mid_stream.xz").unwrap();
     let plain = std::fs::read("tests/fixtures/xz/reset_mid_stream.raw").unwrap();
 
@@ -128,7 +146,6 @@ fn blocks_come_out_in_the_order_they_went_in_however_long_each_takes() {
     let block = 1000;
     let data: Vec<u8> = (0..23_456u32).map(|i| (i / block as u32) as u8).collect();
 
-    // The first blocks take longest, so they finish last.
     let slow_start = |bytes: &[u8]| {
         std::thread::sleep(Duration::from_millis(40u64.saturating_sub(bytes[0] as u64 * 2)));
         Ok(bytes.to_vec())
@@ -197,8 +214,6 @@ fn an_error_from_one_block_ends_the_stream() {
     let first = data.chunks(500).try_for_each(|piece| writer.push(piece)).and_then(|()| writer.push(&[9; 4000])).unwrap_err();
     assert!(first.to_string().contains("the third block will not pack"), "{first}");
 
-    // Whatever is asked of it next, it does not carry on as if nothing
-    // had happened.
     let pushed = writer.push(&[9; 4000]);
     assert!(pushed.and_then(|()| writer.finish().map(drop)).is_err());
 }
@@ -216,7 +231,6 @@ fn dropping_a_writer_stops_the_threads_without_packing_what_they_hold() {
     whole.finish().unwrap();
     let one_block = began.elapsed();
 
-    // Two blocks are with the threads once a byte of a third has arrived.
     let mut writer = BlockWriter::new(Vec::new(), props, 64, data.len(), 2);
     writer.push(&data).unwrap();
 

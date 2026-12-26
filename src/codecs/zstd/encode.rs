@@ -17,8 +17,6 @@ const COMPRESSED_BLOCK: u32 = 2;
 const WINDOW_LOG: u32 = 23;
 pub const WINDOW_SIZE: usize = 1 << WINDOW_LOG;
 
-/// How much a [`Writer`] holds before it drops the oldest window's worth:
-/// two windows, the block being filled, and one more block of slack.
 const HELD_MAX: usize = 2 * WINDOW_SIZE + 2 * BLOCK_MAX;
 
 pub const DEFAULT_DEPTH: usize = 32;
@@ -69,7 +67,6 @@ fn rle_byte(block: &[u8]) -> Option<u8> {
     if block.iter().all(|&b| b == first) { Some(first) } else { None }
 }
 
-/// Everything that carries over from one block of a frame to the next.
 struct Blocks {
     matcher: Matcher,
     parsed: Parsed,
@@ -79,11 +76,6 @@ struct Blocks {
 impl Blocks {
     fn new(depth: usize, bytes: usize) -> Self { Blocks { matcher: Matcher::new(depth, bytes, WINDOW_LOG), parsed: Parsed::new(), entropy: Entropy::new() } }
 
-    /// Append `buf[start..end]` to `out` as one block, in whichever of the
-    /// three forms is smallest.
-    ///
-    /// Everything before `start` is earlier data from the same frame, and
-    /// matches may reach back into it as far as `max_distance`.
     fn write(&mut self, buf: &[u8], start: usize, end: usize, max_distance: usize, last: bool, out: &mut Vec<u8>) {
         let block = &buf[start..end];
 
@@ -107,8 +99,6 @@ impl Blocks {
             let value = u32::from(last) | (COMPRESSED_BLOCK << 1) | ((size as u32) << 3);
             out[mark..mark + 3].copy_from_slice(&value.to_le_bytes()[..3]);
         } else {
-            // A decoder sees no sequences in a raw block, so its tables and
-            // repeat offsets stay as the block before left them.
             self.entropy.discard();
             self.parsed.repeats = repeats;
             out.truncate(mark);
@@ -118,12 +108,6 @@ impl Blocks {
     }
 }
 
-/// Compresses a stream of unknown length into one zstd frame.
-///
-/// The writer holds the last [`WINDOW_SIZE`] bytes it was given, which is as
-/// far back as its matches reach, and up to as much again before it drops the
-/// oldest. Match positions are kept relative to what is held, so the stream
-/// may be any length.
 pub struct Writer<W: Write> {
     out: W,
     blocks: Blocks,
@@ -135,12 +119,6 @@ pub struct Writer<W: Write> {
 }
 
 impl<W: Write> Writer<W> {
-    /// Start a frame on `out`.
-    ///
-    /// `depth` picks the match finder as
-    /// [`Level::search_depth`](crate::codecs::Level::search_depth) numbers
-    /// them: 8 or less is the fastest, up to 32 the default, and anything
-    /// above searches half that many candidates at every position.
     pub fn new(out: W, checksum: bool, depth: usize) -> Result<Self> { Self::start(out, checksum, depth, None) }
 
     fn start(mut out: W, checksum: bool, depth: usize, len: Option<u64>) -> Result<Self> {
@@ -153,7 +131,6 @@ impl<W: Write> Writer<W> {
 
     pub fn push(&mut self, bytes: &[u8]) -> Result<()> { self.push_unless(bytes, &NEVER) }
 
-    /// [`Writer::push`], given up between two blocks once `stop` is raised.
     fn push_unless(&mut self, bytes: &[u8], stop: &AtomicBool) -> Result<()> {
         self.digest.update(bytes);
 
@@ -164,8 +141,6 @@ impl<W: Write> Writer<W> {
             self.held.extend_from_slice(&rest[..take]);
             rest = &rest[take..];
 
-            // The newest block is kept back until more arrives, so the one
-            // that turns out to be the last can be marked as such.
             while self.held.len() - self.done > BLOCK_MAX {
                 if stop.load(Ordering::Relaxed) {
                     return Err(Error::Cancelled);
@@ -200,8 +175,6 @@ impl<W: Write> Writer<W> {
         Ok(self.out)
     }
 
-    /// Grow the buffer for `more` bytes, doubling up to the most it may ever
-    /// hold rather than past it.
     fn reserve(&mut self, more: usize) {
         let needed = self.held.len() + more;
         if needed > self.held.capacity() {
@@ -224,15 +197,10 @@ impl<W: Write> Writer<W> {
 
 pub fn compress(data: &[u8], checksum: bool) -> Result<Vec<u8>> { compress_at(data, checksum, DEFAULT_DEPTH) }
 
-/// Compress `data` into one frame that records its length.
-///
-/// `depth` picks the match finder, as for [`Writer::new`].
 pub fn compress_at(data: &[u8], checksum: bool, depth: usize) -> Result<Vec<u8>> { compress_at_unless(data, checksum, depth, &NEVER) }
 
-/// A flag nobody raises, for the callers that have none.
 static NEVER: AtomicBool = AtomicBool::new(false);
 
-/// [`compress_at`], given up within a block once `stop` is raised.
 pub(crate) fn compress_at_unless(data: &[u8], checksum: bool, depth: usize, stop: &AtomicBool) -> Result<Vec<u8>> {
     let out = Vec::with_capacity(data.len() / 3 + 64);
 

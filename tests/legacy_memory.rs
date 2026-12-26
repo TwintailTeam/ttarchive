@@ -1,5 +1,3 @@
-// Alone in its file: it reads the process's peak memory, which any other
-// test running beside it would raise. Only Linux says what that peak was.
 #![cfg(target_os = "linux")]
 
 mod common;
@@ -10,7 +8,6 @@ use common::TempDir;
 use ttarchive::Archive;
 use ttarchive::codecs::{Method, legacy};
 
-/// Bits in the order the PKZIP 1 methods read them: lowest bit of each byte first.
 #[derive(Default)]
 struct Bits {
     bytes: Vec<u8>,
@@ -37,8 +34,6 @@ impl Bits {
     }
 }
 
-/// `a`, then every code from 257 up, each asked for before the decoder has
-/// finished adding it and so one `a` longer than the last: 31 MB from 13 KB.
 fn shrunk_run() -> (Vec<u8>, u64) {
     let mut bits = Bits::default();
     let mut width = 9;
@@ -57,7 +52,6 @@ fn shrunk_run() -> (Vec<u8>, u64) {
     (bits.bytes(), size)
 }
 
-/// No follower sets, `a`, then the longest match one byte back over and over.
 fn reduced_run(factor: u32, size: u64) -> (Vec<u8>, u64) {
     let mask = 0x7f >> (factor - 1);
     let mut bits = Bits::default();
@@ -76,8 +70,6 @@ fn reduced_run(factor: u32, size: u64) -> (Vec<u8>, u64) {
     (bits.bytes(), made)
 }
 
-/// The small dictionary and two trees of six-bit codes; `a`, then the longest
-/// match one byte back over and over.
 fn imploded_run(size: u64) -> (Vec<u8>, u64) {
     let mut bits = Bits::default();
     for _ in 0..2 {
@@ -86,7 +78,6 @@ fn imploded_run(size: u64) -> (Vec<u8>, u64) {
             bits.put(0xf5, 8);
         }
     }
-    // A six-bit code is sent highest bit first, and symbol `s` has code `63 - s`.
     let symbol = |bits: &mut Bits, value: u32| (0..6).rev().for_each(|bit| bits.put((63 - value) >> bit & 1, 1));
 
     bits.put(1, 1);
@@ -142,7 +133,6 @@ fn unpacking_a_legacy_entry_takes_the_same_memory_however_large_the_entry_is() {
     let size = 48u64 << 20;
     let streams = [("shrink", Method::Shrink, shrunk_run()), ("reduce 1", Method::Reduce(1), reduced_run(1, size)), ("reduce 4", Method::Reduce(4), reduced_run(4, size)), ("implode", Method::Implode, imploded_run(size))];
 
-    // Through the reader alone, with nowhere for the bytes to go.
     for (label, method, (packed, size)) in &streams {
         let before = peak_kib();
 
@@ -163,7 +153,6 @@ fn unpacking_a_legacy_entry_takes_the_same_memory_however_large_the_entry_is() {
         assert!(grown < 4 * 1024, "{label}: unpacking {} MiB raised the peak by {} KiB", size >> 20, grown);
     }
 
-    // And as an archive is extracted, onto disk.
     let dir = TempDir::new("legacy-memory");
     for (label, method, (packed, size)) in &streams {
         let mut crc = ttarchive::utils::crc32::Crc32::new();

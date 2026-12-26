@@ -136,21 +136,29 @@ pub(crate) fn execute(data: &[u8], literals: &[u8], target: &mut Target<'_>, tab
     let mut literal_pos = 0usize;
 
     for index in 0..count {
-        let offset_code = offset_state.symbol(offset_table) as u32;
-        let match_code = match_state.symbol(match_table) as usize;
-        let literal_code = literal_state.symbol(literal_table) as usize;
+        let offset_entry = offset_state.entry(offset_table);
+        let match_entry = match_state.entry(match_table);
+        let literal_entry = literal_state.entry(literal_table);
+
+        let offset_code = offset_entry.symbol as u32;
+        let match_code = match_entry.symbol as usize;
+        let literal_code = literal_entry.symbol as usize;
 
         if offset_code > 31 || match_code >= MATCH_LENGTH_BASE.len() || literal_code >= LITERAL_LENGTH_BASE.len() {
             return Err(outside_alphabet());
         }
 
+        let match_extra = MATCH_LENGTH_EXTRA[match_code] as u32;
+        let literal_extra = LITERAL_LENGTH_EXTRA[literal_code] as u32;
+
         bits.refill();
-        let raw_offset = (1u64 << offset_code) + bits.bits(offset_code);
-        if offset_code > 24 {
+        let raw_offset = (1u64 << offset_code) + bits.take(offset_code);
+        let match_length = MATCH_LENGTH_BASE[match_code] as u64 + bits.take(match_extra);
+
+        if offset_code + match_extra + literal_extra > 30 {
             bits.refill();
         }
-        let match_length = MATCH_LENGTH_BASE[match_code] as u64 + bits.bits(MATCH_LENGTH_EXTRA[match_code] as u32);
-        let literal_length = LITERAL_LENGTH_BASE[literal_code] as u64 + bits.bits(LITERAL_LENGTH_EXTRA[literal_code] as u32);
+        let literal_length = LITERAL_LENGTH_BASE[literal_code] as u64 + bits.take(literal_extra);
 
         produced += literal_length + match_length;
         if produced > limit {
@@ -163,10 +171,9 @@ pub(crate) fn execute(data: &[u8], literals: &[u8], target: &mut Target<'_>, tab
         emit(out, literals, &mut literal_pos, &piece, window_size)?;
 
         if index + 1 < count {
-            bits.refill();
-            literal_state.advance(literal_table, &mut bits);
-            match_state.advance(match_table, &mut bits);
-            offset_state.advance(offset_table, &mut bits);
+            literal_state.step(literal_entry, &mut bits);
+            match_state.step(match_entry, &mut bits);
+            offset_state.step(offset_entry, &mut bits);
         }
     }
 
@@ -250,8 +257,10 @@ struct Piece {
 #[inline]
 fn emit(out: &mut Window, literals: &[u8], literal_pos: &mut usize, piece: &Piece, window_size: u64) -> Result<()> {
     let Piece { literal_length, distance, match_length } = *piece;
-    let end = literal_pos.checked_add(literal_length).filter(|&e| e <= literals.len());
-    let end = end.ok_or_else(short_of_literals)?;
+    let end = *literal_pos + literal_length;
+    if end > literals.len() {
+        return Err(short_of_literals());
+    }
     if literal_length > 0 {
         out.extend_padded(&literals[*literal_pos..], literal_length);
         *literal_pos = end;

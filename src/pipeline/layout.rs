@@ -59,9 +59,6 @@ pub(crate) fn strip_leading(path: &Path, count: usize) -> PathBuf {
 }
 
 pub(crate) fn place(name: &str, strip: usize, options: &ExtractOptions, rejected: &mut Rejected) -> Result<Option<PathBuf>> {
-    // "./" names the destination itself, which is how bsdtar and others
-    // record the directory an archive was made from. There is nothing to
-    // create and nothing unsafe about it.
     if !name.is_empty() && policy::components(name).next().is_none() {
         return Ok(None);
     }
@@ -100,13 +97,6 @@ pub(crate) enum Claim {
 impl Claims {
     pub(crate) fn new() -> Self { Claims { seen: HashMap::new(), folds_case: false } }
 
-    /// Claims for an extraction into `dest`.
-    ///
-    /// Where the destination's file system ignores case, `Readme` and
-    /// `README` are one file, and two workers writing them at once would
-    /// interleave their bytes. Such names are treated as the same path here,
-    /// so the later entry replaces the earlier or is dropped, as two entries
-    /// with identical names are.
     pub(crate) fn for_destination(dest: &Path) -> Self { Claims { seen: HashMap::new(), folds_case: folds_case(dest) } }
 
     fn key(&self, path: &Path) -> PathBuf { if self.folds_case { PathBuf::from(path.to_string_lossy().to_lowercase()) } else { path.to_path_buf() } }
@@ -135,13 +125,6 @@ impl Default for Claims {
     fn default() -> Self { Self::new() }
 }
 
-/// Whether the file system `dest` is, or will be made, on ignores case.
-///
-/// Only writing a name and looking for it in the other case tells: the
-/// directory's own name lives on its parent's file system, which need not
-/// be the same one. The probe goes into the deepest part of `dest` that
-/// exists and is removed at once; where it cannot be written, nothing can
-/// be extracted there either, and the answer does not matter.
 fn folds_case(dest: &Path) -> bool {
     let absolute = std::path::absolute(dest).unwrap_or_else(|_| dest.to_path_buf());
     let Some(existing) = absolute.ancestors().find(|ancestor| ancestor.is_dir()) else { return false };
@@ -167,12 +150,6 @@ pub(crate) fn check_destination(dest: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Make `relative` a directory under `root`, creating what is missing.
-///
-/// A file standing where a directory is needed is replaced only under
-/// [`Overwrite::Always`]. The other two policies promise to leave existing
-/// files alone, so there the conflict is an error: nothing below that path
-/// could be extracted without deleting the file first.
 pub(crate) fn create_directory(root: &Path, relative: &Path, overwrite: Overwrite) -> Result<()> {
     let mut current = root.to_path_buf();
 
@@ -204,15 +181,6 @@ pub(crate) fn create_directory(root: &Path, relative: &Path, overwrite: Overwrit
     Ok(())
 }
 
-/// [`create_directory`] for an entry of an archive, under the caller's
-/// policy for unsafe entries. Returns whether there is now a directory for
-/// the entry to go in.
-///
-/// A link standing in the destination where the entry needs a directory is
-/// the one thing that can be in the way without being an error of the file
-/// system: the entry's own name is harmless, and it is the place it would
-/// land in that is not. Under [`UnsafeEntries::Skip`] that is an entry to
-/// pass over like any other unsafe one, not a reason to stop.
 pub(crate) fn make_room(root: &Path, relative: &Path, options: &ExtractOptions) -> Result<bool> {
     match create_directory(root, relative, options.overwrite) {
         Ok(()) => Ok(true),
@@ -221,7 +189,6 @@ pub(crate) fn make_room(root: &Path, relative: &Path, options: &ExtractOptions) 
     }
 }
 
-/// [`make_room`] for the directory an entry at `relative` is to be put in.
 pub(crate) fn make_room_for(root: &Path, relative: &Path, options: &ExtractOptions) -> Result<bool> {
     match relative.parent().filter(|parent| !parent.as_os_str().is_empty()) {
         Some(parent) => make_room(root, parent, options),

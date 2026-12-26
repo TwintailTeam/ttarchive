@@ -266,11 +266,103 @@ fn ppmd_cut_off_restore_method_decodes() {
 }
 
 #[test]
-fn ppmd_is_decode_only_and_rejects_freeze() {
-    assert!(!Method::Ppmd.can_encode());
+fn ppmd_is_writable_and_rejects_freeze() {
+    assert!(Method::Ppmd.can_encode());
     assert_eq!(Method::from_code(98).unwrap(), Method::Ppmd);
 
     let freeze = [0x0fu8, 0x20, 0, 0, 0, 0];
     let err = ttarchive::codecs::ppmd::i::decompress(&freeze, 16).expect_err("FREEZE must be refused");
     assert!(err.is_unsupported(), "expected Unsupported, got {err}");
+}
+
+fn ppmd_source(dir: &common::TempDir, name: &str, bytes: usize) -> PathBuf {
+    let root = dir.join(name);
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("a.txt"), common::compressible(bytes)).unwrap();
+    root
+}
+
+#[test]
+fn a_small_ppmd_entry_declares_a_small_model() {
+    let dir = common::TempDir::new("ppmd-model");
+    let small = ppmd_source(&dir, "small", 400);
+    let large = ppmd_source(&dir, "large", 4_000_000);
+
+    for extension in ["zip", "7z"] {
+        let archive = dir.join(format!("small.{extension}"));
+        Archive::new(&archive).set_method(Method::Ppmd).create_from([&small]).unwrap_or_else(|e| panic!("{extension}: {e}"));
+
+        let out = dir.join(format!("small-out-{extension}"));
+        Archive::new(&archive).set_memory_limit(Some(2 << 20)).extract_to(&out).unwrap_or_else(|e| panic!("{extension}: a 400 byte entry asked for more than 2 MiB: {e}"));
+        assert_eq!(std::fs::read(out.join("small/a.txt")).unwrap(), common::compressible(400), "{extension}");
+
+        let archive = dir.join(format!("large.{extension}"));
+        Archive::new(&archive).set_method(Method::Ppmd).create_from([&large]).unwrap_or_else(|e| panic!("{extension}: {e}"));
+
+        let out = dir.join(format!("large-out-{extension}"));
+        let error = Archive::new(&archive).set_memory_limit(Some(64 << 10)).extract_to(&out).expect_err("a 4 MB entry should not fit a 64 KiB budget");
+        assert!(matches!(error, ttarchive::Error::MemoryLimit { .. }), "{extension}: {error}");
+
+        let out = dir.join(format!("large-ok-{extension}"));
+        Archive::new(&archive).extract_to(&out).unwrap_or_else(|e| panic!("{extension}: {e}"));
+        assert_eq!(std::fs::read(out.join("large/a.txt")).unwrap(), common::compressible(4_000_000), "{extension}");
+    }
+}
+
+fn stored_method_of(archive: &Path, suffix: &str) -> Method {
+    let entries = Archive::new(archive).entries().unwrap_or_else(|e| panic!("{}: {e}", archive.display()));
+    let entry = entries.iter().find(|entry| entry.name.ends_with(suffix)).unwrap_or_else(|| panic!("{suffix} missing"));
+    let detail = entry.zip().unwrap_or_else(|| panic!("{suffix} is not a zip entry"));
+    Method::from_code(detail.effective_method_code()).unwrap_or_else(|e| panic!("{suffix}: {e}"))
+}
+
+#[test]
+fn a_large_incompressible_entry_is_stored_rather_than_grown() {
+    let dir = common::TempDir::new("zip-no-grow");
+    let root = dir.join("in");
+    std::fs::create_dir_all(&root).unwrap();
+
+    let noise = common::incompressible((8 << 20) + 1, 7);
+    std::fs::write(root.join("a-text.txt"), common::compressible(1 << 20)).unwrap();
+    std::fs::write(root.join("z-noise.bin"), &noise).unwrap();
+
+    let schemes = [("plain", None), ("aes", Some(ttarchive::EncryptionMethod::Aes256)), ("zipcrypto", Some(ttarchive::EncryptionMethod::ZipCrypto))];
+
+    for method in [Method::Bzip2, Method::Ppmd] {
+        for (label, scheme) in schemes {
+            let tag = format!("{method:?}-{label}");
+            let archive = dir.join(format!("{tag}.zip"));
+
+            let mut builder = Archive::new(&archive).set_method(method);
+            if let Some(scheme) = scheme {
+                builder = builder.set_password("pw").set_encryption(scheme);
+            }
+            builder.create_from([&root]).unwrap_or_else(|e| panic!("{tag}: {e}"));
+
+            assert_eq!(stored_method_of(&archive, "z-noise.bin"), Method::Store, "{tag} grew incompressible data instead of storing it");
+            assert_eq!(stored_method_of(&archive, "a-text.txt"), method, "{tag} failed to compress compressible data");
+
+            let bytes = std::fs::read(&archive).unwrap();
+            assert_eq!(&bytes[bytes.len() - 22..bytes.len() - 18], b"PK\x05\x06", "{tag}: the archive was left longer than its own end of central directory");
+
+            let out = dir.join(format!("out-{tag}"));
+            let mut reader = Archive::new(&archive);
+            if scheme.is_some() {
+                reader = reader.set_password("pw");
+            }
+            reader.extract_to(&out).unwrap_or_else(|e| panic!("{tag}: {e}"));
+            assert_eq!(std::fs::read(out.join("in/z-noise.bin")).unwrap(), noise, "{tag}");
+        }
+    }
+
+    let split = dir.join("split");
+    std::fs::create_dir_all(&split).unwrap();
+    let archive = split.join("v.zip");
+    Archive::new(&archive).set_method(Method::Ppmd).set_volume_size(4 << 20).create_from([&root]).expect("split creation failed");
+
+    assert_eq!(stored_method_of(&archive, "z-noise.bin"), Method::Store, "a split archive grew incompressible data");
+
+    let out = dir.join("out-split");
+    Archive::new(&archive).extract_to(&out).expect("split extraction failed");
+    assert_eq!(std::fs::read(out.join("in/z-noise.bin")).unwrap(), noise);
 }

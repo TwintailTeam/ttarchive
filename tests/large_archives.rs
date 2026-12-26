@@ -282,8 +282,6 @@ fn external_tools_verify_large_archives() {
 #[test]
 #[ignore = "large: writes ~600 MB"]
 fn a_7z_of_several_solid_blocks_is_the_same_on_any_number_of_threads() {
-    // A solid block closes once it holds 64 MiB, so three files of 65 MiB
-    // make three blocks, which is the least that can be packed side by side.
     let src = scratch("7z-blocks-src");
     let mut sums = Vec::new();
     for (index, name) in ["a.bin", "b.bin", "c.bin"].into_iter().enumerate() {
@@ -353,8 +351,6 @@ fn an_incompressible_entry_just_under_four_gigabytes_is_stored_whatever_it_packs
         return;
     }
 
-    // Noise does not compress, and what deflate adds around it carries the
-    // packed size over the 32-bit limit the unpacked size is still under.
     let bytes = u32::MAX as u64 - 1000;
 
     let src = scratch("z64-edge-src");

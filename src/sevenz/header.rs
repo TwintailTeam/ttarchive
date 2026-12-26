@@ -119,10 +119,6 @@ pub enum RawHeader {
 
 pub fn read(bytes: &[u8], at: u64) -> Result<RawHeader> { read_within(bytes, at, &mut MemoryLimit::default().budget()) }
 
-/// Parse a header, charging what it makes the parser hold to `budget`.
-///
-/// A header can describe a file or a folder in two or three bytes, and each
-/// costs far more than that once parsed, so the bytes alone do not bound it.
 pub fn read_within(bytes: &[u8], at: u64, budget: &mut Budget) -> Result<RawHeader> {
     let mut cursor = Cursor::new(bytes, at);
     match read_id(&mut cursor)? {
@@ -497,10 +493,6 @@ fn read_attributes(cursor: &mut Cursor<'_>, num_files: usize) -> Result<Vec<Opti
 }
 
 fn read_digests(cursor: &mut Cursor<'_>, len: usize, what: &str) -> Result<Vec<Option<u32>>> {
-    // "All of them are defined" is one byte however many checksums it speaks
-    // for, so the count has to be held against something before a vector
-    // that long is made. Each checksum is four bytes, and a header without
-    // that many left cannot be listing that many.
     if cursor.clone().u8(what)? != 0 && len > cursor.remaining() / size_of::<u32>() {
         return Err(Error::malformed_at(format!("7z header says all {len} checksums are present where it reads {what}, with {} bytes left to hold them", cursor.remaining()), cursor.offset()));
     }

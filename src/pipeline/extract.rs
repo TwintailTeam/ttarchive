@@ -36,9 +36,6 @@ pub fn extract(archive: &Path, dest: &Path, options: &ExtractOptions, reporter: 
 
     let mut summary = ExtractSummary { refused: rejected.refused, ..ExtractSummary::default() };
 
-    // An entry that would land beneath a link standing in the destination
-    // is unsafe where it goes, whatever its name: passed over, it drops out
-    // of the plan here, before anything is written or restored for it.
     let mut kept = Vec::with_capacity(plan.len());
     for item in plan {
         let room = if item.kind == EntryKind::Directory { layout::make_room(&root, &item.path, options)? } else { layout::make_room_for(&root, &item.path, options)? };
@@ -81,7 +78,7 @@ pub fn extract(archive: &Path, dest: &Path, options: &ExtractOptions, reporter: 
         if let Err(error) = crate::zip::reader::read_range_within(&mut *source, &item.range, &item.name, &mut out, reporter, buffer, options.password.as_ref(), options.memory()) {
             drop(out);
             if error.condemns_output() {
-                let _ = std::fs::remove_file(&target);
+                let _ = fs::remove_file(&target);
             }
             return Err(error);
         }
@@ -105,9 +102,6 @@ pub fn extract(archive: &Path, dest: &Path, options: &ExtractOptions, reporter: 
 
         let planned_links: policy::PlannedLinks = plan.iter().filter(|p| p.kind == EntryKind::Symlink).map(|p| root.join(&p.path)).collect();
 
-        // What the archive holds where each link points, for a system that
-        // makes a link to a directory differently. A link's own target is
-        // known only once it is read, so a link is added as it is met.
         let mut shapes = policy::Shapes::where_links_have_kinds();
         for item in &plan {
             match item.kind {

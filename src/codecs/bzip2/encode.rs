@@ -58,6 +58,21 @@ impl<W: Write> BitWriter<W> {
     #[inline]
     fn bit(&mut self, set: bool) -> Result<()> { self.bits(u32::from(set), 1) }
 
+    fn append(&mut self, packed: &Packed) -> Result<()> {
+        if self.count == 0 {
+            self.out.extend_from_slice(&packed.bytes);
+            self.written += packed.bytes.len() as u64;
+            if self.out.len() >= OUT_BUF {
+                self.spill()?;
+            }
+        } else {
+            for &byte in &packed.bytes {
+                self.bits(byte as u32, 8)?;
+            }
+        }
+        self.bits(packed.tail, packed.tail_bits)
+    }
+
     fn magic(&mut self, value: u64) -> Result<()> {
         self.bits((value >> 24) as u32, 24)?;
         self.bits((value & 0xff_ffff) as u32, 24)
@@ -74,6 +89,15 @@ impl<W: Write> BitWriter<W> {
     }
 }
 
+impl BitWriter<Vec<u8>> {
+    fn into_packed(mut self) -> Result<Packed> {
+        self.inner.write_all(&self.out)?;
+        let tail_bits = self.count;
+        let tail = (self.buf & ((1u64 << tail_bits) - 1)) as u32;
+        Ok(Packed { bytes: self.inner, tail, tail_bits })
+    }
+}
+
 pub struct Bzip2Encoder<W: Write> {
     out: BitWriter<W>,
     level: u8,
@@ -84,13 +108,17 @@ pub struct Bzip2Encoder<W: Write> {
     block_crc: Crc,
     stream_crc: u32,
     header_written: bool,
+    pending: Vec<(Vec<u8>, u32)>,
+    threads: usize,
 }
 
 impl<W: Write> Bzip2Encoder<W> {
-    pub fn new(out: W, level: u8) -> Self {
+    pub fn new(out: W, level: u8) -> Self { Self::with_threads(out, level, 1) }
+
+    pub fn with_threads(out: W, level: u8, threads: usize) -> Self {
         let level = level.clamp(1, 9);
         let block_max = level as usize * 100_000 - 19;
-        Bzip2Encoder { out: BitWriter::new(out), level, block_max, block: Vec::with_capacity(block_max), run_byte: 0, run_len: 0, block_crc: Crc::new(), stream_crc: 0, header_written: false }
+        Bzip2Encoder { out: BitWriter::new(out), level, block_max, block: Vec::with_capacity(block_max), run_byte: 0, run_len: 0, block_crc: Crc::new(), stream_crc: 0, header_written: false, pending: Vec::new(), threads: threads.max(1) }
     }
 
     fn flush_run(&mut self) -> Result<()> {
@@ -115,122 +143,179 @@ impl<W: Write> Bzip2Encoder<W> {
         Ok(())
     }
 
+    fn write_header(&mut self) -> Result<()> {
+        if self.header_written {
+            return Ok(());
+        }
+        self.out.bits(b'B' as u32, 8)?;
+        self.out.bits(b'Z' as u32, 8)?;
+        self.out.bits(b'h' as u32, 8)?;
+        self.out.bits((b'0' + self.level) as u32, 8)?;
+        self.header_written = true;
+        Ok(())
+    }
+
     fn write_block(&mut self) -> Result<()> {
         if self.block.is_empty() {
             return Ok(());
         }
 
-        if !self.header_written {
-            self.out.bits(b'B' as u32, 8)?;
-            self.out.bits(b'Z' as u32, 8)?;
-            self.out.bits(b'h' as u32, 8)?;
-            self.out.bits((b'0' + self.level) as u32, 8)?;
-            self.header_written = true;
-        }
-
         let block = std::mem::take(&mut self.block);
-
         let block_crc = std::mem::take(&mut self.block_crc).finish();
-        self.stream_crc = crc::combine(self.stream_crc, block_crc);
-
-        let (last_column, origin) = burrows_wheeler(&block);
-        let (symbols, symbol_map) = move_to_front(&last_column);
-        let alpha_size = symbol_map.len() + 2;
-
-        self.out.magic(super::decode::BLOCK_MAGIC)?;
-        self.out.bits(block_crc, 32)?;
-        self.out.bit(false)?;
-        self.out.bits(origin as u32, 24)?;
-        self.write_symbol_map(&symbol_map)?;
-
-        let (tables, selectors) = build_tables(&symbols, alpha_size);
-        self.write_tables(&tables, &selectors, alpha_size)?;
-        self.write_symbols(&symbols, &tables, &selectors)?;
-
+        self.pending.push((block, block_crc));
         self.block = Vec::with_capacity(self.block_max);
+
+        if self.pending.len() >= self.threads {
+            self.wave()?;
+        }
         Ok(())
     }
 
-    fn write_symbol_map(&mut self, symbol_map: &[u8]) -> Result<()> {
-        let mut present = [false; 256];
-        for &byte in symbol_map {
-            present[byte as usize] = true;
+    fn wave(&mut self) -> Result<()> {
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        self.write_header()?;
+
+        let pending = std::mem::take(&mut self.pending);
+        let threads = self.threads.min(pending.len());
+
+        if threads <= 1 {
+            for (block, block_crc) in &pending {
+                self.stream_crc = crc::combine(self.stream_crc, *block_crc);
+                let packed = pack_block(block, *block_crc)?;
+                self.out.append(&packed)?;
+            }
+            return Ok(());
         }
 
-        let mut groups = 0u32;
-        for group in 0..16 {
-            if present[group * 16..group * 16 + 16].iter().any(|&p| p) {
-                groups |= 0x8000 >> group;
-            }
-        }
-        self.out.bits(groups, 16)?;
+        let packed: Vec<std::sync::Mutex<Option<Packed>>> = (0..pending.len()).map(|_| std::sync::Mutex::new(None)).collect();
 
-        for group in 0..16 {
-            if groups & (0x8000 >> group) == 0 {
-                continue;
-            }
-            let mut bits = 0u32;
-            for bit in 0..16 {
-                if present[group * 16 + bit] {
-                    bits |= 0x8000 >> bit;
-                }
-            }
-            self.out.bits(bits, 16)?;
-        }
+        crate::pipeline::pool::for_each(
+            pending.len(),
+            threads,
+            || Ok(()),
+            |(), slot| {
+                let (block, block_crc) = &pending[slot];
+                let done = pack_block(block, *block_crc)?;
+                *packed[slot].lock().unwrap_or_else(|p| p.into_inner()) = Some(done);
+                Ok(())
+            },
+        )?;
 
+        for ((_, block_crc), slot) in pending.iter().zip(packed) {
+            let done = slot.into_inner().unwrap_or_else(|p| p.into_inner()).ok_or_else(|| Error::malformed("internal: a bzip2 block was not packed"))?;
+            self.stream_crc = crc::combine(self.stream_crc, *block_crc);
+            self.out.append(&done)?;
+        }
         Ok(())
     }
+}
 
-    fn write_tables(&mut self, tables: &[Vec<u8>], selectors: &[u8], alpha_size: usize) -> Result<()> {
-        self.out.bits(tables.len() as u32, 3)?;
-        self.out.bits(selectors.len() as u32, 15)?;
+struct Packed {
+    bytes: Vec<u8>,
+    tail: u32,
+    tail_bits: u32,
+}
 
-        let mut order: Vec<u8> = (0..tables.len() as u8).collect();
-        for &selector in selectors {
-            let index = order.iter().position(|&t| t == selector).expect("selector names a table");
-            for _ in 0..index {
-                self.out.bit(true)?;
-            }
-            self.out.bit(false)?;
-            let picked = order.remove(index);
-            order.insert(0, picked);
-        }
+fn pack_block(block: &[u8], block_crc: u32) -> Result<Packed> {
+    let (last_column, origin) = burrows_wheeler(block);
+    let (symbols, symbol_map) = move_to_front(&last_column);
+    let alpha_size = symbol_map.len() + 2;
 
-        for table in tables {
-            let mut current = table[0] as i32;
-            self.out.bits(current as u32, 5)?;
-            for &length in table.iter().take(alpha_size) {
-                let want = length as i32;
-                while current < want {
-                    self.out.bit(true)?;
-                    self.out.bit(false)?;
-                    current += 1;
-                }
-                while current > want {
-                    self.out.bit(true)?;
-                    self.out.bit(true)?;
-                    current -= 1;
-                }
-                self.out.bit(false)?;
-            }
-        }
+    let mut out = BitWriter::new(Vec::with_capacity(block.len() / 2 + 64));
+    out.magic(super::decode::BLOCK_MAGIC)?;
+    out.bits(block_crc, 32)?;
+    out.bit(false)?;
+    out.bits(origin as u32, 24)?;
+    write_symbol_map(&mut out, &symbol_map)?;
 
-        Ok(())
+    let (tables, selectors) = build_tables(&symbols, alpha_size);
+    write_tables(&mut out, &tables, &selectors, alpha_size)?;
+    write_symbols(&mut out, &symbols, &tables, &selectors)?;
+
+    out.into_packed()
+}
+
+fn write_symbol_map(out: &mut BitWriter<Vec<u8>>, symbol_map: &[u8]) -> Result<()> {
+    let mut present = [false; 256];
+    for &byte in symbol_map {
+        present[byte as usize] = true;
     }
 
-    fn write_symbols(&mut self, symbols: &[u16], tables: &[Vec<u8>], selectors: &[u8]) -> Result<()> {
-        let codes: Vec<Vec<u32>> = tables.iter().map(|t| canonical_codes(t)).collect();
+    let mut groups = 0u32;
+    for group in 0..16 {
+        if present[group * 16..group * 16 + 16].iter().any(|&p| p) {
+            groups |= 0x8000 >> group;
+        }
+    }
+    out.bits(groups, 16)?;
 
-        for (group, chunk) in symbols.chunks(GROUP_SIZE).enumerate() {
-            let table = selectors[group] as usize;
-            for &symbol in chunk {
-                let length = tables[table][symbol as usize] as u32;
-                self.out.bits(codes[table][symbol as usize], length)?;
+    for group in 0..16 {
+        if groups & (0x8000 >> group) == 0 {
+            continue;
+        }
+        let mut bits = 0u32;
+        for bit in 0..16 {
+            if present[group * 16 + bit] {
+                bits |= 0x8000 >> bit;
             }
         }
-
-        Ok(())
+        out.bits(bits, 16)?;
     }
+
+    Ok(())
+}
+
+fn write_tables(out: &mut BitWriter<Vec<u8>>, tables: &[Vec<u8>], selectors: &[u8], alpha_size: usize) -> Result<()> {
+    out.bits(tables.len() as u32, 3)?;
+    out.bits(selectors.len() as u32, 15)?;
+
+    let mut order: Vec<u8> = (0..tables.len() as u8).collect();
+    for &selector in selectors {
+        let index = order.iter().position(|&t| t == selector).expect("selector names a table");
+        for _ in 0..index {
+            out.bit(true)?;
+        }
+        out.bit(false)?;
+        let picked = order.remove(index);
+        order.insert(0, picked);
+    }
+
+    for table in tables {
+        let mut current = table[0] as i32;
+        out.bits(current as u32, 5)?;
+        for &length in table.iter().take(alpha_size) {
+            let want = length as i32;
+            while current < want {
+                out.bit(true)?;
+                out.bit(false)?;
+                current += 1;
+            }
+            while current > want {
+                out.bit(true)?;
+                out.bit(true)?;
+                current -= 1;
+            }
+            out.bit(false)?;
+        }
+    }
+
+    Ok(())
+}
+
+fn write_symbols(out: &mut BitWriter<Vec<u8>>, symbols: &[u16], tables: &[Vec<u8>], selectors: &[u8]) -> Result<()> {
+    let codes: Vec<Vec<u32>> = tables.iter().map(|t| canonical_codes(t)).collect();
+
+    for (group, chunk) in symbols.chunks(GROUP_SIZE).enumerate() {
+        let table = selectors[group] as usize;
+        for &symbol in chunk {
+            let length = tables[table][symbol as usize] as u32;
+            out.bits(codes[table][symbol as usize], length)?;
+        }
+    }
+
+    Ok(())
 }
 
 impl<W: Write> Write for Bzip2Encoder<W> {
@@ -273,6 +358,7 @@ impl<W: Write> Encoder for Bzip2Encoder<W> {
     fn finish(mut self: Box<Self>) -> Result<u64> {
         self.flush_run()?;
         self.write_block()?;
+        self.wave()?;
 
         if !self.header_written {
             self.out.bits(b'B' as u32, 8)?;

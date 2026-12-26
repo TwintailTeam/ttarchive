@@ -60,8 +60,6 @@ pub fn derive_key(password: &Password, salt: &[u8], cycles: u8) -> [u8; 32] {
     key
 }
 
-/// Derive the key straight into `key`, so that a caller who keeps it
-/// somewhere it will be wiped has no second copy to answer for.
 fn derive_key_into(password: &Password, salt: &[u8], cycles: u8, key: &mut [u8; 32]) {
     use crate::crypto::Wipe;
 
@@ -135,9 +133,6 @@ impl std::fmt::Debug for KeptKey {
 }
 
 impl Keys {
-    /// How many keys are kept. An archive whose folders each bring a salt
-    /// of their own gains nothing from more, and could otherwise make the
-    /// list as long as it has folders.
     const KEPT: usize = 32;
 
     pub fn new(password: Password) -> Self { Keys { password, derived: std::sync::Mutex::new(Vec::new()) } }

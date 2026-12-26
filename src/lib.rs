@@ -130,7 +130,7 @@ impl ArchiveType {
     ///
     /// Matches the whole name rather than the last extension, so `.tar.gz` is
     /// distinguished from a bare `.gz`. Shorthands such as `.tgz` are
-    /// recognised, as is one volume of a 7z set, `.7z.001`, or of a split
+    /// recognized, as is one volume of a 7z set, `.7z.001`, or of a split
     /// ZIP, `.z01`.
     pub fn from_extension(path: &Path) -> Option<Self> {
         let name = path.file_name()?.to_str()?.to_ascii_lowercase();
@@ -185,7 +185,7 @@ impl ArchiveType {
 
     /// Identify the format from the leading bytes of a file.
     ///
-    /// A compressed tarball is recognised by its wrapper, and so is a
+    /// A compressed tarball is recognized by its wrapper, and so is a
     /// compressed file that holds no tar: it reads as an archive of that one
     /// file. A bare tar needs at least 265 bytes, where its magic sits.
     pub fn from_magic(prefix: &[u8]) -> Option<Self> {
@@ -247,7 +247,7 @@ impl ArchiveType {
 enum Dispatch {
     Zip,
     SevenZ,
-    Tarball(pipeline::tarball::Wrapper),
+    Tarball(Wrapper),
 }
 
 /// An archive, named by its path.
@@ -316,7 +316,7 @@ impl Archive {
     /// last piece under the plain name, and no upper size limit. The lower
     /// limit is 64 KiB.
     ///
-    /// To read a set back, name any piece or the archive itself; the rest are
+    /// To read such a set, name any piece or the archive itself; the rest are
     /// found from there.
     ///
     /// Tar has no volumes, so this fails with [`Error::Unsupported`].
@@ -468,19 +468,19 @@ impl Archive {
     /// Stop an extraction or a creation when `flag` turns true.
     ///
     /// Extracting, the flag is read before each entry and while copying one,
-    /// so the call returns [`Error::Cancelled`] without finishing the
-    /// archive. Files already written stay where they are; nothing is rolled
+    /// so the call returns an [`Error`] saying it was stopped, without
+    /// finishing the archive. Files already written stay where they are; nothing is rolled
     /// back.
     ///
     /// Creating, it is read before each entry, on every read of a file, and
     /// by the threads that compress, so the call returns
-    /// [`Error::Cancelled`] in well under a second at any level. What had
+    /// the same error in well under a second at any level. What had
     /// been written of the archive is removed, as after any other failure;
     /// see [`Archive::create_from`].
     ///
     /// [`Archive::entries`] reads the flag too when it lists a tarball, since
-    /// a compressed one has to be decoded from end to end to be listed.
-    pub fn with_cancel(mut self, flag: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
+    /// a compressed one has to be decoded in full before it can be listed.
+    pub fn with_cancel(mut self, flag: Arc<std::sync::atomic::AtomicBool>) -> Self {
         self.extract_options.cancel = Some(flag.clone());
         self.create_options.cancel = Some(flag);
         self
@@ -544,7 +544,7 @@ impl Archive {
     /// The size of the archive's contents once unpacked.
     ///
     /// The sum of every entry's uncompressed size, the figure
-    /// [`ExtractSummary::bytes`] reports afterwards. Costs one pass over the
+    /// [`ExtractSummary::bytes`] reports. Costs one pass over the
     /// archive's index. Directories and links count as zero.
     pub fn unpacked_size(&self) -> Result<u64> { Ok(self.entries()?.iter().filter(|entry| entry.is_file()).map(|entry| entry.size).sum()) }
 
@@ -583,12 +583,6 @@ impl Archive {
         self.extract_to(dest)
     }
 
-    /// Where [`Archive::extract`] unpacks: the archive's name without the
-    /// suffix that marks its format, beside the archive.
-    ///
-    /// The whole suffix goes, so `photos.tar.gz` and `photos.7z.001` both
-    /// give `photos`. A name with no suffix to drop gains `.extracted`, since
-    /// a directory cannot share the archive's own name.
     fn default_destination(&self) -> PathBuf {
         let name = self.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let lower = name.to_ascii_lowercase();
@@ -654,7 +648,7 @@ impl Archive {
     ///
     /// The archive is written under a temporary name beside its own,
     /// `<name>.<process>-<n>.tmp`, and renamed once it is whole. So a
-    /// creation that fails or is cancelled leaves nothing behind, and an
+    /// creation that fails or is stopped leaves nothing behind, and an
     /// archive already at the path is replaced only by a finished one; until
     /// then it is not touched. Where no file can be made beside it, the
     /// archive is written in place and removed if it fails. A split archive
@@ -709,14 +703,10 @@ impl Archive {
             return Ok(kind);
         }
 
-        // Raw LZMA has no magic number, so a bare `.lzma` file is known only
-        // by its name.
         if self.path.is_file() && self.path.extension().is_some_and(|suffix| suffix.eq_ignore_ascii_case("lzma")) {
             return Ok(ArchiveType::TarLzma);
         }
 
-        // A self-extracting 7z is a program with the archive behind it, so
-        // neither its first bytes nor its name say what it is.
         if self.path.is_file() && sevenz::starts_late(&self.path) {
             return Ok(ArchiveType::SevenZ);
         }

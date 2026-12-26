@@ -67,8 +67,6 @@ impl<R: Read> Pending<R> {
         self.at = 0;
     }
 
-    /// Fills as much of `buf` as the input still holds, and says how much
-    /// that was.
     fn some(&mut self, buf: &mut [u8]) -> Result<usize> {
         let mut filled = 0usize;
         while filled < buf.len() {
@@ -99,22 +97,11 @@ pub struct Reader<R> {
 impl<R: Read> Reader<R> {
     pub fn new(inner: R) -> Self { Reader { stage: Stage::Between(Pending::new(inner)), members: 0, allowed_dictionary: u64::MAX } }
 
-    /// Refuse any member that declares a dictionary larger than `bytes`.
-    ///
-    /// A member header declares the dictionary its matches reach back over,
-    /// and a decoder may come to hold that much. The format allows up to
-    /// 512 MiB.
     pub fn limit_dictionary(mut self, bytes: u64) -> Self {
         self.allowed_dictionary = bytes;
         self
     }
 
-    /// Reads the next member header, or decides that the stream is over.
-    ///
-    /// The first member has to be there. After it, the rule is lzip's own:
-    /// whatever follows the last member is trailing data and is ignored,
-    /// unless it looks like a member header that was damaged or cut short,
-    /// in which case a member has probably been lost and that is an error.
     fn start_member(&mut self, mut source: Pending<R>) -> Result<()> {
         let mut header = [0u8; HEADER_LEN];
         let held = source.some(&mut header)?;
@@ -274,8 +261,6 @@ impl<W: Write> Writer<W> {
     }
 
     fn drain(&mut self, last: bool) -> Result<()> {
-        // A match cannot run on past the end of a span, so the spans are
-        // long: each end costs a match cut in two.
         const CHUNK: usize = 1 << 20;
         let reserve = if last { 0 } else { MATCH_MAX_LEN as usize + 1 };
 
@@ -301,7 +286,6 @@ pub fn compress_at(data: &[u8], depth: usize, level: crate::codecs::Level) -> Re
     compress_at_unless(data, depth, level, &NEVER)
 }
 
-/// [`compress_at`], given up within a megabyte or so once `stop` is raised.
 pub(crate) fn compress_at_unless(data: &[u8], depth: usize, level: crate::codecs::Level, stop: &std::sync::atomic::AtomicBool) -> Result<Vec<u8>> {
     let mut writer = Writer::new(Vec::with_capacity(data.len() / 2 + 64), depth, level)?;
     for piece in data.chunks(1 << 20) {
@@ -313,10 +297,6 @@ pub(crate) fn compress_at_unless(data: &[u8], depth: usize, level: crate::codecs
     writer.finish()
 }
 
-/// Decode every member in `data`.
-///
-/// `size_hint` sizes the first allocation only. This is [`Reader`] run to its
-/// end, so the two accept and refuse the same streams.
 pub fn decompress(data: &[u8], size_hint: usize) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(crate::utils::limits::prealloc(size_hint as u64));
     Reader::new(data).read_to_end(&mut out)?;

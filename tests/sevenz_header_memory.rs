@@ -1,5 +1,3 @@
-// Alone in its file: it reads the process's peak memory, which any other
-// test running beside it would raise.
 #![cfg(target_os = "linux")]
 
 use ttarchive::sevenz::number::put_number;
@@ -9,7 +7,6 @@ use ttarchive::utils::limits::MemoryLimit;
 
 fn peak_kib() -> u64 { std::fs::read_to_string("/proc/self/status").ok().and_then(|status| status.lines().find_map(|line| line.strip_prefix("VmHWM:")).and_then(|value| value.trim().trim_end_matches("kB").trim().parse().ok())).unwrap_or(0) }
 
-/// A 7z file that is nothing but this header.
 fn archive_of(header: &[u8]) -> Vec<u8> {
     let mut start = Vec::new();
     start.extend_from_slice(&0u64.to_le_bytes());
@@ -27,9 +24,6 @@ fn archive_of(header: &[u8]) -> Vec<u8> {
 fn a_count_with_nothing_behind_it_does_not_size_a_vector() {
     let count = 1u64 << 28;
 
-    // "All of them are defined" is a single byte. This header says it of the
-    // checksums of a quarter of a billion packed streams and then ends, with
-    // or without a few bytes of the first checksum.
     let mut cut_short = vec![0x01, 0x04, 0x06, 0x00];
     put_number(&mut cut_short, count);
     cut_short.extend_from_slice(&[0x0A, 0x01]);

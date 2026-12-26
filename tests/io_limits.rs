@@ -2,8 +2,6 @@ use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 
 use ttarchive::utils::io::{Limited, SectionReader};
 
-/// A file of zeros as long as anyone asks, which is all a test of counting
-/// needs and costs nothing to hold.
 struct Zeros {
     at: u64,
 }
@@ -25,11 +23,6 @@ impl Seek for Zeros {
     }
 }
 
-// A count of bytes left is 64 bits wide; a buffer's length is 32 on a 32-bit
-// target. Casting the count down before comparing the two made any count
-// whose low 32 bits are zero look like nothing left, so an entry of exactly
-// four gibibytes read as empty. These pass on any target only if the
-// comparison is made at 64 bits; on a 64-bit target they cannot fail.
 const COUNTS: [u64; 4] = [1 << 32, 3 << 32, (1 << 32) + 5, u64::MAX];
 
 #[test]

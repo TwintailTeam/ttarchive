@@ -73,35 +73,22 @@ impl<R: Read> DecryptReader<R> {
     }
 }
 
-/// One of two handles on an encrypted entry's bytes: this one goes to the
-/// decoder, and [`Rest`] stays with whoever started it.
 pub(crate) struct Lent<'a>(std::rc::Rc<std::cell::RefCell<dyn Read + 'a>>);
 
 impl Read for Lent<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> { self.0.borrow_mut().read(buf) }
 }
 
-/// What a decoder left unread of an encrypted entry.
-///
-/// A WinZip AES entry is checked by a code that follows its last byte, and
-/// that code is the only thing standing between a keystream cipher and
-/// anyone who knows what the entry holds. A decoder stops where its own
-/// stream ends, which need not be where the entry does, so the bytes after
-/// that point have to be read by someone for the code to be reached at all.
 pub(crate) struct Rest<'a>(Option<std::rc::Rc<std::cell::RefCell<dyn Read + 'a>>>);
 
 impl<'a> Rest<'a> {
-    /// Nothing to settle: the entry carries no code of its own.
     pub(crate) fn none() -> Self { Rest(None) }
 
-    /// Share `source` between a decoder and the check that follows it.
     pub(crate) fn of<R: Read + 'a>(source: R) -> (Lent<'a>, Self) {
         let shared: std::rc::Rc<std::cell::RefCell<dyn Read + 'a>> = std::rc::Rc::new(std::cell::RefCell::new(source));
         (Lent(std::rc::Rc::clone(&shared)), Rest(Some(shared)))
     }
 
-    /// Read the entry to its end, so that its authentication code is checked.
-    /// Does nothing the second time.
     pub(crate) fn settle(&mut self) -> io::Result<()> {
         let Some(source) = self.0.take() else { return Ok(()) };
         let mut source = source.borrow_mut();

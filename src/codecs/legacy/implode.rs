@@ -8,14 +8,9 @@ pub(crate) const FLAG_LITERAL_TREE: u16 = 1 << 2;
 
 const MAX_CODE_BITS: u32 = 16;
 
-/// The furthest back a distance reaches with the larger dictionary: six high
-/// bits and seven low ones, plus one.
 const WINDOW: usize = 8192;
 
-/// A Shannon-Fano tree as a table: every 16 bits the stream could show next
-/// lead to the symbol whose code they begin with, and that code's length.
 struct Tree {
-    /// `symbol | length << 8`, or 0 where no code matches.
     lookup: Box<[u16]>,
 }
 
@@ -62,11 +57,6 @@ impl Tree {
             codes[symbol] = reverse_bits(code >> (16 - length), length) as u16;
         }
 
-        // Shortest codes first, and among equals the lowest symbol: where a
-        // malformed tree gives two symbols the same code, or one a code that
-        // begins with another's, that is the one a bit-by-bit search finds.
-        // A slot already taken means a code this one begins with got there
-        // first, and then it holds every slot this one would fill.
         let mut lookup = vec![0u16; 1 << MAX_CODE_BITS].into_boxed_slice();
         for &symbol in &order {
             let length = lengths[symbol] as usize;
@@ -83,8 +73,6 @@ impl Tree {
         Tree { lookup }
     }
 
-    /// The next symbol, or `None` where the bits are no symbol's code or the
-    /// stream ends inside one.
     #[inline]
     fn decode<R: Read>(&self, bits: &mut BitReader<R>) -> io::Result<Option<usize>> {
         let (ahead, have) = bits.peek(MAX_CODE_BITS)?;
@@ -104,19 +92,14 @@ struct Trees {
     distances: Tree,
 }
 
-/// Implode, decoded as it is read: its two or three trees, the last 8 KiB of
-/// output for matches to copy from, and the match being copied are all it
-/// holds.
 pub(crate) struct Decoder<R> {
     pub(crate) bits: BitReader<R>,
     literal_tree: bool,
     distance_low_bits: u32,
     min_length: usize,
     trees: Option<Trees>,
-    /// The last of what earlier calls decoded, and how much that was in all.
     window: Box<[u8; WINDOW]>,
     written: u64,
-    /// A match that is partly copied: how far back it reads and what is left.
     distance: usize,
     pending: usize,
     ended: bool,
@@ -136,7 +119,6 @@ impl<R: Read> Decoder<R> {
         Ok(Trees { literals, lengths, distances })
     }
 
-    /// Decode into `buf` until it is full or the stream gives out.
     pub(crate) fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if self.trees.is_none() {
             self.trees = Some(self.read_trees()?);
@@ -147,7 +129,6 @@ impl<R: Read> Decoder<R> {
         Ok(filled)
     }
 
-    /// Keep the end of what a call decoded, for the matches of the next.
     fn remember(&mut self, made: &[u8]) {
         let kept = &made[made.len().saturating_sub(WINDOW)..];
         let mut at = (self.written + (made.len() - kept.len()) as u64) as usize & (WINDOW - 1);
@@ -158,16 +139,9 @@ impl<R: Read> Decoder<R> {
         self.written += made.len() as u64;
     }
 
-    /// The byte `back` bytes before the first of this call. PKZIP's sliding
-    /// window started out full of zeros, so a match that reaches back past
-    /// the first byte of all copies zeros from there. unzip and 7-Zip do the
-    /// same.
     #[inline]
     fn earlier(&self, back: usize) -> u8 { if back as u64 > self.written { 0 } else { self.window[(self.written - back as u64) as usize & (WINDOW - 1)] } }
 
-    /// Literals, and matches in what has been decoded. A match reads from
-    /// `buf` as far back as this call has got, and from the window before
-    /// that.
     fn decode(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let mut filled = 0usize;
         loop {

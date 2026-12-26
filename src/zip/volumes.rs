@@ -75,8 +75,6 @@ impl VolumeSet {
     pub fn discover(path: &Path) -> Result<Self> {
         let base = canonical_base(path);
 
-        // Volumes left over from an earlier, split archive of the same name
-        // are not part of an archive that says it is whole.
         if stands_alone(&base) {
             let len = crate::utils::io::named(fs::metadata(&base), &base)?.len();
             return Ok(VolumeSet { paths: vec![base], layout: VolumeLayout::single(len) });
@@ -102,9 +100,6 @@ impl VolumeSet {
     pub fn open(&self) -> Result<SegmentedReader> { SegmentedReader::open(self.paths.clone(), self.layout.clone()) }
 }
 
-/// Whether the file at `base` is a complete archive by its own account: it
-/// ends in an end record that sits on volume zero and whose directory starts
-/// in the same file.
 fn stands_alone(base: &Path) -> bool {
     let Ok(mut file) = File::open(base) else { return false };
     let Ok(len) = file.metadata().map(|md| md.len()) else { return false };
@@ -294,6 +289,11 @@ pub trait Sink: Write + Seek {
 
     fn locate(&self, global: u64) -> (u32, u64) { (0, global) }
 
+    fn rewind_to(&mut self, position: u64) -> io::Result<()> {
+        self.seek(SeekFrom::Start(position))?;
+        Ok(())
+    }
+
     fn disks(&self) -> u32 { 1 }
 }
 
@@ -302,8 +302,8 @@ pub struct SingleSink<W>(pub W);
 
 impl<W: Write> Write for SingleSink<W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> { self.0.write(buf) }
-    fn write_all(&mut self, buf: &[u8]) -> io::Result<()> { self.0.write_all(buf) }
     fn flush(&mut self) -> io::Result<()> { self.0.flush() }
+    fn write_all(&mut self, buf: &[u8]) -> io::Result<()> { self.0.write_all(buf) }
 }
 
 impl<W: Seek> Seek for SingleSink<W> {
@@ -373,8 +373,6 @@ impl VolumeSink {
     fn volume_at(&self, offset: u64) -> usize { self.starts.partition_point(|&s| s <= offset).saturating_sub(1) }
 }
 
-/// A set that was not finished is no archive, so the volumes written for it
-/// are taken away again. [`VolumeSink::finish`] leaves none to take.
 impl Drop for VolumeSink {
     fn drop(&mut self) {
         self.files.clear();
@@ -460,6 +458,22 @@ impl Sink for VolumeSink {
     fn locate(&self, global: u64) -> (u32, u64) {
         let index = self.volume_at(global);
         (index as u32, global - self.starts[index])
+    }
+
+    fn rewind_to(&mut self, position: u64) -> io::Result<()> {
+        let index = self.volume_at(position);
+        self.files.truncate(index + 1);
+        for path in self.paths.split_off(index + 1) {
+            let _ = fs::remove_file(path);
+        }
+        self.starts.truncate(index + 1);
+        self.lengths.truncate(index + 1);
+
+        let local = position - self.starts[index];
+        self.files[index].set_len(local)?;
+        self.lengths[index] = local;
+        self.position = position;
+        Ok(())
     }
 
     fn disks(&self) -> u32 { self.files.len().max(1) as u32 }

@@ -48,6 +48,19 @@ pub fn pseudo_random(len: usize, seed: u32) -> Vec<u8> {
         .collect()
 }
 
+pub fn incompressible(len: usize, seed: u64) -> Vec<u8> {
+    let mut x = seed | 1;
+    let mut out = Vec::with_capacity(len + 8);
+    while out.len() < len {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        out.extend_from_slice(&x.wrapping_mul(0x2545_f491_4f6c_dd1d).to_le_bytes());
+    }
+    out.truncate(len);
+    out
+}
+
 pub fn compressible(len: usize) -> Vec<u8> {
     let phrase = b"the quick brown fox jumps over the lazy dog ";
     phrase.iter().copied().cycle().take(len).collect()
@@ -131,9 +144,6 @@ fn runs(program: &str) -> bool {
     let status = Command::new(program).arg("--version").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
     match program {
         "jar" | "java" | "python3" => status.is_ok_and(|s| s.success()),
-        // 127 is what is left of a program that could not be started once the
-        // failure is no longer reported as one: under qemu's user emulation
-        // the spawn itself succeeds and only the exit status tells.
         _ => status.is_ok_and(|s| s.code() != Some(127)),
     }
 }

@@ -89,12 +89,6 @@ impl Checker {
     }
 }
 
-/// What a stream's blocks came to: how many there were, what they add up to,
-/// and a digest of each one's sizes in order.
-///
-/// The index at the end of a stream lists the same sizes, and the two have to
-/// agree. Keeping sums and a digest rather than the list, as liblzma does,
-/// means a stream of a billion tiny blocks costs nothing to remember.
 struct Tally {
     blocks: u64,
     padded: u64,
@@ -145,11 +139,6 @@ fn varint_slice(input: &mut &[u8]) -> Result<u64> {
     Ok(value)
 }
 
-/// Decode every stream in `data`.
-///
-/// `size_hint` sizes the first allocation only; pass zero when the decoded
-/// size is unknown. This is [`Reader`] run to its end, so the two accept and
-/// refuse the same streams.
 pub fn decompress(data: &[u8], size_hint: usize) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(crate::utils::limits::prealloc(size_hint as u64));
     Reader::new(data, 0).read_to_end(&mut out)?;
@@ -215,7 +204,6 @@ impl<R: Read> Read for Counting<R> {
     }
 }
 
-/// The index as it is read: every byte counted and folded into its CRC-32.
 struct Summed<'a, R> {
     inner: &'a mut R,
     crc: Crc32,
@@ -238,8 +226,6 @@ fn fill<R: Read>(input: &mut R, buf: &mut [u8], short: &'static str) -> Result<(
     Ok(())
 }
 
-/// Fills as much of `buf` as the input still holds, and says how much that
-/// was.
 fn read_some<R: Read>(input: &mut R, buf: &mut [u8]) -> Result<usize> {
     let mut filled = 0usize;
     while filled < buf.len() {
@@ -289,9 +275,6 @@ fn read_varint<R: Read>(input: &mut R) -> Result<u64> {
     Err(Error::malformed("xz multibyte integer is longer than nine bytes"))
 }
 
-/// One filter to undo on the way out of a block, and the bytes it could not
-/// yet settle: a branch filter needs to see a whole instruction before it can
-/// convert it.
 struct Undo {
     converter: bcj::Converter,
     pending: Vec<u8>,
@@ -404,12 +387,6 @@ pub struct Reader<R> {
 impl<R: Read> Reader<R> {
     pub fn new(inner: R, _size_hint: u64) -> Self { Reader { stage: Stage::Header(Some(inner)), check: Check::None, flags: [0; 2], checker: Checker::None, produced: 0, declared: None, packed: None, header_len: 0, seen: Tally::new(), streams: 0, allowed_dictionary: u64::MAX } }
 
-    /// Refuse any block that declares a dictionary larger than `bytes`.
-    ///
-    /// A block header declares the dictionary its matches reach back over,
-    /// up to 4 GiB. Nothing is set aside for it up front, but a block that
-    /// unpacks to that much makes the decoder hold that much, and this is the
-    /// way to bound it.
     pub fn limit_dictionary(mut self, bytes: u64) -> Self {
         self.allowed_dictionary = bytes;
         self
@@ -519,9 +496,6 @@ impl<R: Read> Reader<R> {
         Ok(())
     }
 
-    /// Reads the index and the footer, and holds both to what came before
-    /// them. The index indicator, a zero byte where a block header would
-    /// start, has already been read.
     fn finish_stream(&mut self, mut inner: R) -> Result<()> {
         let mut index = Summed { inner: &mut inner, crc: Crc32::new(), count: 1 };
         index.crc.update(&[0]);

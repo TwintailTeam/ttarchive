@@ -47,8 +47,6 @@ impl Sha1 {
     pub fn finish(mut self) -> [u8; DIGEST_LEN] {
         let bit_length = self.length.wrapping_mul(8);
 
-        // The padding is a one bit, zeros, and the length in the last eight
-        // bytes of a block: the block in hand if it has room, else the next.
         let mut tail = [0u8; 2 * BLOCK_LEN];
         tail[..self.buffered].copy_from_slice(&self.buffer[..self.buffered]);
         tail[self.buffered] = 0x80;
@@ -65,16 +63,11 @@ impl Sha1 {
         out
     }
 
-    /// Overwrite the state with zeros. Under HMAC it is as good as the key.
     pub(crate) fn wipe(&mut self) {
         self.state.wipe();
         self.buffer.wipe();
     }
 
-    /// The chaining value after the whole blocks taken so far.
-    ///
-    /// Only meaningful when nothing is buffered, which is how HMAC uses it:
-    /// after exactly one block of key pad.
     pub(crate) fn chaining_value(&self) -> [u32; 5] {
         debug_assert_eq!(self.buffered, 0);
         self.state
@@ -93,7 +86,6 @@ impl Sha1 {
     }
 }
 
-/// One compression, by the SHA instructions where the CPU has them.
 pub(crate) fn compress(state: &mut [u32; 5], block: &[u8; BLOCK_LEN]) {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
     if crate::crypto::sha_ni::sha1_available() {
@@ -110,7 +102,7 @@ pub fn software_block(state: &mut [u32; 5], block: &[u8; BLOCK_LEN]) {
             *slot = u32::from_be_bytes([block[i * 4], block[i * 4 + 1], block[i * 4 + 2], block[i * 4 + 3]]);
         }
 
-        let [mut a, mut b, mut c, mut d, mut e] = *state;
+        let mut now = *state;
 
         #[inline(always)]
         fn extend(w: &mut [u32; 16], i: usize) -> u32 {
@@ -119,42 +111,36 @@ pub fn software_block(state: &mut [u32; 5], block: &[u8; BLOCK_LEN]) {
             value
         }
 
-        macro_rules! round {
-            ($f:expr, $k:expr, $word:expr) => {{
-                let temp = a.rotate_left(5).wrapping_add($f).wrapping_add(e).wrapping_add($k).wrapping_add($word);
-                e = d;
-                d = c;
-                c = b.rotate_left(30);
-                b = a;
-                a = temp;
-            }};
+        #[inline(always)]
+        fn round(now: &mut [u32; 5], mix: impl Fn(u32, u32, u32) -> u32, k: u32, word: u32) {
+            let [a, b, c, d, e] = *now;
+            let temp = a.rotate_left(5).wrapping_add(mix(b, c, d)).wrapping_add(e).wrapping_add(k).wrapping_add(word);
+            *now = [temp, a, b.rotate_left(30), c, d];
         }
 
         for &word in &w[..16] {
-            round!((b & c) | (!b & d), 0x5A82_7999, word);
+            round(&mut now, |b, c, d| (b & c) | (!b & d), 0x5A82_7999, word);
         }
         for i in 16..20 {
             let word = extend(&mut w, i);
-            round!((b & c) | (!b & d), 0x5A82_7999, word);
+            round(&mut now, |b, c, d| (b & c) | (!b & d), 0x5A82_7999, word);
         }
         for i in 20..40 {
             let word = extend(&mut w, i);
-            round!(b ^ c ^ d, 0x6ED9_EBA1, word);
+            round(&mut now, |b, c, d| b ^ c ^ d, 0x6ED9_EBA1, word);
         }
         for i in 40..60 {
             let word = extend(&mut w, i);
-            round!((b & c) | (b & d) | (c & d), 0x8F1B_BCDC, word);
+            round(&mut now, |b, c, d| (b & c) | (b & d) | (c & d), 0x8F1B_BCDC, word);
         }
         for i in 60..80 {
             let word = extend(&mut w, i);
-            round!(b ^ c ^ d, 0xCA62_C1D6, word);
+            round(&mut now, |b, c, d| b ^ c ^ d, 0xCA62_C1D6, word);
         }
 
-        state[0] = state[0].wrapping_add(a);
-        state[1] = state[1].wrapping_add(b);
-        state[2] = state[2].wrapping_add(c);
-        state[3] = state[3].wrapping_add(d);
-        state[4] = state[4].wrapping_add(e);
+        for (held, new) in state.iter_mut().zip(now) {
+            *held = held.wrapping_add(new);
+        }
     }
 }
 

@@ -11,11 +11,6 @@ pub struct Attributes {
 impl Attributes {
     pub fn is_empty(&self) -> bool { self.fields.is_empty() }
 
-    /// The value recorded for `key`.
-    ///
-    /// A record with an empty value deletes its keyword: whatever an earlier
-    /// or a global header set no longer applies, and the entry's own header
-    /// field is used. So an empty value reads as no value.
     pub fn get(&self, key: &str) -> Option<&[u8]> { self.fields.get(key).map(|v| v.as_slice()).filter(|v| !v.is_empty()) }
 
     pub fn text(&self, key: &str) -> Option<String> { self.get(key).map(|v| String::from_utf8_lossy(v).into_owned()) }
@@ -24,11 +19,6 @@ impl Attributes {
 
     pub fn seconds(&self, key: &str) -> Option<i64> { self.time(key).map(|(seconds, _)| seconds) }
 
-    /// A time as whole seconds and the nanoseconds past them.
-    ///
-    /// pax writes times as decimal fractions, `1700000000.123456789`. The
-    /// fraction always counts forwards, so a time before 1970 such as `-1.5`
-    /// is two seconds back and half a second on.
     pub fn time(&self, key: &str) -> Option<(i64, u32)> {
         let text = self.text(key)?;
         let Some((whole, fraction)) = text.split_once('.') else { return text.parse().ok().map(|seconds| (seconds, 0)) };

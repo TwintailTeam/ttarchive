@@ -1,9 +1,3 @@
-//! Windows makes a link to a directory differently from a link to a file,
-//! and has to be told which when the link is made. While an archive is being
-//! extracted the directory may not be there yet, so the answer comes from
-//! what the archive holds. That part is the same on every system, and is
-//! tested here on whichever one the suite runs on.
-
 use std::path::Path;
 
 use ttarchive::platform::policy::{Shapes, directory_link, recorded_as_directory};
@@ -20,8 +14,6 @@ fn shapes() -> Shapes {
 
 #[test]
 fn a_link_to_a_stored_directory_is_a_directory_link_wherever_the_directory_comes() {
-    // What is recorded is the whole archive, so the order of its entries
-    // does not come into it: the directory may be the last of them.
     let mut later = Shapes::new();
     later.file(Path::new("a.txt"));
     assert_eq!(later.leads_to_directory(Path::new("link"), "late"), None, "nothing is known of a target the archive does not hold");
@@ -50,7 +42,6 @@ fn a_target_is_read_from_where_the_link_stands() {
     assert_eq!(shapes.leads_to_directory(Path::new("src/deep/link"), "../../docs/readme.txt"), Some(false));
     assert_eq!(shapes.leads_to_directory(Path::new("src/deep/link"), "docs"), None, "there is no src/deep/docs");
 
-    // However it is spelt.
     assert_eq!(shapes.leads_to_directory(Path::new("link"), "./docs/"), Some(true));
     assert_eq!(shapes.leads_to_directory(Path::new("link"), "src\\deep"), Some(true));
     assert_eq!(shapes.leads_to_directory(Path::new("link"), "src//deep/./down"), Some(true));
@@ -91,7 +82,6 @@ fn a_link_to_a_link_is_what_the_last_of_them_leads_to() {
     assert_eq!(shapes.leads_to_directory(Path::new("first"), "nested/second"), Some(true));
     assert_eq!(shapes.leads_to_directory(Path::new("start"), "to-file"), Some(false));
 
-    // A link that leads out, or round in a ring, leads nowhere known.
     shapes.link(Path::new("out"), "../elsewhere");
     shapes.link(Path::new("ring-a"), "ring-b");
     shapes.link(Path::new("ring-b"), "ring-a");
@@ -121,10 +111,8 @@ fn the_entry_s_own_directory_attribute_speaks_only_where_the_archive_holds_nothi
     assert_eq!(recorded_as_directory(&silent), None);
 
     let shapes = shapes();
-    // A link out of the archive: the attribute is all there is.
     assert_eq!(shapes.knows(Path::new("link"), "../elsewhere", &marked), Some(true));
     assert_eq!(shapes.knows(Path::new("link"), "../elsewhere", &unmarked), None);
-    // Within it, what the archive holds there outweighs the attribute.
     assert_eq!(shapes.knows(Path::new("link"), "top.txt", &marked), Some(false));
     assert_eq!(shapes.knows(Path::new("link"), "docs", &silent), Some(true));
 }

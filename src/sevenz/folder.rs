@@ -32,7 +32,6 @@ pub struct Folder {
 }
 
 impl Folder {
-    /// Roughly the bytes this folder occupies once parsed.
     pub fn footprint(&self) -> usize { size_of::<Folder>() + self.coders.iter().map(|coder| size_of::<Coder>() + coder.properties.len()).sum::<usize>() + self.bind_pairs.len() * size_of::<BindPair>() + (self.packed_indices.len() + self.total_out_streams()) * size_of::<u64>() + 3 * size_of::<u64>() }
 
     pub fn read(cursor: &mut Cursor<'_>) -> Result<Self> {
@@ -136,16 +135,10 @@ impl Folder {
 
     pub fn packed_stream_at(&self, in_index: usize) -> Option<usize> { self.packed_indices.iter().position(|&i| i == in_index) }
 
-    /// Why this folder cannot be decoded, if one of its coders is not one
-    /// this build can run.
     pub fn unsupported(&self) -> Option<Error> { self.coders.iter().find(|coder| coder.codec == Codec::Foreign).and_then(|coder| Codec::from_id(coder.id).err()) }
 
     pub fn is_encrypted(&self) -> bool { self.coders.iter().any(|coder| coder.codec == Codec::Aes256Sha256) }
 
-    /// What a failure to decode this folder means to the caller.
-    ///
-    /// 7zAES carries no check of its own, so a wrong key only shows as data
-    /// the next coder cannot read, or as a checksum that does not match.
     pub fn explain(&self, error: Error) -> Error {
         match error {
             Error::Malformed { .. } | Error::ChecksumMismatch { .. } | Error::SizeMismatch { .. } if self.is_encrypted() => Error::WrongPassword,

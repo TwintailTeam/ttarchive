@@ -84,45 +84,18 @@ pub(crate) fn sha256_block(state: &mut [u32; 8], block: &[u8; 64]) { sha256_bloc
 
 pub(crate) fn sha1_block(state: &mut [u32; 5], block: &[u8; 64]) { sha1_blocks(state, block) }
 
-/// Compress every whole 64-byte block of `data` into `state`.
-///
-/// The caller must have seen [`sha256_available`] return true, or be the
-/// self-test that decides it, which runs only after the CPU reported the
-/// instructions.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-pub(crate) fn sha256_blocks(state: &mut [u32; 8], data: &[u8]) {
-    // SAFETY: both callers run only once `cpu::sha2()` has reported the SHA,
-    // SSSE3 and SSE4.1 instructions this function is compiled with.
-    unsafe { sha256_rounds(state, data) }
-}
+pub(crate) fn sha256_blocks(state: &mut [u32; 8], data: &[u8]) { unsafe { sha256_rounds(state, data) } }
 
-/// Compress every whole 64-byte block of `data` into `state`.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-pub(crate) fn sha1_blocks(state: &mut [u32; 5], data: &[u8]) {
-    // SAFETY: as for `sha256_blocks`.
-    unsafe { sha1_rounds(state, data) }
-}
+pub(crate) fn sha1_blocks(state: &mut [u32; 5], data: &[u8]) { unsafe { sha1_rounds(state, data) } }
 
-/// Compress every whole 64-byte block of `data` into `state`.
 #[cfg(target_arch = "aarch64")]
-pub(crate) fn sha256_blocks(state: &mut [u32; 8], data: &[u8]) {
-    // SAFETY: both callers run only once `cpu::sha2()` has reported the SHA2
-    // and NEON instructions this function is compiled with.
-    unsafe { sha256_rounds(state, data) }
-}
+pub(crate) fn sha256_blocks(state: &mut [u32; 8], data: &[u8]) { unsafe { sha256_rounds(state, data) } }
 
-/// Compress every whole 64-byte block of `data` into `state`.
 #[cfg(target_arch = "aarch64")]
-pub(crate) fn sha1_blocks(state: &mut [u32; 5], data: &[u8]) {
-    // SAFETY: as for `sha256_blocks`.
-    unsafe { sha1_rounds(state, data) }
-}
+pub(crate) fn sha1_blocks(state: &mut [u32; 5], data: &[u8]) { unsafe { sha1_rounds(state, data) } }
 
-/// SHA-256 over whole blocks with the SHA extensions.
-///
-/// The message schedule is extended with `sha256msg1` and `sha256msg2`, four
-/// words at a time, alongside the rounds that consume it. Computing it in
-/// scalar code first, as this once did, costs about twice what the rounds do.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "sha,sse2,ssse3,sse4.1")]
 unsafe fn sha256_rounds(state: &mut [u32; 8], data: &[u8]) {
@@ -131,8 +104,6 @@ unsafe fn sha256_rounds(state: &mut [u32; 8], data: &[u8]) {
     #[cfg(target_arch = "x86_64")]
     use std::arch::x86_64::*;
 
-    // SAFETY: every load and store is unaligned and inside `state`, `k` or a
-    // 64-byte chunk of `data`; the instructions are enabled for this function.
     unsafe {
         let k = sha256::constants();
         let big_endian = _mm_set_epi64x(0x0c0d_0e0f_0809_0a0b, 0x0405_0607_0001_0203);
@@ -154,13 +125,6 @@ unsafe fn sha256_rounds(state: &mut [u32; 8], data: &[u8]) {
                 *slot = _mm_shuffle_epi8(_mm_loadu_si128(block.as_ptr().add(index * 16) as *const __m128i), big_endian);
             }
 
-            // Sixteen quartets of rounds, written out so that which message
-            // words each one touches is fixed when this is compiled.
-            //
-            // Words 16 and up are built as they are needed. The quartet after
-            // the one in hand comes from the four before it: `fold` has
-            // `sha256msg1` combine the oldest two, and `extend` adds the rest,
-            // which needs the quartet in hand.
             macro_rules! quartet {
                 ($quartet:literal $(, $step:ident)*) => {{
                     const NOW: usize = $quartet % 4;
@@ -206,8 +170,6 @@ unsafe fn sha256_rounds(state: &mut [u32; 8], data: &[u8]) {
     }
 }
 
-/// SHA-1 over whole blocks with the SHA extensions, the schedule extended by
-/// `sha1msg1` and `sha1msg2` as it is consumed.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "sha,sse2,ssse3,sse4.1")]
 unsafe fn sha1_rounds(state: &mut [u32; 5], data: &[u8]) {
@@ -216,8 +178,6 @@ unsafe fn sha1_rounds(state: &mut [u32; 5], data: &[u8]) {
     #[cfg(target_arch = "x86_64")]
     use std::arch::x86_64::*;
 
-    // SAFETY: every load and store is unaligned and inside `state` or a
-    // 64-byte chunk of `data`; the instructions are enabled for this function.
     unsafe {
         let reversed = _mm_set_epi64x(0x0001_0203_0405_0607, 0x0809_0a0b_0c0d_0e0f);
 
@@ -233,11 +193,6 @@ unsafe fn sha1_rounds(state: &mut [u32; 5], data: &[u8]) {
                 *slot = _mm_shuffle_epi8(_mm_loadu_si128(block.as_ptr().add(index * 16) as *const __m128i), reversed);
             }
 
-            // Twenty quartets of rounds, written out for the same reason as
-            // in SHA-256. Each later quartet of the schedule is built over
-            // three steps, one from each of the three quartets before it:
-            // `fold` (`sha1msg1`), `mix` (an exclusive or), then `extend`
-            // (`sha1msg2`, which also does the rotation).
             macro_rules! quartet {
                 ($quartet:literal, $function:literal $(, $step:ident)*) => {{
                     carry = _mm_sha1nexte_epu32(carry, w[$quartet % 4]);
@@ -257,8 +212,6 @@ unsafe fn sha1_rounds(state: &mut [u32; 5], data: &[u8]) {
                 }};
             }
 
-            // The first quartet adds its words to E directly; the rest go
-            // through `sha1nexte`, which also brings in the rotated A.
             carry = _mm_add_epi32(carry, w[0]);
             let held = abcd;
             abcd = _mm_sha1rnds4_epu32(abcd, carry, 0);
@@ -293,15 +246,11 @@ unsafe fn sha1_rounds(state: &mut [u32; 5], data: &[u8]) {
     }
 }
 
-/// SHA-256 over whole blocks with the ARMv8 SHA2 instructions, the message
-/// schedule extended by `sha256su0` and `sha256su1` as it is consumed.
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "sha2,neon")]
 unsafe fn sha256_rounds(state: &mut [u32; 8], data: &[u8]) {
     use std::arch::aarch64::*;
 
-    // SAFETY: every load and store is inside `state`, `k` or a 64-byte chunk
-    // of `data`; the instructions are enabled for this function.
     unsafe {
         let k = sha256::constants();
 
@@ -325,8 +274,6 @@ unsafe fn sha256_rounds(state: &mut [u32; 8], data: &[u8]) {
                 abcd = vsha256hq_u32(abcd, efgh, scheduled);
                 efgh = vsha256h2q_u32(efgh, carried, scheduled);
 
-                // The words four quartets on take this slot. They are built
-                // from this quartet and the three after it, all still here.
                 if quartet < 12 {
                     w[now] = vsha256su1q_u32(vsha256su0q_u32(w[now], w[(quartet + 1) % 4]), w[(quartet + 2) % 4], w[(quartet + 3) % 4]);
                 }
@@ -341,13 +288,6 @@ unsafe fn sha256_rounds(state: &mut [u32; 8], data: &[u8]) {
     }
 }
 
-/// SHA-1 over whole blocks with the ARMv8 SHA1 instructions.
-///
-/// `sha1c`, `sha1p` and `sha1m` each do four rounds with one of the three
-/// round functions, but none of them adds the round constant: the caller
-/// adds it to the four message words first. Leaving that out, as this once
-/// did, gives a hash that is simply wrong, which the check at first use
-/// caught, so the instructions were never used.
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "sha2,neon")]
 unsafe fn sha1_rounds(state: &mut [u32; 5], data: &[u8]) {
@@ -355,8 +295,6 @@ unsafe fn sha1_rounds(state: &mut [u32; 5], data: &[u8]) {
 
     const K: [u32; 4] = [0x5a82_7999, 0x6ed9_eba1, 0x8f1b_bcdc, 0xca62_c1d6];
 
-    // SAFETY: every load and store is inside `state` or a 64-byte chunk of
-    // `data`; the instructions are enabled for this function.
     unsafe {
         let mut abcd = vld1q_u32(state.as_ptr());
         let mut e = state[4];
@@ -374,8 +312,6 @@ unsafe fn sha1_rounds(state: &mut [u32; 5], data: &[u8]) {
                 let now = quartet % 4;
                 let scheduled = vaddq_u32(w[now], vdupq_n_u32(K[quartet / 5]));
 
-                // E for the next four rounds is this A turned thirty bits,
-                // which has to be taken before the rounds replace it.
                 let next_e = vsha1h_u32(vgetq_lane_u32(abcd, 0));
                 abcd = match quartet / 5 {
                     0 => vsha1cq_u32(abcd, e, scheduled),
@@ -384,8 +320,6 @@ unsafe fn sha1_rounds(state: &mut [u32; 5], data: &[u8]) {
                 };
                 e = next_e;
 
-                // The words four quartets on take this slot. They are built
-                // from this quartet and the three after it, all still here.
                 if quartet < 16 {
                     w[now] = vsha1su1q_u32(vsha1su0q_u32(w[now], w[(quartet + 1) % 4], w[(quartet + 2) % 4]), w[(quartet + 3) % 4]);
                 }

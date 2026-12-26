@@ -201,9 +201,6 @@ impl VolumeSink {
             }
         }
 
-        // An archive in one piece under the set's own name would be read in
-        // its place. It goes only now, when there is a whole set to stand
-        // for it.
         if self.base.is_file() {
             fs::remove_file(&self.base)?;
         }
@@ -236,8 +233,6 @@ impl VolumeSink {
     }
 }
 
-/// A set that was not finished is no archive, so the volumes written for it
-/// are taken away again. [`VolumeSink::finish`] leaves none to take.
 impl Drop for VolumeSink {
     fn drop(&mut self) {
         self.open = None;

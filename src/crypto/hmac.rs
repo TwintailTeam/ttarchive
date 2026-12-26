@@ -1,10 +1,6 @@
 use crate::crypto::Wipe;
 use crate::crypto::sha1::{self, BLOCK_LEN, DIGEST_LEN, Sha1};
 
-/// HMAC-SHA1, holding the hash state after each of its two key pads.
-///
-/// The pads are a block each and the same for every message under one key,
-/// so both are hashed once here and every message starts from the result.
 #[derive(Clone)]
 pub struct HmacSha1 {
     inner: Sha1,
@@ -15,7 +11,7 @@ impl HmacSha1 {
     pub fn new(key: &[u8]) -> Self {
         let mut padded = [0u8; BLOCK_LEN];
         if key.len() > BLOCK_LEN {
-            padded[..DIGEST_LEN].copy_from_slice(&crate::crypto::sha1::digest(key));
+            padded[..DIGEST_LEN].copy_from_slice(&sha1::digest(key));
         } else {
             padded[..key.len()].copy_from_slice(key);
         }
@@ -49,8 +45,6 @@ impl HmacSha1 {
     }
 }
 
-/// The two hash states are what the key is used through; anyone holding
-/// them can compute tags under it.
 impl Drop for HmacSha1 {
     fn drop(&mut self) {
         self.inner.wipe();
@@ -64,8 +58,6 @@ pub fn hmac_sha1(key: &[u8], message: &[u8]) -> [u8; DIGEST_LEN] {
     h.finish()
 }
 
-/// A block holding one SHA-1 digest and the padding that ends a message of
-/// one key pad and that digest: a one bit, zeros, and 672 as the bit length.
 fn digest_block() -> [u8; BLOCK_LEN] {
     let mut block = [0u8; BLOCK_LEN];
     block[DIGEST_LEN] = 0x80;
@@ -83,10 +75,6 @@ pub fn pbkdf2_sha1(password: &[u8], salt: &[u8], iterations: u32, out: &mut [u8]
         mac.update(&((block_index as u32) + 1).to_be_bytes());
         let first = mac.finish();
 
-        // Every round after the first is HMAC of one 20-byte digest. Under
-        // each pad that is a single compression of a block whose padding
-        // never changes, starting from the state the pad left. So a round is
-        // two compressions, with nothing rebuilt but the 20 bytes.
         let mut block = digest_block();
         block[..DIGEST_LEN].copy_from_slice(&first);
 

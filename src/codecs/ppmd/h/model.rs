@@ -1,6 +1,7 @@
-use std::io::Read;
+use std::io::{Read, Write};
 
-use crate::codecs::ppmd::h::range::RangeDecoder;
+use crate::codecs::ppmd::h::range::{RangeDecoder, RangeEncoder};
+use crate::utils::error::Error;
 
 const UNIT_SIZE: u32 = 12;
 const INDEXES: usize = 4 + 4 + 4 + (128 + 3 - 4 - 8 - 12) / 4;
@@ -46,8 +47,8 @@ impl See {
     }
 }
 
-pub(crate) struct Ppmd7<R> {
-    rc: RangeDecoder<R>,
+pub(crate) struct Ppmd7<C> {
+    rc: C,
 
     base: Vec<u8>,
     size: u32,
@@ -84,8 +85,8 @@ pub(crate) struct Ppmd7<R> {
     bin_summ: [[u16; 64]; 128],
 }
 
-impl<R: Read> Ppmd7<R> {
-    pub(crate) fn new(inner: R, mem_size: u32, max_order: u32) -> crate::Result<Self> {
+impl<C> Ppmd7<C> {
+    pub(crate) fn build(rc: C, mem_size: u32, max_order: u32) -> crate::Result<Self> {
         let align_offset = 4 - (mem_size & 3);
 
         let mut indx2units = [0u8; INDEXES];
@@ -124,7 +125,7 @@ impl<R: Read> Ppmd7<R> {
         let mut hb2flag = [0u8; 256];
         hb2flag[0x40..].fill(8);
 
-        let mut model = Ppmd7 { rc: RangeDecoder::new(inner)?, base: crate::utils::limits::zeroed((align_offset + mem_size) as usize + UNIT_SIZE as usize)?, size: mem_size, align_offset, min_context: 0, max_context: 0, found_state: 0, order_fall: 0, init_esc: 0, prev_success: 0, max_order, hi_bits_flag: 0, run_length: 0, init_rl: 0, glue_count: 0, lo_unit: 0, hi_unit: 0, text: 0, units_start: 0, indx2units, units2indx, free_list: [0; INDEXES], ns2bs_indx, ns2indx, hb2flag, dummy_see: See::default(), see: [[See::default(); 16]; 25], bin_summ: [[0u16; 64]; 128] };
+        let mut model = Ppmd7 { rc, base: crate::utils::limits::zeroed((align_offset + mem_size) as usize + UNIT_SIZE as usize)?, size: mem_size, align_offset, min_context: 0, max_context: 0, found_state: 0, order_fall: 0, init_esc: 0, prev_success: 0, max_order, hi_bits_flag: 0, run_length: 0, init_rl: 0, glue_count: 0, lo_unit: 0, hi_unit: 0, text: 0, units_start: 0, indx2units, units2indx, free_list: [0; INDEXES], ns2bs_indx, ns2indx, hb2flag, dummy_see: See::default(), see: [[See::default(); 16]; 25], bin_summ: [[0u16; 64]; 128] };
 
         model.restart();
         Ok(model)
@@ -175,7 +176,6 @@ impl<R: Read> Ppmd7<R> {
     #[inline]
     fn set_successor(&mut self, s: u32, v: u32) { self.set_u32(s + 2, v); }
 
-    /// The state for `sym` among the `count` that start at `stats`.
     #[inline]
     fn find_state(&self, stats: u32, count: u32, sym: u8) -> Option<u32> {
         let states = &self.base[stats as usize..stats as usize + count as usize * 6];
@@ -421,7 +421,7 @@ impl<R: Read> Ppmd7<R> {
 
         for (i, row) in self.see.iter_mut().enumerate() {
             for slot in row {
-                *slot = See { summ: (((5 * i as u32 + 10) << (PERIOD_BITS - 4)) as u16), shift: (PERIOD_BITS - 4) as u8, count: 4 };
+                *slot = See { summ: ((5 * i as u32 + 10) << (PERIOD_BITS - 4)) as u16, shift: (PERIOD_BITS - 4) as u8, count: 4 };
             }
         }
 
@@ -526,9 +526,6 @@ impl<R: Read> Ppmd7<R> {
             } else {
                 let mut s = self.stats(c);
                 if self.sym(s) != f_symbol {
-                    // A context holds every symbol of the longer ones built
-                    // on it, so the symbol is there. A model in which it is
-                    // not has lost its way and starts over.
                     let Some(found) = self.find_state(s, self.num_stats(c), f_symbol) else {
                         self.restart();
                         return;
@@ -847,6 +844,10 @@ impl<R: Read> Ppmd7<R> {
         let column = self.prev_success as usize + self.ns2bs_indx[self.num_stats(self.suffix(mc)) as usize - 1] as usize + self.hi_bits_flag as usize + 2 * self.hb2flag[self.sym(one) as usize] as usize + ((self.run_length >> 26) & 0x20) as usize;
         (row, column)
     }
+}
+
+impl<R: Read> Ppmd7<RangeDecoder<R>> {
+    pub(crate) fn new(inner: R, mem_size: u32, max_order: u32) -> crate::Result<Self> { Self::build(RangeDecoder::new(inner)?, mem_size, max_order) }
 
     pub(crate) fn is_finished(&self) -> bool { self.rc.is_finished() }
 
@@ -857,9 +858,6 @@ impl<R: Read> Ppmd7<R> {
     pub(crate) fn at_end(&mut self) -> std::io::Result<bool> { self.rc.at_end() }
 
     pub(crate) fn decode_symbol(&mut self) -> i32 {
-        // Which symbols have not been ruled out yet, 0xFF for each that has
-        // not. Only a symbol the context could not code needs it, so it is
-        // not set up until then.
         let mut char_mask;
 
         let mc = self.min_context;
@@ -872,8 +870,6 @@ impl<R: Read> Ppmd7<R> {
             let count = self.rc.threshold(summ_freq);
             let hi_cnt = count;
 
-            // One slice over the context's states, so the search below is
-            // checked against the arena once and not once a field.
             let states = &self.base[stats as usize..stats as usize + ns as usize * 6];
 
             let first = states[1] as u32;
@@ -959,17 +955,10 @@ impl<R: Read> Ppmd7<R> {
                 return SYM_ERROR;
             };
 
-            // Add up the symbols still open, without a branch on which they
-            // are: the mask is all ones for an open symbol and zero for one
-            // already ruled out.
             let stats = self.stats(mc) as usize;
             let mut len = ns as usize * 6;
             let (mut hi_cnt, open) = open_states(&self.base[stats..stats + len], &char_mask);
 
-            // A context holds every symbol of the longer contexts that led
-            // here, so the open ones are exactly those it has beyond them.
-            // Should that ever not hold, the first of them are taken, as the
-            // decoder always has.
             if open != wanted {
                 if open < wanted {
                     return SYM_ERROR;
@@ -1014,9 +1003,179 @@ impl<R: Read> Ppmd7<R> {
     }
 }
 
-/// The summed frequency of the states whose symbols are still open, and how
-/// many of them there are. Two states a turn: this loop is most of the work
-/// of decoding a symbol its context did not expect.
+impl<W: Write> Ppmd7<RangeEncoder<W>> {
+    pub(crate) fn new(inner: W, mem_size: u32, max_order: u32) -> crate::Result<Self> { Self::build(RangeEncoder::new(inner), mem_size, max_order) }
+
+    pub(crate) fn finish(&mut self) -> std::io::Result<()> { self.rc.finish() }
+
+    pub(crate) fn into_inner(self) -> W { self.rc.into_inner() }
+
+    pub(crate) fn encode_symbol(&mut self, sym: u8) -> std::io::Result<()> {
+        let mut char_mask;
+
+        let mc = self.min_context;
+        let ns = self.num_stats(mc);
+
+        if ns != 1 {
+            let stats = self.stats(mc);
+            let summ_freq = self.summ_freq(mc);
+            let at = stats as usize;
+            let len = ns as usize * 6;
+
+            if self.base[at] == sym {
+                let freq = self.base[at + 1] as u32;
+                self.rc.encode(0, freq, summ_freq)?;
+                self.found_state = stats;
+                self.update1_0();
+                return Ok(());
+            }
+
+            self.prev_success = 0;
+
+            let (index, total) = seek(&self.base[at..at + len], sym);
+
+            if let Some(index) = index {
+                let (start, freq) = (total, self.base[at + index as usize * 6 + 1] as u32);
+                self.rc.encode(start, freq, summ_freq)?;
+                self.found_state = stats + index * 6;
+                self.update1();
+                return Ok(());
+            }
+
+            if total >= summ_freq {
+                return Err(Error::malformed("ppmd var. H context frequencies exceed their sum").into());
+            }
+            self.hi_bits_flag = self.hb2flag[self.sym(self.found_state) as usize] as u32;
+            self.rc.encode(total, summ_freq - total, summ_freq)?;
+
+            char_mask = [0xFFu8; 256];
+            for state in self.base[at..at + len].chunks_exact(6) {
+                char_mask[state[0] as usize] = 0;
+            }
+        } else {
+            let one = self.one_state(mc);
+            let (row, column) = self.bin_summ_index();
+            let pr = self.bin_summ[row][column] as u32;
+            let mean = mean(pr);
+
+            if self.sym(one) == sym {
+                self.rc.encode_bit_0(pr)?;
+                self.bin_summ[row][column] = (pr + (1 << INT_BITS) - mean) as u16;
+                self.found_state = one;
+                self.update_bin();
+                return Ok(());
+            }
+
+            self.rc.encode_bit_1(pr)?;
+            let updated = pr - mean;
+            self.bin_summ[row][column] = updated as u16;
+            self.init_esc = EXP_ESCAPE[(updated >> 10) as usize] as u32;
+
+            char_mask = [0xFFu8; 256];
+            char_mask[self.sym(one) as usize] = 0;
+            self.prev_success = 0;
+        }
+
+        loop {
+            let mut mc = self.min_context;
+            let num_masked = self.num_stats(mc);
+
+            loop {
+                self.order_fall += 1;
+                let suffix = self.suffix(mc);
+                if suffix == 0 {
+                    return Err(Error::malformed("ppmd var. H encoder found no context holding its symbol").into());
+                }
+                mc = suffix;
+                if self.num_stats(mc) != num_masked {
+                    break;
+                }
+            }
+            self.min_context = mc;
+
+            let ns = self.num_stats(mc);
+            let Some(wanted) = ns.checked_sub(num_masked).filter(|wanted| *wanted > 0) else {
+                return Err(Error::malformed("ppmd var. H encoder reached a context with nothing left to code").into());
+            };
+
+            let stats = self.stats(mc) as usize;
+            let mut len = ns as usize * 6;
+            let (mut hi_cnt, open) = open_states(&self.base[stats..stats + len], &char_mask);
+
+            if open != wanted {
+                if open < wanted {
+                    return Err(Error::malformed("ppmd var. H encoder sees fewer open states than its context counts").into());
+                }
+                (hi_cnt, len) = first_open(&self.base[stats..stats + len], &char_mask, wanted);
+            }
+
+            let (row, column, esc) = self.make_esc_freq(num_masked);
+            let freq_sum = esc + hi_cnt;
+
+            let found = if char_mask[sym as usize] == 0 { None } else { seek(&self.base[stats..stats + len], sym).0 };
+
+            if let Some(index) = found {
+                let place = stats + index as usize * 6;
+                let (start, _) = open_states(&self.base[stats..place], &char_mask);
+                let freq = self.base[place + 1] as u32;
+                self.rc.encode(start, freq, freq_sum)?;
+                self.see_update(row, column);
+                self.found_state = stats as u32 + index * 6;
+                self.update2();
+                return Ok(());
+            }
+
+            self.rc.encode(hi_cnt, freq_sum - hi_cnt, freq_sum)?;
+            self.see_add(row, column, freq_sum);
+
+            for state in self.base[stats..stats + len].chunks_exact(6) {
+                char_mask[state[0] as usize] = 0;
+            }
+        }
+    }
+}
+
+#[inline]
+fn seek(states: &[u8], sym: u8) -> (Option<u32>, u32) {
+    let mut sum = 0u32;
+    let mut index = 0u32;
+
+    let (blocks, rest) = states.as_chunks::<48>();
+    let mut left = rest;
+    for block in blocks {
+        let mut lanes = [0u16; 8];
+        for (lane, slot) in lanes.iter_mut().enumerate() {
+            let at = lane * 2;
+            let word = |from: usize| u16::from_le_bytes([block[from + at], block[from + at + 1]]);
+            *slot = (word(0) & FOLD[0][lane]) | (word(16) & FOLD[1][lane]) | (word(32) & FOLD[2][lane]);
+        }
+
+        let mut hits = 0u16;
+        let mut total = 0u16;
+        for lane in lanes {
+            hits |= u16::from(lane & 0xFF == sym as u16);
+            total += lane >> 8;
+        }
+        if hits != 0 {
+            left = block;
+            break;
+        }
+        sum += total as u32;
+        index += 8;
+    }
+
+    for state in left.chunks_exact(6) {
+        if state[0] == sym {
+            return (Some(index), sum);
+        }
+        sum += state[1] as u32;
+        index += 1;
+    }
+    (None, sum)
+}
+
+const FOLD: [[u16; 8]; 3] = [[!0, 0, 0, !0, 0, 0, !0, 0], [0, !0, 0, 0, !0, 0, 0, !0], [0, 0, !0, 0, 0, !0, 0, 0]];
+
 #[inline]
 fn open_states(states: &[u8], char_mask: &[u8; 256]) -> (u32, u32) {
     let mut hi_cnt = 0u32;
@@ -1038,8 +1197,6 @@ fn open_states(states: &[u8], char_mask: &[u8; 256]) -> (u32, u32) {
     (hi_cnt, masks / 0xFF)
 }
 
-/// The summed frequency of the first `wanted` open states, and how many
-/// bytes of `states` hold them.
 #[cold]
 fn first_open(states: &[u8], char_mask: &[u8; 256], wanted: u32) -> (u32, usize) {
     let mut hi_cnt = 0u32;

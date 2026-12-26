@@ -1,5 +1,3 @@
-// Alone in its file: it reads the process's peak memory, which any other
-// test running beside it would raise. Only Linux says what that peak was.
 #![cfg(target_os = "linux")]
 
 mod common;
@@ -13,7 +11,6 @@ use ttarchive::sevenz::writer::{Item, Options, Packing, SevenZWriter};
 
 fn item(name: &str) -> Item { Item { name: name.into(), mtime: Some(1_700_000_000), mtime_nanos: 0, attributes: Some(0x20) } }
 
-/// Noise that is made as it is read, so the test never holds what it writes.
 struct Noise {
     left: u64,
     state: u32,
@@ -40,8 +37,6 @@ fn writing_a_folder_far_larger_than_any_buffer_does_not_hold_it() {
     let dir = TempDir::new("sz-stream-memory");
     let size = 96u64 << 20;
 
-    // Noise does not pack, so every byte that goes in comes out, and a writer
-    // that kept the folder until it was closed would be holding all of it.
     for (label, packing, password) in [("stored", Packing::Copy, None), ("stored and encrypted", Packing::Copy, Some("pw")), ("deflate and encrypted", Packing::Deflate, Some("pw"))] {
         let path = dir.join("big.7z");
         let before = peak_kib();

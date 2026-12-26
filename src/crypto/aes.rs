@@ -3,15 +3,11 @@ use crate::crypto::aes_ct::{self, BATCH_BYTES};
 
 pub const BLOCK_SIZE: usize = 16;
 
-/// The round constants of the key schedule: successive powers of two in the
-/// field, indexed by round, which is no secret.
 const RCON: [u8; 11] = [0x00, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36];
 
 #[inline]
 const fn xtime(b: u8) -> u8 { (b << 1) ^ (((b >> 7) & 1) * 0x1b) }
 
-/// Multiply a key byte by a small constant in the field. The loop and its
-/// branch follow the constant, never the byte.
 #[inline]
 const fn mul(a: u8, b: u8) -> u8 {
     let (mut a, mut b, mut product) = (a, b, 0u8);
@@ -59,9 +55,6 @@ impl KeySize {
     }
 }
 
-/// Apply `cipher` to each whole block of `data`, a batch at a time. A last
-/// batch that is short is padded out, worked on, and only its real blocks
-/// copied back.
 fn in_batches(data: &mut [u8], cipher: impl Fn(&mut [u8; BATCH_BYTES])) {
     debug_assert_eq!(data.len() % BLOCK_SIZE, 0);
 
@@ -78,18 +71,12 @@ fn in_batches(data: &mut [u8], cipher: impl Fn(&mut [u8; BATCH_BYTES])) {
     }
 }
 
-/// AES encryption under one key.
-///
-/// Uses the CPU's AES instructions where it has them. Where it has none,
-/// the cipher is computed without tables, in time that does not depend on
-/// the key or the data.
 pub struct Aes {
     round_keys: Box<[u8; 240]>,
     rounds: usize,
     sliced: Box<aes_ct::Schedule>,
 }
 
-/// The round keys are the key, spread out. The bit-sliced copy wipes itself.
 impl Drop for Aes {
     fn drop(&mut self) { self.round_keys.wipe(); }
 }
@@ -101,9 +88,6 @@ impl Aes {
         let nk = key.len() / 4;
         let total_words = 4 * (rounds + 1);
 
-        // The schedule is built where it will stay. A struct that held it
-        // inline would leave a copy behind every time it was moved, and only
-        // the last of those would ever be wiped.
         let mut round_keys = Box::new([0u8; 240]);
         round_keys[..key.len()].copy_from_slice(key);
 
@@ -123,8 +107,6 @@ impl Aes {
             }
         }
 
-        // Nearly a kilobyte, and unused where the CPU does the work, so it
-        // is kept out of line.
         let sliced = aes_ct::Schedule::boxed(&round_keys, rounds);
         Some(Aes { round_keys, rounds, sliced })
     }
@@ -133,7 +115,6 @@ impl Aes {
 
     pub fn round_key_bytes(&self) -> &[u8; 240] { &self.round_keys }
 
-    /// Encrypt one block, with the CPU's AES instructions where it has them.
     pub fn encrypt_block(&self, block: &mut [u8; BLOCK_SIZE]) {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
         if crate::crypto::aes_ni::available() {
@@ -143,18 +124,11 @@ impl Aes {
         self.encrypt_block_portable(block);
     }
 
-    /// Encrypt one block without the CPU's AES instructions, whether or not
-    /// it has them. This is what runs where there are none, and what the
-    /// hardware paths are checked against.
     pub fn encrypt_block_portable(&self, block: &mut [u8; BLOCK_SIZE]) { self.encrypt_blocks_portable(block) }
 
-    /// Encrypt whole blocks, each on its own, without the CPU's AES
-    /// instructions. The portable code works on four blocks at once, so
-    /// several blocks in one call cost little more than one.
     pub fn encrypt_blocks_portable(&self, data: &mut [u8]) { in_batches(data, |batch| self.sliced.encrypt(batch)) }
 }
 
-/// AES decryption under one key. See [`Aes`].
 pub struct AesDecrypt {
     round_keys: Box<[u8; 240]>,
     rounds: usize,
@@ -186,13 +160,8 @@ impl AesDecrypt {
 
     pub fn rounds(&self) -> usize { self.rounds }
 
-    /// The schedule of the equivalent inverse cipher: the encryption keys
-    /// with every round but the first and last passed through InvMixColumns.
-    /// It is what the CPU's decryption instructions want; the portable code
-    /// runs the plain inverse cipher off the encryption keys.
     pub fn round_key_bytes(&self) -> &[u8; 240] { &self.round_keys }
 
-    /// Decrypt one block, with the CPU's AES instructions where it has them.
     pub fn decrypt_block(&self, block: &mut [u8; BLOCK_SIZE]) {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
         if crate::crypto::aes_ni::available() {
@@ -202,11 +171,8 @@ impl AesDecrypt {
         self.decrypt_block_portable(block);
     }
 
-    /// Decrypt one block without the CPU's AES instructions.
     pub fn decrypt_block_portable(&self, block: &mut [u8; BLOCK_SIZE]) { self.decrypt_blocks_portable(block) }
 
-    /// Decrypt whole blocks, each on its own, without the CPU's AES
-    /// instructions.
     pub fn decrypt_blocks_portable(&self, data: &mut [u8]) { in_batches(data, |batch| self.sliced.decrypt(batch)) }
 }
 
@@ -229,7 +195,6 @@ enum Backend {
     Hardware(crate::crypto::aes_ni::AesNi),
 }
 
-/// Keystream not yet used is as secret as the data it will cover.
 impl Drop for AesCtr {
     fn drop(&mut self) { self.keystream.wipe(); }
 }
@@ -244,8 +209,6 @@ impl AesCtr {
         Self::portable(key)
     }
 
-    /// Counter mode without the CPU's AES instructions, whether or not it
-    /// has them.
     pub fn portable(key: &[u8]) -> Option<Self> { Some(AesCtr { backend: Backend::Software(Aes::new(key)?), counter: 1, keystream: [0u8; BLOCK_SIZE], used: BLOCK_SIZE }) }
 
     pub fn is_hardware_accelerated(&self) -> bool {
@@ -353,7 +316,6 @@ impl CbcDecrypt {
         Self::portable(key, iv)
     }
 
-    /// CBC decryption without the CPU's AES instructions.
     pub fn portable(key: &[u8], iv: [u8; BLOCK_SIZE]) -> Option<Self> { Some(CbcDecrypt { backend: CbcBackend::Software(AesDecrypt::new(key)?), chain: iv }) }
 
     pub fn is_hardware_accelerated(&self) -> bool {
@@ -371,9 +333,6 @@ impl CbcDecrypt {
             #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
             CbcBackend::Hardware(cipher) => cipher.cbc(&mut self.chain, data),
             CbcBackend::Software(cipher) => {
-                // Decryption of one block does not wait on the one before,
-                // only the mask applied afterwards does, so a batch is
-                // decrypted together and then masked with its ciphertext.
                 for chunk in data.chunks_mut(BATCH_BYTES) {
                     let mut masks = [0u8; BLOCK_SIZE + BATCH_BYTES];
                     masks[..BLOCK_SIZE].copy_from_slice(&self.chain);
@@ -390,11 +349,6 @@ impl CbcDecrypt {
     }
 }
 
-/// AES in CBC mode, encrypting whole blocks in place.
-///
-/// Each block is chained to the one before, so encryption cannot be spread
-/// over several blocks at once the way decryption can. The state carries
-/// from one call to the next, so data may be fed in pieces of whole blocks.
 pub struct CbcEncrypt {
     backend: CbcEncryptBackend,
     chain: [u8; BLOCK_SIZE],
@@ -416,7 +370,6 @@ impl CbcEncrypt {
         Self::portable(key, iv)
     }
 
-    /// CBC encryption without the CPU's AES instructions.
     pub fn portable(key: &[u8], iv: [u8; BLOCK_SIZE]) -> Option<Self> { Some(CbcEncrypt { backend: CbcEncryptBackend::Software(Aes::new(key)?), chain: iv }) }
 
     pub fn is_hardware_accelerated(&self) -> bool {
@@ -427,7 +380,6 @@ impl CbcEncrypt {
         }
     }
 
-    /// Encrypt `data`, which must be whole blocks, where it lies.
     pub fn apply(&mut self, data: &mut [u8]) {
         debug_assert_eq!(data.len() % BLOCK_SIZE, 0);
 

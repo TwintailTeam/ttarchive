@@ -49,7 +49,7 @@ impl Entry {
     /// Owning group id, when the archive recorded one.
     pub fn gid(&self) -> Option<u32> { self.meta.gid }
 
-    /// Owning user name, when the archive recorded one. Tar only.
+    /// Owning username, when the archive recorded one. Tar only.
     pub fn user(&self) -> Option<&str> { self.meta.user.as_deref() }
 
     /// Owning group name, when the archive recorded one. Tar only.
@@ -196,7 +196,7 @@ pub struct TarDetail {
     /// Link target for a symlink or hard link, empty otherwise.
     pub linkname: String,
 
-    /// Owning user name, when the archive recorded one.
+    /// Owning username, when the archive recorded one.
     pub uname: String,
 
     /// Owning group name, when the archive recorded one.

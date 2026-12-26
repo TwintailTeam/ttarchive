@@ -28,10 +28,6 @@ pub(crate) fn for_each<S: Send, I: Fn() -> Result<S> + Sync, F: Fn(&mut S, usize
         failed.store(true, Ordering::Release);
     };
 
-    // A worker that panics must not take the caller down with it, nor leave
-    // the others working on a result nobody will get. Dropping this on the
-    // way out of a panic tells the rest to stop; joining each handle keeps
-    // the scope from passing the panic on.
     struct Alarm<'a>(&'a AtomicBool);
     impl Drop for Alarm<'_> {
         fn drop(&mut self) {

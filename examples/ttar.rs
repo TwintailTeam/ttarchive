@@ -25,7 +25,7 @@ any command:
 
 create:
   --level <level>            store, fast, default or best
-  --method <method>          store, deflate or bzip2 (per entry; zip and 7z)
+  --method <method>          store, deflate, bzip2 or ppmd (per entry; zip and 7z)
   --encryption <scheme>      aes256, aes192, aes128 or zipcrypto
   --sparse                   store runs of zeros as holes (tar only)
   --volume-size <bytes>      split into volumes of at most this size
@@ -191,7 +191,7 @@ fn create_options(args: &Args) -> Result<CreateOptions, Failure> {
     if let Some(level) = args.choice("--level", &[("store", Level::None), ("none", Level::None), ("fast", Level::Fast), ("default", Level::Default), ("best", Level::Best)])? {
         options.level = level;
     }
-    options.method = args.choice("--method", &[("store", Method::Store), ("deflate", Method::Deflate), ("bzip2", Method::Bzip2), ("bz2", Method::Bzip2)])?;
+    options.method = args.choice("--method", &[("store", Method::Store), ("deflate", Method::Deflate), ("bzip2", Method::Bzip2), ("bz2", Method::Bzip2), ("ppmd", Method::Ppmd)])?;
     if let Some(scheme) = args.choice("--encryption", &[("aes256", EncryptionMethod::Aes256), ("aes192", EncryptionMethod::Aes192), ("aes128", EncryptionMethod::Aes128), ("zipcrypto", EncryptionMethod::ZipCrypto)])? {
         options.encryption = scheme;
     }

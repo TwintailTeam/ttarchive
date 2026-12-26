@@ -23,8 +23,6 @@ fn streamed(packed: &[u8], step: usize) -> ttarchive::Result<Vec<u8>> {
     }
 }
 
-/// Runs both ways of decoding and requires them to agree, then hands back
-/// what they said.
 fn decoded(what: &str, packed: &[u8]) -> ttarchive::Result<Vec<u8>> {
     let one_shot = lzip::decompress(packed, 0);
     let reader = streamed(packed, 97);

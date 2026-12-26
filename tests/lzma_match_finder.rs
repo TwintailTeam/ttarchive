@@ -202,9 +202,6 @@ fn xz_tool_size(data: &[u8], preset: &str) -> Option<usize> {
 
 #[test]
 fn a_repeat_far_back_in_an_input_that_is_not_a_power_of_two_long_is_found() {
-    // Noise, then the start of it again. Nothing but that one long match can
-    // make the output smaller than the noise, and it lies further back than
-    // the largest power of two below the input's length.
     for (far, again) in [(5usize << 19, 1usize << 19), ((1 << 21) + 1, 300_000), (3 << 20, 1 << 20)] {
         let mut data = noise(far, 7);
         let head = data[..again].to_vec();

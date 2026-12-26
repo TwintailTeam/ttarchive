@@ -10,11 +10,8 @@ const HASH_BYTES: usize = 4;
 const SHORT_HASH_BITS: u32 = 15;
 const NIL: i32 = -1;
 
-/// A match of the minimum length this far back costs more than its literals.
 const TOO_FAR: usize = 4096;
 
-/// Where stream positions stop fitting an `i32` comfortably, and the tables
-/// are rebuilt from the window to start counting again.
 const REBASE_AT: usize = 1 << 30;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,28 +40,18 @@ impl Config {
     }
 }
 
-/// Finds matches by hash chain, across calls as well as within one.
-///
-/// Every position is known by its place in the stream rather than in the
-/// slice it arrived in, so a caller may hand over the stream in pieces, each
-/// with the window before it still in front, and matches reach back across
-/// the joins.
 pub(crate) struct MatchFinder {
     head: Vec<i32>,
     prev: Vec<i32>,
 
-    /// The last position at which each three-byte sequence was seen. Empty,
-    /// with `short_bits` zero, at the level that does not look for them.
     short: Vec<i32>,
     config: Config,
     hash_bits: u32,
     short_bits: u32,
     mask: usize,
 
-    /// The stream position of the next byte to be tokenized.
     next: usize,
 
-    /// The first stream position not yet entered in the hash table.
     hashed: usize,
 }
 
@@ -76,8 +63,6 @@ impl MatchFinder {
         MatchFinder::sized(level, HASH_BITS, MAX_DISTANCE)
     }
 
-    /// A finder for a stream of `len` bytes in all, with smaller tables when
-    /// the stream is too short to fill the usual ones.
     pub(crate) fn for_input(level: Level, len: usize) -> Self {
         if level == Level::None {
             return MatchFinder::sized_placeholder();
@@ -110,10 +95,6 @@ impl MatchFinder {
         n
     }
 
-    /// The longest match for `data[pos..end]` that beats `min_len`, walking
-    /// the chain that starts at `candidate`.
-    ///
-    /// `offset` is what turns a place in `data` into a stream position.
     #[inline]
     fn find(&self, data: &[u8], pos: usize, end: usize, min_len: usize, mut candidate: i32, offset: isize) -> Option<(usize, usize)> {
         let limit = (end - pos).min(MAX_MATCH);
@@ -147,9 +128,6 @@ impl MatchFinder {
                 }
             }
 
-            // A chain only ever leads backwards. A link that does not was
-            // overwritten by a position one window later, and what it held is
-            // out of reach anyway.
             let older = self.prev[candidate as usize & self.mask];
             if older >= candidate {
                 break;
@@ -164,9 +142,6 @@ impl MatchFinder {
         Some((best_len, best_dist))
     }
 
-    /// Enter `pos` in both tables, and return what each held for it: the
-    /// head of the chain of positions that share its four bytes, and the last
-    /// position that shared its three.
     #[inline]
     fn insert(&mut self, data: &[u8], pos: usize, offset: isize) -> (i32, i32) {
         let key = u32::from_le_bytes(data[pos..pos + HASH_BYTES].try_into().unwrap());
@@ -183,8 +158,6 @@ impl MatchFinder {
         (previous, std::mem::replace(&mut self.short[slot], here))
     }
 
-    /// A match found by its first three bytes, close by. The chains are keyed
-    /// on four, so a match of the minimum length is beyond them.
     #[inline]
     fn find_short(&self, data: &[u8], pos: usize, end: usize, candidate: i32, offset: isize) -> Option<(usize, usize)> {
         let here = pos as isize + offset;
@@ -199,20 +172,12 @@ impl MatchFinder {
         Some((Self::match_length(data, cpos, pos, (end - pos).min(MAX_MATCH)), pos - cpos))
     }
 
-    /// Pass over `count` bytes without looking for matches in them.
-    ///
-    /// They are entered in the table by the next call that tokenizes, as far
-    /// as they are still within its window.
     pub(crate) fn skip(&mut self, count: usize) { self.next += count; }
 
-    /// Work out where `data[start]` sits in the stream, and enter whatever
-    /// lies before it that has not been entered yet.
     fn resume(&mut self, data: &[u8], start: usize, end: usize) -> isize {
         let window = self.prev.len();
 
         if self.next < start.min(window) {
-            // A fresh finder given history: the stream is taken to begin
-            // where the slice does.
             self.next = start;
         }
         if self.next + (end - start) >= REBASE_AT {
@@ -239,13 +204,6 @@ impl MatchFinder {
         offset
     }
 
-    /// Turn `data[start..]` into tokens, stopping at the first token boundary
-    /// at or past `stop`, and say where that was.
-    ///
-    /// `data[..start]` is the stream just before, as much of it as the caller
-    /// kept; matches reach into it. None runs past `end`, which is where the
-    /// caller's block ends, so a match may carry the position beyond `stop`
-    /// but never beyond `end`.
     pub(crate) fn tokenize(&mut self, data: &[u8], start: usize, stop: usize, end: usize, out: &mut Vec<Token>) -> usize {
         if self.config.max_chain == 0 {
             out.extend(data[start..stop].iter().map(|&b| Token::Literal(b)));
@@ -271,8 +229,6 @@ impl MatchFinder {
                 continue;
             };
 
-            // Before settling on a match, see whether starting one byte later
-            // finds a longer one, and keep asking for as long as it does.
             let mut probed = 0usize;
             while len < self.config.max_lazy && pos + 1 < hash_end {
                 let (next_candidate, _) = self.insert(data, pos + 1, offset);
@@ -306,9 +262,6 @@ impl MatchFinder {
             pos = match_end;
         }
 
-        // When nothing here could be hashed, `hashed` stays where the
-        // catching up left it, short of `start` perhaps, and the next call
-        // takes it from there. Nothing is ever entered twice.
         self.next = (pos as isize + offset) as usize;
         if hash_end > start {
             self.hashed = (pos.min(hash_end) as isize + offset) as usize;

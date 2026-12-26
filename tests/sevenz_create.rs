@@ -83,7 +83,7 @@ fn every_writable_method_becomes_a_real_7z_coder() {
     let dir = TempDir::new("sz-api-methods");
     let source = tree(&dir);
 
-    for method in [Method::Store, Method::Deflate, Method::Bzip2] {
+    for method in [Method::Store, Method::Deflate, Method::Bzip2, Method::Ppmd] {
         let archive = dir.join(format!("m{}.7z", method.code()));
         Archive::new(&archive).set_method(method).create_from([&source]).unwrap_or_else(|e| panic!("{method:?}: {e}"));
 
@@ -98,7 +98,7 @@ fn a_decode_only_method_is_refused_for_7z_too() {
     let dir = TempDir::new("sz-api-decode-only");
     let source = tree(&dir);
 
-    for method in [Method::Lzma, Method::Xz, Method::Zstd, Method::Ppmd] {
+    for method in [Method::Lzma, Method::Xz, Method::Zstd] {
         let archive = dir.join("x.7z");
         let err = Archive::new(&archive).set_method(method).create_from([&source]).err().unwrap_or_else(|| panic!("{method:?} should be refused"));
         assert!(err.is_unsupported(), "{method:?} gave {err}");
@@ -243,7 +243,7 @@ fn the_cli_accepts_what_the_pipeline_writes() {
     let dir = TempDir::new("sz-api-cli");
     let source = tree(&dir);
 
-    for (name, level, method) in [("lzma2.7z", Level::Default, None), ("store.7z", Level::None, None), ("deflate.7z", Level::Default, Some(Method::Deflate)), ("bzip2.7z", Level::Default, Some(Method::Bzip2))] {
+    for (name, level, method) in [("lzma2.7z", Level::Default, None), ("store.7z", Level::None, None), ("deflate.7z", Level::Default, Some(Method::Deflate)), ("bzip2.7z", Level::Default, Some(Method::Bzip2)), ("ppmd.7z", Level::Default, Some(Method::Ppmd))] {
         let mut archive = Archive::new(dir.join(name)).set_level(level);
         if let Some(method) = method {
             archive = archive.set_method(method);

@@ -1,6 +1,8 @@
+use std::collections::VecDeque;
 use std::io::{self, Read};
 
 use crate::codecs::bzip2::crc::{self, Crc};
+use crate::codecs::lzma::lzma2::Crew;
 use crate::utils::error::{Error, Result};
 
 pub(crate) const BLOCK_MAGIC: u64 = 0x3141_5926_5359;
@@ -9,18 +11,22 @@ pub(crate) const STREAM_MAGIC: u64 = 0x1772_4538_5090;
 const MAX_CODE_LEN: usize = 23;
 const GROUP_SIZE: usize = 50;
 const MAX_BLOCK: usize = 9 * 100_000;
+const BLOCKS_AT_ONCE: usize = 4;
+const BLOCK_AHEAD_BYTES: u64 = (MAX_BLOCK * 4 + MAX_BLOCK * 256 / 5) as u64;
 
 const RUN_A: u16 = 0;
 const RUN_B: u16 = 1;
 
 const IN_BUF: usize = 64 * 1024;
 
-/// The gaps between the bytes that bzip2 0.9.0 flipped a bit in when a block
-/// sorted too slowly. Later versions never set the flag, but still honour it.
-const RANDOM_GAPS: [u16; 512] = [619, 720, 127, 481, 931, 816, 813, 233, 566, 247, 985, 724, 205, 454, 863, 491, 741, 242, 949, 214, 733, 859, 335, 708, 621, 574, 73, 654, 730, 472, 419, 436, 278, 496, 867, 210, 399, 680, 480, 51, 878, 465, 811, 169, 869, 675, 611, 697, 867, 561, 862, 687, 507, 283, 482, 129, 807, 591, 733, 623, 150, 238, 59, 379, 684, 877, 625, 169, 643, 105, 170, 607, 520, 932, 727, 476, 693, 425, 174, 647, 73, 122, 335, 530, 442, 853, 695, 249, 445, 515, 909, 545, 703, 919, 874, 474, 882, 500, 594, 612, 641, 801, 220, 162, 819, 984, 589, 513, 495, 799, 161, 604, 958, 533, 221, 400, 386, 867, 600, 782, 382, 596, 414, 171, 516, 375, 682, 485, 911, 276, 98, 553, 163, 354, 666, 933, 424, 341, 533, 870, 227, 730, 475, 186, 263, 647, 537, 686, 600, 224, 469, 68, 770, 919, 190, 373, 294, 822, 808, 206, 184, 943, 795, 384, 383, 461, 404, 758, 839, 887, 715, 67, 618, 276, 204, 918, 873, 777, 604, 560, 951, 160, 578, 722, 79, 804, 96, 409, 713, 940, 652, 934, 970, 447, 318, 353, 859, 672, 112, 785, 645, 863, 803, 350, 139, 93, 354, 99, 820, 908, 609, 772, 154, 274, 580, 184, 79, 626, 630, 742, 653, 282, 762, 623, 680, 81, 927, 626, 789, 125, 411, 521, 938, 300, 821, 78, 343, 175, 128, 250, 170, 774, 972, 275, 999, 639, 495, 78, 352, 126, 857, 956, 358, 619, 580, 124, 737, 594, 701, 612, 669, 112, 134, 694, 363, 992, 809, 743, 168, 974, 944, 375, 748, 52, 600, 747, 642, 182, 862, 81, 344, 805, 988, 739, 511, 655, 814, 334, 249, 515, 897, 955, 664, 981, 649, 113, 974, 459, 893, 228, 433, 837, 553, 268, 926, 240, 102, 654, 459, 51, 686, 754, 806, 760, 493, 403, 415, 394, 687, 700, 946, 670, 656, 610, 738, 392, 760, 799, 887, 653, 978, 321, 576, 617, 626, 502, 894, 679, 243, 440, 680, 879, 194, 572, 640, 724, 926, 56, 204, 700, 707, 151, 457, 449, 797, 195, 791, 558, 945, 679, 297, 59, 87, 824, 713, 663, 412, 693, 342, 606, 134, 108, 571, 364, 631, 212, 174, 643, 304, 329, 343, 97, 430, 751, 497, 314, 983, 374, 822, 928, 140, 206, 73, 263, 980, 736, 876, 478, 430, 305, 170, 514, 364, 692, 829, 82, 855, 953, 676, 246, 369, 970, 294, 750, 807, 827, 150, 790, 288, 923, 804, 378, 215, 828, 592, 281, 565, 555, 710, 82, 896, 831, 547, 261, 524, 462, 293, 465, 502, 56, 661, 821, 976, 991, 658, 869, 905, 758, 745, 193, 768, 550, 608, 933, 378, 286, 215, 979, 792, 961, 61, 688, 793, 644, 986, 403, 106, 366, 905, 644, 372, 567, 466, 434, 645, 210, 389, 550, 919, 135, 780, 773, 635, 389, 707, 100, 626, 958, 165, 504, 920, 176, 193, 713, 857, 265, 203, 50, 668, 108, 645, 990, 626, 197, 510, 357, 358, 850, 858, 364, 936, 638];
+const RANDOM_GAPS: [u16; 512] = [
+    619, 720, 127, 481, 931, 816, 813, 233, 566, 247, 985, 724, 205, 454, 863, 491, 741, 242, 949, 214, 733, 859, 335, 708, 621, 574, 73, 654, 730, 472, 419, 436, 278, 496, 867, 210, 399, 680, 480, 51, 878, 465, 811, 169, 869, 675, 611, 697, 867, 561, 862, 687, 507, 283, 482, 129, 807, 591, 733, 623, 150, 238, 59, 379, 684, 877, 625, 169, 643, 105, 170, 607, 520, 932, 727, 476, 693, 425, 174, 647, 73, 122, 335, 530, 442, 853, 695, 249, 445, 515, 909, 545, 703, 919, 874, 474, 882, 500, 594, 612, 641, 801, 220, 162, 819, 984, 589, 513, 495, 799, 161, 604, 958, 533, 221, 400, 386, 867, 600, 782,
+    382, 596, 414, 171, 516, 375, 682, 485, 911, 276, 98, 553, 163, 354, 666, 933, 424, 341, 533, 870, 227, 730, 475, 186, 263, 647, 537, 686, 600, 224, 469, 68, 770, 919, 190, 373, 294, 822, 808, 206, 184, 943, 795, 384, 383, 461, 404, 758, 839, 887, 715, 67, 618, 276, 204, 918, 873, 777, 604, 560, 951, 160, 578, 722, 79, 804, 96, 409, 713, 940, 652, 934, 970, 447, 318, 353, 859, 672, 112, 785, 645, 863, 803, 350, 139, 93, 354, 99, 820, 908, 609, 772, 154, 274, 580, 184, 79, 626, 630, 742, 653, 282, 762, 623, 680, 81, 927, 626, 789, 125, 411, 521, 938, 300, 821, 78, 343, 175, 128, 250, 170,
+    774, 972, 275, 999, 639, 495, 78, 352, 126, 857, 956, 358, 619, 580, 124, 737, 594, 701, 612, 669, 112, 134, 694, 363, 992, 809, 743, 168, 974, 944, 375, 748, 52, 600, 747, 642, 182, 862, 81, 344, 805, 988, 739, 511, 655, 814, 334, 249, 515, 897, 955, 664, 981, 649, 113, 974, 459, 893, 228, 433, 837, 553, 268, 926, 240, 102, 654, 459, 51, 686, 754, 806, 760, 493, 403, 415, 394, 687, 700, 946, 670, 656, 610, 738, 392, 760, 799, 887, 653, 978, 321, 576, 617, 626, 502, 894, 679, 243, 440, 680, 879, 194, 572, 640, 724, 926, 56, 204, 700, 707, 151, 457, 449, 797, 195, 791, 558, 945, 679, 297,
+    59, 87, 824, 713, 663, 412, 693, 342, 606, 134, 108, 571, 364, 631, 212, 174, 643, 304, 329, 343, 97, 430, 751, 497, 314, 983, 374, 822, 928, 140, 206, 73, 263, 980, 736, 876, 478, 430, 305, 170, 514, 364, 692, 829, 82, 855, 953, 676, 246, 369, 970, 294, 750, 807, 827, 150, 790, 288, 923, 804, 378, 215, 828, 592, 281, 565, 555, 710, 82, 896, 831, 547, 261, 524, 462, 293, 465, 502, 56, 661, 821, 976, 991, 658, 869, 905, 758, 745, 193, 768, 550, 608, 933, 378, 286, 215, 979, 792, 961, 61, 688, 793, 644, 986, 403, 106, 366, 905, 644, 372, 567, 466, 434, 645, 210, 389, 550, 919, 135, 780,
+    773, 635, 389, 707, 100, 626, 958, 165, 504, 920, 176, 193, 713, 857, 265, 203, 50, 668, 108, 645, 990, 626, 197, 510, 357, 358, 850, 858, 364, 936, 638,
+];
 
-/// Undo the randomisation of a block: the lowest bit of one byte in every few
-/// hundred was flipped before sorting, at gaps taken from the table in turn.
 fn derandomise(block: &mut [u8]) {
     let mut gaps = RANDOM_GAPS.iter().cycle();
     let mut at = 0usize;
@@ -202,11 +208,27 @@ pub struct Bzip2Reader<R> {
     started: bool,
     done: bool,
     failed: bool,
-    tt: Vec<u32>,
+    threads: usize,
+    crew: Option<Crew<Job>>,
+    pending: Option<Job>,
+    queue: VecDeque<Vec<u8>>,
+    held: Option<Error>,
 }
 
+struct Job {
+    tt: Vec<u32>,
+    length: usize,
+    orig_ptr: usize,
+    randomised: bool,
+    block_crc: u32,
+}
+
+pub(crate) fn readers_within(limit: crate::utils::limits::MemoryLimit, threads: usize) -> usize { (1..=threads.clamp(1, BLOCKS_AT_ONCE)).rev().find(|blocks| limit.allow(2 * *blocks as u64 * BLOCK_AHEAD_BYTES, "the bzip2 blocks held while others are decoded").is_ok()).unwrap_or(1) }
+
 impl<R: Read> Bzip2Reader<R> {
-    pub fn new(inner: R) -> Self { Bzip2Reader { reader: BitReader::new(inner), block_limit: MAX_BLOCK, out: Vec::new(), out_read: 0, stream_crc: 0, started: false, done: false, failed: false, tt: Vec::new() } }
+    pub fn new(inner: R) -> Self { Bzip2Reader { reader: BitReader::new(inner), block_limit: MAX_BLOCK, out: Vec::new(), out_read: 0, stream_crc: 0, started: false, done: false, failed: false, threads: 1, crew: None, pending: None, queue: VecDeque::new(), held: None } }
+
+    pub fn with_threads(inner: R, threads: usize) -> Self { Bzip2Reader { threads: threads.clamp(1, BLOCKS_AT_ONCE), ..Bzip2Reader::new(inner) } }
 
     fn read_stream_header(&mut self, first: u8) -> Result<()> {
         let z = self.reader.bits(8)?;
@@ -220,7 +242,6 @@ impl<R: Read> Bzip2Reader<R> {
             return Err(Error::malformed(format!("bzip2 block size digit must be 1-9, found {:?}", char::from_u32(level).unwrap_or('?'))));
         }
         self.block_limit = (level - b'0' as u32) as usize * 100_000;
-        self.tt = vec![0u32; self.block_limit];
         self.started = true;
         Ok(())
     }
@@ -236,10 +257,6 @@ impl<R: Read> Bzip2Reader<R> {
             }
         };
 
-        // Whatever follows a finished stream without starting another is not
-        // part of it. bzip2 itself reports "trailing garbage after EOF
-        // ignored" and keeps what it decoded, so a tarball padded or signed
-        // after the fact still extracts.
         self.stream_crc = 0;
         match self.read_stream_header(first) {
             Ok(()) => Ok(true),
@@ -248,7 +265,7 @@ impl<R: Read> Bzip2Reader<R> {
         }
     }
 
-    fn next_block(&mut self) -> Result<()> {
+    fn read_job(&mut self) -> Result<Option<Job>> {
         if !self.started {
             let first = self.reader.bits(8)? as u8;
             self.read_stream_header(first)?;
@@ -265,7 +282,7 @@ impl<R: Read> Bzip2Reader<R> {
                 )));
             }
             self.done = !self.start_next_stream()?;
-            return Ok(());
+            return Ok(None);
         }
         if magic != BLOCK_MAGIC {
             return Err(Error::malformed(format!("bad bzip2 block marker {magic:#014x}")));
@@ -282,32 +299,96 @@ impl<R: Read> Bzip2Reader<R> {
         let selectors = tables.1;
         let tables = tables.0;
 
-        let block_len = self.read_mtf_rle2(&tables, &selectors, &symbol_map, alpha_size)?;
+        let mut tt = vec![0u32; self.block_limit];
+        let block_len = self.read_mtf_rle2(&mut tt, &tables, &selectors, &symbol_map, alpha_size)?;
 
         if orig_ptr >= block_len {
             return Err(Error::malformed(format!("bzip2 BWT origin pointer {orig_ptr} is outside the {block_len} byte block")));
         }
 
-        let mut bwt = self.inverse_bwt(block_len, orig_ptr);
-        if randomised {
-            derandomise(&mut bwt);
-        }
-        let block = decode_rle1(&bwt)?;
-
-        // The block is checked before it is handed out: a caller that reads
-        // on after an error must not be given bytes that failed.
-        let mut crc = Crc::new();
-        crc.update(&block);
-        let found = crc.finish();
-        if found != block_crc {
-            return Err(Error::malformed(format!("bzip2 block checksum mismatch: expected {block_crc:#010x}, computed {found:#010x}")));
-        }
         self.stream_crc = crc::combine(self.stream_crc, block_crc);
 
-        self.out = block;
-        self.out_read = 0;
+        Ok(Some(Job { tt, length: block_len, orig_ptr, randomised, block_crc }))
+    }
 
-        Ok(())
+    fn next_block(&mut self) -> Result<()> {
+        loop {
+            if let Some(block) = self.queue.pop_front() {
+                self.out = block;
+                self.out_read = 0;
+                return Ok(());
+            }
+            if let Some(error) = self.held.take() {
+                return Err(error);
+            }
+            if self.done && self.pending.is_none() && self.crew.is_none() {
+                self.out = Vec::new();
+                self.out_read = 0;
+                return Ok(());
+            }
+
+            let mut ready = Vec::new();
+            let job = match self.read_job() {
+                Ok(job) => job,
+                Err(error) => {
+                    let mut first = None;
+                    if let Some(job) = self.pending.take() {
+                        match invert(job) {
+                            Ok(block) => ready.push(block),
+                            Err(failure) => first = Some(failure),
+                        }
+                    }
+                    if first.is_none()
+                        && let Some(crew) = self.crew.as_mut()
+                        && let Err(failure) = crew.wait(&mut ready)
+                    {
+                        first = Some(failure);
+                    }
+                    self.crew = None;
+                    self.held = Some(first.unwrap_or(error));
+                    self.queue.extend(ready);
+                    continue;
+                }
+            };
+
+            let outcome = match job {
+                Some(job) if self.threads <= 1 => invert(job).map(|block| ready.push(block)),
+                Some(job) => match (self.crew.is_some(), self.pending.take()) {
+                    (false, None) => {
+                        self.pending = Some(job);
+                        continue;
+                    }
+                    (false, Some(first)) => {
+                        let crew = self.crew.insert(Crew::new(|job, _| invert(job), self.threads));
+                        crew.hand_over(first, false, &mut ready).and_then(|()| crew.hand_over(job, false, &mut ready))
+                    }
+                    (true, _) => match self.crew.as_mut() {
+                        Some(crew) => crew.hand_over(job, false, &mut ready),
+                        None => Err(Error::malformed("internal: the bzip2 block crew went missing")),
+                    },
+                },
+                None => {
+                    if let Some(job) = self.pending.take() {
+                        invert(job).map(|block| ready.push(block))
+                    } else if self.done {
+                        let waited = match self.crew.as_mut() {
+                            Some(crew) => crew.wait(&mut ready),
+                            None => Ok(()),
+                        };
+                        self.crew = None;
+                        waited
+                    } else {
+                        Ok(())
+                    }
+                }
+            };
+
+            self.queue.extend(ready);
+            if let Err(error) = outcome {
+                self.crew = None;
+                self.held = Some(error);
+            }
+        }
     }
 
     fn read_symbol_map(&mut self) -> Result<(Vec<u8>, usize)> {
@@ -380,7 +461,7 @@ impl<R: Read> Bzip2Reader<R> {
         Ok((tables, selectors))
     }
 
-    fn read_mtf_rle2(&mut self, tables: &[Table], selectors: &[u8], symbol_map: &[u8], alpha_size: usize) -> Result<usize> {
+    fn read_mtf_rle2(&mut self, tt: &mut [u32], tables: &[Table], selectors: &[u8], symbol_map: &[u8], alpha_size: usize) -> Result<usize> {
         let end_of_block = (alpha_size - 1) as u16;
         let mut mtf: Vec<u8> = symbol_map.to_vec();
 
@@ -410,7 +491,7 @@ impl<R: Read> Bzip2Reader<R> {
                     return Err(Error::malformed("bzip2 block is longer than its header allows"));
                 }
                 for _ in 0..run {
-                    self.tt[length] = byte as u32;
+                    tt[length] = byte as u32;
                     length += 1;
                 }
                 continue;
@@ -421,12 +502,13 @@ impl<R: Read> Bzip2Reader<R> {
                 return Err(Error::malformed("bzip2 move-to-front index out of range"));
             }
             let byte = mtf[index];
-            mtf[..=index].rotate_right(1);
+            mtf.copy_within(..index, 1);
+            mtf[0] = byte;
 
             if length >= self.block_limit {
                 return Err(Error::malformed("bzip2 block is longer than its header allows"));
             }
-            self.tt[length] = byte as u32;
+            tt[length] = byte as u32;
             length += 1;
 
             symbol = cursor.next(&mut self.reader, tables, selectors)?;
@@ -434,36 +516,94 @@ impl<R: Read> Bzip2Reader<R> {
 
         Ok(length)
     }
+}
 
-    fn inverse_bwt(&mut self, length: usize, orig_ptr: usize) -> Vec<u8> {
-        let mut counts = [0u32; 256];
-        for &value in &self.tt[..length] {
-            counts[(value & 0xff) as usize] += 1;
-        }
+fn invert(mut job: Job) -> Result<Vec<u8>> {
+    let block = if job.randomised {
+        let mut bwt = inverse_bwt(&mut job.tt, job.length, job.orig_ptr);
+        derandomise(&mut bwt);
+        decode_rle1(&bwt)?
+    } else {
+        inverse_bwt_rle1(&mut job.tt, job.length, job.orig_ptr)?
+    };
 
-        let mut running = 0u32;
-        let mut starts = [0u32; 256];
-        for byte in 0..256 {
-            starts[byte] = running;
-            running += counts[byte];
-        }
-
-        for i in 0..length {
-            let byte = (self.tt[i] & 0xff) as usize;
-            let slot = starts[byte] as usize;
-            starts[byte] += 1;
-            self.tt[slot] |= (i as u32) << 8;
-        }
-
-        let mut out = Vec::with_capacity(length);
-        let mut pos = self.tt[orig_ptr] >> 8;
-        for _ in 0..length {
-            let entry = self.tt[pos as usize];
-            out.push((entry & 0xff) as u8);
-            pos = entry >> 8;
-        }
-        out
+    let mut crc = Crc::new();
+    crc.update(&block);
+    let found = crc.finish();
+    if found != job.block_crc {
+        return Err(Error::malformed(format!("bzip2 block checksum mismatch: expected {:#010x}, computed {found:#010x}", job.block_crc)));
     }
+    Ok(block)
+}
+
+fn link(tt: &mut [u32], length: usize) {
+    let mut counts = [0u32; 256];
+    for &value in &tt[..length] {
+        counts[(value & 0xff) as usize] += 1;
+    }
+
+    let mut running = 0u32;
+    let mut starts = [0u32; 256];
+    for byte in 0..256 {
+        starts[byte] = running;
+        running += counts[byte];
+    }
+
+    for i in 0..length {
+        let byte = (tt[i] & 0xff) as usize;
+        let slot = starts[byte] as usize;
+        starts[byte] += 1;
+        tt[slot] |= (i as u32) << 8;
+    }
+}
+
+fn inverse_bwt(tt: &mut [u32], length: usize, orig_ptr: usize) -> Vec<u8> {
+    link(tt, length);
+
+    let mut out = vec![0u8; length];
+    let mut pos = tt[orig_ptr] >> 8;
+    for slot in &mut out {
+        let entry = tt[pos as usize];
+        *slot = (entry & 0xff) as u8;
+        pos = entry >> 8;
+    }
+    out
+}
+
+fn inverse_bwt_rle1(tt: &mut [u32], length: usize, orig_ptr: usize) -> Result<Vec<u8>> {
+    link(tt, length);
+
+    let mut out = Vec::with_capacity(length + length / 2);
+    let mut pos = tt[orig_ptr] >> 8;
+    let mut run = 0u8;
+    let mut last = u16::MAX;
+
+    for _ in 0..length {
+        let entry = tt[pos as usize];
+        let byte = (entry & 0xff) as u8;
+        pos = entry >> 8;
+
+        if run == 4 {
+            out.extend(std::iter::repeat_n(last as u8, byte as usize));
+            run = 0;
+            last = u16::MAX;
+            continue;
+        }
+
+        if u16::from(byte) == last {
+            run += 1;
+        } else {
+            run = 1;
+            last = u16::from(byte);
+        }
+        out.push(byte);
+    }
+
+    if run == 4 {
+        return Err(Error::malformed("bzip2 run-length escape has no count byte"));
+    }
+
+    Ok(out)
 }
 
 fn decode_rle1(input: &[u8]) -> Result<Vec<u8>> {
@@ -501,7 +641,7 @@ impl<R: Read> Read for Bzip2Reader<R> {
             if self.failed {
                 return Err(Error::malformed("the bzip2 stream already failed and cannot be read further").into());
             }
-            if self.done {
+            if self.done && self.queue.is_empty() && self.pending.is_none() && self.crew.is_none() {
                 return Ok(0);
             }
             if let Err(error) = self.next_block() {

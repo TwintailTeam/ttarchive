@@ -7,8 +7,6 @@ pub struct ZipCrypto {
     keys: [u32; 3],
 }
 
-/// The three words are the whole cipher: with them the rest of the entry
-/// can be read.
 impl Drop for ZipCrypto {
     fn drop(&mut self) { crate::crypto::Wipe::wipe(&mut self.keys); }
 }

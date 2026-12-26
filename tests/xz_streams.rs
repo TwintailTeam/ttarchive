@@ -17,9 +17,6 @@ fn xz_tool(args: &[&str], input: &[u8], dir: &common::TempDir) -> Option<Vec<u8>
     out.status.success().then_some(out.stdout)
 }
 
-/// Reads the stream a few bytes at a time, the way a tar reader pulls headers
-/// and bodies out of it, so that every boundary inside the reader is crossed
-/// by some read.
 fn streamed(packed: &[u8], step: usize) -> ttarchive::Result<Vec<u8>> {
     let mut reader = xz::Reader::new(packed, 0);
     let mut out = Vec::new();
@@ -158,15 +155,11 @@ fn the_one_shot_decoder_and_the_reader_agree_on_what_is_a_stream() {
     }
 }
 
-/// Where the pieces of `three_unsized_blocks.xz` lie: a 12 byte stream header,
-/// three 80 byte blocks, a 16 byte index and the 12 byte footer.
 const INDEX: usize = 12 + 3 * 80;
 const FOOTER: usize = INDEX + 16;
 
 fn crc32(bytes: &[u8]) -> [u8; 4] { ttarchive::utils::crc32::checksum(bytes).to_le_bytes() }
 
-/// Recomputes the index and footer checksums, so that a field changed inside
-/// either is judged on its own and not caught by the CRC around it.
 fn resealed(mut packed: Vec<u8>) -> Vec<u8> {
     let index_crc = crc32(&packed[INDEX..FOOTER - 4]);
     packed[FOOTER - 4..FOOTER].copy_from_slice(&index_crc);
@@ -291,8 +284,6 @@ fn xz_block_padding_must_be_zero() {
     refused_by_both("a block padded with something other than zeros", &packed, "block padding");
 }
 
-/// Rewrites the two sizes in the block header of `x86_delta.xz`, which are
-/// both two byte integers there, and reseals the header.
 fn with_declared_sizes(compressed: u64, uncompressed: u64) -> Vec<u8> {
     fn two_bytes(value: u64) -> [u8; 2] {
         assert!((0x80..0x4000).contains(&value));
@@ -414,4 +405,65 @@ fn a_tarball_compressed_with_a_branch_filter_lists_and_extracts() {
     let dest = dir.join("out");
     ttarchive::Archive::new(&packed).extract_to(&dest).unwrap();
     assert_eq!(common::snapshot(&dest.join("tree")), common::snapshot(&dir.join("tree")));
+}
+
+fn writable_filters() -> [(&'static str, xz::encode::Filter); 11] {
+    use xz::encode::Filter;
+    [("delta=1", Filter::Delta(1)), ("delta=4", Filter::Delta(4)), ("delta=256", Filter::Delta(256)), ("x86", Filter::X86), ("powerpc", Filter::PowerPc), ("ia64", Filter::Ia64), ("arm", Filter::Arm), ("armthumb", Filter::ArmThumb), ("sparc", Filter::Sparc), ("arm64", Filter::Arm64), ("riscv", Filter::RiscV)]
+}
+
+fn filtered(plain: &[u8], filter: xz::encode::Filter, name: &str) -> Vec<u8> {
+    let props = ttarchive::codecs::lzma::decode::Properties::from_byte(0x5d, 1 << 23).unwrap();
+    xz::encode::compress_with(plain, props, 32, filter).unwrap_or_else(|e| panic!("writing {name}: {e}"))
+}
+
+#[test]
+fn every_filter_we_write_comes_back_through_our_own_reader() {
+    let plain = machine_code_like(700_000);
+
+    for (name, filter) in writable_filters() {
+        let packed = filtered(&plain, filter, name);
+        let back = xz::decompress(&packed, 0).unwrap_or_else(|e| panic!("reading {name}: {e}"));
+        assert!(back == plain, "{name}: contents differ");
+
+        for step in [1usize, 7, 4_096] {
+            let piece = streamed(&packed, step).unwrap_or_else(|e| panic!("{name} at {step} bytes: {e}"));
+            assert!(piece == plain, "{name} at {step} bytes: contents differ");
+        }
+    }
+}
+
+#[test]
+fn the_xz_tool_decodes_every_filter_we_write() {
+    if !have("xz") {
+        return common::skip("xz");
+    }
+
+    let plain = machine_code_like(700_000);
+    let mut checked = 0;
+
+    for (name, filter) in writable_filters() {
+        let dir = common::TempDir::new("xz-written-filters");
+        let packed = filtered(&plain, filter, name);
+
+        let back = xz_tool(&["-d"], &packed, &dir).unwrap_or_else(|| panic!("the xz tool refused the {name} stream we wrote"));
+        assert!(back == plain, "{name}: the xz tool decoded different contents");
+        checked += 1;
+    }
+
+    assert_eq!(checked, 11);
+}
+
+#[test]
+fn a_delta_distance_the_filter_cannot_record_is_refused() {
+    let props = ttarchive::codecs::lzma::decode::Properties::from_byte(0x5d, 1 << 23).unwrap();
+
+    for distance in [0u16, 257, 1_000] {
+        let error = xz::encode::compress_with(b"abcabcabc", props, 32, xz::encode::Filter::Delta(distance)).expect_err("a distance outside 1 to 256 should be refused");
+        assert!(matches!(error, ttarchive::Error::Unsupported(_)), "{distance}: {error}");
+    }
+
+    for distance in [1u16, 256] {
+        xz::encode::compress_with(b"abcabcabc", props, 32, xz::encode::Filter::Delta(distance)).unwrap_or_else(|e| panic!("distance {distance} should be allowed: {e}"));
+    }
 }

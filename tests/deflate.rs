@@ -203,9 +203,6 @@ fn streamed(data: &[u8], level: Level, piece: usize) -> Vec<u8> {
 
 #[test]
 fn a_block_can_match_what_the_block_before_it_held() {
-    // One block of noise, then the end of it three times over. The copies
-    // start a new block, and cost almost nothing only if that block can
-    // point back into the one before.
     let mut data = noise(262_144, 7);
     let tail = data[262_144 - 30_000..].to_vec();
     for _ in 0..3 {
@@ -269,9 +266,6 @@ fn a_piece_compressed_after_its_history_refers_back_into_it() {
 
 #[test]
 fn matches_of_the_minimum_length_are_found() {
-    // Three bytes out of a small set, then one of noise, over and over:
-    // nothing ever repeats for four bytes, and a quarter of the size is to be
-    // had from the threes.
     let mut state = 0x1234_5678u32;
     let mut next = move || {
         state ^= state << 13;
@@ -296,9 +290,6 @@ fn matches_of_the_minimum_length_are_found() {
 
 #[test]
 fn a_block_ends_where_its_contents_change() {
-    // Six bits of noise a byte, then four. Each half codes to its own
-    // entropy under its own Huffman code, 150 KB together; one code for
-    // both spends a bit more on every byte.
     let mut data = base64_noise(120_000);
     data.extend(noise(120_000, 99).into_iter().map(|byte| byte & 0x0f));
 
@@ -311,9 +302,6 @@ fn a_block_ends_where_its_contents_change() {
 
 #[test]
 fn matches_are_left_out_where_literals_are_cheaper() {
-    // Bytes this few in kind repeat all the time, three or four at a go, and
-    // each such match costs more than the literals it replaces: zlib -9
-    // makes 120 KB of this, and Huffman coding alone 104 KB.
     let data = fibonacci_skewed();
 
     for level in [Level::Fast, Level::Default, Level::Best] {
@@ -461,10 +449,6 @@ fn incomplete_distance_sets_are_judged_the_way_zlib_judges_them() {
 
 #[test]
 fn a_block_cannot_decode_through_the_tables_of_the_block_before() {
-    // Each stream has two blocks. The first brings a complete distance code;
-    // the second brings one code of one bit, or none. The decoder keeps its
-    // tables' storage from block to block, and what the first block left
-    // there must not answer for a code the second never defined.
     assert_eq!(decompress(&edge("lone_dist_after_full_used.deflate"), 0).unwrap(), b"aaaaaaaaa", "the one code the second block has is usable");
 
     for name in ["lone_dist_after_full_other_bit.deflate", "no_dist_after_full_match.deflate"] {
@@ -472,17 +456,12 @@ fn a_block_cannot_decode_through_the_tables_of_the_block_before() {
         assert!(decompress(&stream, 0).is_err(), "{name}: zlib calls this an invalid distance code");
         assert!(trickled(&stream, 1).is_err(), "{name}, a byte at a time");
 
-        // With input to spare after it, the bad code is met by the path that
-        // reads ahead rather than the one that minds the end of the input.
         let mut padded = stream.clone();
         padded.extend_from_slice(&[0u8; 64]);
         assert!(decompress(&padded, 0).is_err(), "{name}, with bytes after it");
     }
 }
 
-/// 317,810 bytes in 26 symbols whose counts follow the Fibonacci numbers,
-/// shuffled. That makes the deepest Huffman tree there is, and 2.5 bits of
-/// entropy a byte.
 fn fibonacci_skewed() -> Vec<u8> {
     let mut counts = vec![1usize, 1];
     while counts.len() < 26 {
@@ -499,8 +478,6 @@ fn fibonacci_skewed() -> Vec<u8> {
 
 #[test]
 fn codes_too_long_for_one_lookup_decode_the_same_by_every_path() {
-    // The code lengths run up to the limit of 15, so most symbols are found
-    // through a second table.
     let data = fibonacci_skewed();
 
     for level in [Level::Fast, Level::Default] {
@@ -516,8 +493,6 @@ fn codes_too_long_for_one_lookup_decode_the_same_by_every_path() {
 fn a_stream_of_many_small_blocks_decodes() {
     use ttarchive::codecs::deflate::compress_chunk;
 
-    // Blocks of every type and many sizes of table, one after another, as
-    // zlib writes them when it is flushed every few bytes.
     let mut data = prose(40_000);
     data.extend_from_slice(&noise(3_000, 3));
     data.extend_from_slice(&base64_noise(6_000));

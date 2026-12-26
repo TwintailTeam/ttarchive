@@ -117,14 +117,15 @@ pub fn to_entry_name(path: &Path, is_dir: bool) -> Option<String> {
 }
 
 /// The paths an extraction is about to turn into symbolic links.
-pub type PlannedLinks = std::collections::HashSet<std::path::PathBuf>;
+pub type PlannedLinks = std::collections::HashSet<PathBuf>;
 
 /// Whether a link at `link_path` pointing at `target` could resolve outside
 /// `root`.
 ///
-/// Counting `..` against the link's depth is not enough on its own: with
-/// `x/l -> ..` in place, `m -> x/l/..` counts as staying inside while it
-/// resolves to the parent of `root`. So a target is also refused when it
+/// Counting a target's steps up against the link's depth is not enough on
+/// its own: when `x/l` is a link to `root` itself, a target that goes through
+/// `x/l` and then up one folder counts as staying inside while it resolves to
+/// the parent of `root`. So a target is also refused when it
 /// passes through anything that is a link, whether one this extraction has
 /// planned or one already on disk.
 pub fn symlink_target_escapes(root: &Path, link_path: &Path, target: &str, planned: &PlannedLinks) -> bool {
@@ -201,14 +202,13 @@ enum Shape {
     Link(String),
 }
 
-/// How many links a link may lead through before the answer is given up.
 const LINK_HOPS: usize = 16;
 
 impl Shapes {
     pub fn new() -> Self { Self::default() }
 
     /// Shapes that are kept only where the answer is needed: on Windows.
-    /// Elsewhere nothing is recorded and nothing is known.
+    /// On other systems, nothing is recorded and nothing is known.
     pub fn where_links_have_kinds() -> Self { Shapes { held: std::collections::HashMap::new(), idle: !cfg!(windows) } }
 
     /// The archive has a directory at `relative`.
@@ -225,7 +225,6 @@ impl Shapes {
             return;
         }
 
-        // Whatever lies above an entry is a directory, stored or not.
         let mut above = relative.parent();
         while let Some(directory) = above.filter(|directory| !directory.as_os_str().is_empty()) {
             if self.held.contains_key(directory) {
@@ -246,7 +245,6 @@ impl Shapes {
         let mut at = self.follow(link, target)?;
 
         for _ in 0..LINK_HOPS {
-            // The archive's own top is a directory, and is never an entry.
             if at.as_os_str().is_empty() {
                 return Some(true);
             }
@@ -268,8 +266,6 @@ impl Shapes {
     /// link to a directory with the directory attribute.
     pub fn knows(&self, link: &Path, target: &str, meta: &crate::platform::EntryMeta) -> Option<bool> { self.leads_to_directory(link, target).or_else(|| recorded_as_directory(meta)) }
 
-    /// Where `target` leads from the directory `link` is in, as a path
-    /// within the archive, or `None` if it leads out of it.
     fn follow(&self, link: &Path, target: &str) -> Option<PathBuf> {
         if is_rooted(target) || has_drive_prefix(target) {
             return None;

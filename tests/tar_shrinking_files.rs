@@ -1,6 +1,3 @@
-// A tar header says how long its file is before the first byte of it is
-// written, so a file that gets shorter while it is being read has to be made
-// up to the length its header gave, or everything after it is lost.
 mod common;
 
 use std::fs;

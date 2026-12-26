@@ -114,7 +114,6 @@ pub enum Codec {
     Copy,
     Delta,
     Branch(Branch),
-    /// Swap2 or Swap4: the bytes of every 2 or 4 byte word reversed.
     Swap(u8),
     Bcj2,
     Lzma,
@@ -124,10 +123,6 @@ pub enum Codec {
     Deflate,
     Deflate64,
     Aes256Sha256,
-    /// A coder this build cannot run, such as the Zstandard of the 7-Zip ZS
-    /// fork. The folder that uses it cannot be decoded, but it is kept so the
-    /// archive can still be listed and its other folders read.
-    /// [`Codec::from_id`] never returns it; it reports the coder instead.
     Foreign,
 }
 
@@ -159,7 +154,6 @@ impl Codec {
         Ok(codec)
     }
 
-    /// The codec for `id`, or [`Codec::Foreign`] for one this build cannot run.
     pub fn recognise(id: CoderId) -> Self { Codec::from_id(id).unwrap_or(Codec::Foreign) }
 
     pub fn name(self) -> &'static str {
@@ -206,11 +200,6 @@ fn foreign_coder(id: &[u8]) -> &'static str {
     }
 }
 
-/// A message naming a coder nothing here knows by its id.
-///
-/// The error type carries fixed text, so each id met is written out once and
-/// kept. Only so many are: an archive can invent ids without end, and past
-/// the limit the message stops naming them.
 fn unrecognised(id: &[u8]) -> &'static str {
     const KEPT: usize = 64;
     static NAMED: std::sync::Mutex<Vec<(Vec<u8>, &'static str)>> = std::sync::Mutex::new(Vec::new());

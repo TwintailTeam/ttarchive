@@ -102,10 +102,6 @@ fn the_hardware_sha_paths_agree_with_the_software_ones() {
 fn a_cpu_that_has_the_sha_instructions_gets_to_use_them() {
     use ttarchive::crypto::sha_ni;
 
-    // The instructions are used only if they pass a comparison with the
-    // software at first use. A path that computes the wrong hash therefore
-    // goes unnoticed: everything still works, a third as fast. The aarch64
-    // SHA-1 path did exactly that for want of its round constants.
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     let offered = is_x86_feature_detected!("sha") && is_x86_feature_detected!("ssse3") && is_x86_feature_detected!("sse4.1");
     #[cfg(target_arch = "aarch64")]
@@ -124,10 +120,6 @@ fn a_cpu_that_has_the_sha_instructions_gets_to_use_them() {
 fn the_hardware_sha_paths_agree_at_every_length_and_however_the_input_is_cut() {
     use ttarchive::crypto::{sha1, sha256};
 
-    // The hardware paths take as many whole blocks as a call gives them and
-    // extend the message schedule in the same instructions as the rounds, so
-    // the cases that matter are runs of several blocks, a schedule that
-    // differs in every word, and input arriving in pieces that straddle them.
     let data = pattern(1_200, 0xabcd);
     for len in 0..=600 {
         let slice = &data[len % 7..len % 7 + len];
@@ -199,4 +191,17 @@ fn pad_be(data: &[u8], block: usize, length_bytes: usize) -> Vec<u8> {
     let bits = (data.len() as u128).wrapping_mul(8);
     out.extend_from_slice(&bits.to_be_bytes()[16 - length_bytes..]);
     out
+}
+
+#[test]
+fn crc32_matches_the_catalogue_check_value() {
+    assert_eq!(ttarchive::utils::crc32::checksum(b"123456789"), 0xcbf4_3926);
+    assert_eq!(!ttarchive::utils::crc32::sliced(!0, b"123456789"), 0xcbf4_3926);
+    assert_eq!(ttarchive::utils::crc32::checksum(b""), 0);
+}
+
+#[test]
+fn crc64_matches_the_catalogue_check_value() {
+    assert_eq!(ttarchive::utils::crc64::checksum(b"123456789"), 0x995d_c9bb_df19_39fa);
+    assert_eq!(ttarchive::utils::crc64::checksum(b""), 0);
 }

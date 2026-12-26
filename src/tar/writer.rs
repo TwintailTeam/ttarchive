@@ -129,12 +129,6 @@ impl<W: Write> TarWriter<W> {
         Ok(false)
     }
 
-    /// Store `size` bytes of `file` with their long runs of zeros left out.
-    ///
-    /// The file is read twice, once to find the holes and once to copy what
-    /// lies between them, so it is never held in memory. Returns `false`,
-    /// having written nothing, when the file has too few zeros to gain from
-    /// it; the caller then stores it the ordinary way.
     pub fn add_sparse_from<F: Read + Seek>(&mut self, name: &str, meta: &EntryMeta, file: &mut F, size: u64) -> Result<bool> {
         let mut buffer = vec![0u8; crate::utils::io::COPY_BUF];
 
@@ -189,8 +183,6 @@ impl<W: Write> TarWriter<W> {
             while left > 0 {
                 let want = left.min(buffer.len() as u64) as usize;
                 let n = match file.read(&mut buffer[..want]) {
-                    // The file shrank since it was scanned. The header has
-                    // gone out, so the missing bytes are stored as zeros.
                     Ok(0) => {
                         buffer[..want].fill(0);
                         want

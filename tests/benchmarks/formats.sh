@@ -2,10 +2,15 @@
 # Benchmark every archive type ttarchive can write, against the system tools.
 #
 #   ./tests/benchmarks/formats.sh [work-dir]
-#   COMPLIANCE_ONLY=1 ./tests/benchmarks/formats.sh [work-dir]   # just the first table
+#   COMPLIANCE_ONLY=1 ./tests/benchmarks/formats.sh [work-dir]   # correctness tables only
 #
-# Four tables: compliance against the system tools, then creation, extraction,
-# and what each compression level costs.
+# Seven tables. Three check correctness against the system tools: format and
+# method compliance, encryption, and volumes. Four measure cost: creation,
+# extraction, compression levels, and sparse files.
+#
+# Every archive type ttarchive knows is covered, and for zip and 7z every
+# method it can write as well, so a row exists for each thing the library can
+# produce. .tar.Z is read only, so its row checks only that we read the tool's.
 # Every row reports wall time, peak resident memory and the resulting size, so a
 # format that is fast because it barely compresses is visible as such.
 #
@@ -60,13 +65,63 @@ human() { numfmt --to=iec --format='%.1f' "$1" 2>/dev/null || echo "$1"; }
 rate() { awk -v b="$1" -v s="$2" 'BEGIN{ if (s+0 == 0) printf "-"; else printf "%.0f", (b/1048576)/s }'; }
 pct() { awk -v a="$1" -v b="$2" 'BEGIN{ printf "%.1f", 100*a/b }'; }
 
-FORMATS=(tar tar.gz tar.bz2 tar.xz tar.zst tar.lzma tar.lz zip 7z)
-declare -A TOOL=( [tar]="tar:" [tar.gz]="tar:-z" [tar.bz2]="tar:-j" [tar.xz]="tar:-J" [tar.zst]="tar:--zstd" [tar.lzma]="tar:--lzma" [tar.lz]="tar:--lzip" [zip]="zip:" [7z]="7z:" )
+FORMATS=(tar tar.gz tar.bz2 tar.xz tar.zst tar.lzma tar.lz tar.Z zip zip+store zip+bzip2 zip+ppmd 7z 7z+store 7z+deflate 7z+bzip2 7z+ppmd)
+declare -A TOOL=(
+    [tar]="tar:" [tar.gz]="tar:-z" [tar.bz2]="tar:-j" [tar.xz]="tar:-J" [tar.zst]="tar:--zstd"
+    [tar.lzma]="tar:--lzma" [tar.lz]="tar:--lzip" [tar.Z]="tar:-Z"
+    [zip]="zip:" [zip+store]="zip:" [zip+bzip2]="zip:" [zip+ppmd]="7z:"
+    [7z]="7z:" [7z+store]="7z:" [7z+deflate]="7z:" [7z+bzip2]="7z:" [7z+ppmd]="7z:"
+)
+declare -A CONTAINER=( [zip+store]="zip" [zip+bzip2]="zip" [zip+ppmd]="zip" [7z+store]="7z" [7z+deflate]="7z" [7z+bzip2]="7z" [7z+ppmd]="7z" )
+declare -A METHOD=( [zip+store]="store" [zip+bzip2]="bzip2" [zip+ppmd]="ppmd" [7z+store]="store" [7z+deflate]="deflate" [7z+bzip2]="bzip2" [7z+ppmd]="ppmd" )
+declare -A READONLY=( [tar.Z]="1" )
+
+arc() { echo "$WORK/$2-${1//+/_}.${CONTAINER[$1]:-$1}"; }
+
+ours_create() {
+    local fmt=$1 out=$2; shift 2
+    if [ -n "${METHOD[$fmt]:-}" ]; then
+        run "$TTAR" create "$out" "$CORPUS" --method "${METHOD[$fmt]}" "$@"
+    else
+        run "$TTAR" create "$out" "$CORPUS" "$@"
+    fi
+}
+
+theirs_create() {
+    local fmt=$1 theirs=$2 entry tool flag
+    entry="${TOOL[$fmt]}"; tool="${entry%%:*}"; flag="${entry#*:}"
+    case "$fmt" in
+        zip+store)  run zip -q -r -y -Z store "$theirs" "$CORPUS" ;;
+        zip+bzip2)  run zip -q -r -y -Z bzip2 "$theirs" "$CORPUS" ;;
+        zip+ppmd)   run 7z a -tzip -mm=PPMd -bso0 -bsp0 -snl "$theirs" "$CORPUS" ;;
+        7z+store)   run 7z a -t7z -m0=Copy -bso0 -bsp0 -snl "$theirs" "$CORPUS" ;;
+        7z+deflate) run 7z a -t7z -m0=Deflate -bso0 -bsp0 -snl "$theirs" "$CORPUS" ;;
+        7z+bzip2)   run 7z a -t7z -m0=BZip2 -bso0 -bsp0 -snl "$theirs" "$CORPUS" ;;
+        7z+ppmd)    run 7z a -t7z -m0=PPMd -bso0 -bsp0 -snl "$theirs" "$CORPUS" ;;
+        *)
+            case "$tool" in
+                tar) if [ -n "$flag" ]; then run tar "$flag" -cf "$theirs" -C "$CORPUS" .; else run tar -cf "$theirs" -C "$CORPUS" .; fi ;;
+                zip) run zip -q -r -y "$theirs" "$CORPUS" ;;
+                7z)  run 7z a -bso0 -bsp0 -snl "$theirs" "$CORPUS" ;;
+            esac
+            ;;
+    esac
+}
+
+tool_extract() {
+    local fmt=$1 src=$2 dest=$3 entry tool
+    entry="${TOOL[$fmt]}"; tool="${entry%%:*}"
+    case "$tool" in
+        tar) run tar -xf "$src" -C "$dest" ;;
+        zip) run unzip -qq -o "$src" -d "$dest" ;;
+        7z)  run 7z x -y -bso0 -bsp0 -snl "$src" "-o$dest" ;;
+    esac
+}
 
 echo
 echo "corpus: $(human "$INPUT") in $FILES files, at $(nproc 2>/dev/null || echo '?') cores"
 echo "COMPLIANCE — each tool reads what we write, and we read what it writes"
-printf '%-10s | %-8s | %-18s | %-18s | %s\n' format tool "they read ours" "we read theirs" "verdict"
+printf '%-11s | %-8s | %-18s | %-18s | %s\n' format tool "they read ours" "we read theirs" "verdict"
 printf '%s\n' "--------------------------------------------------------------------------------------"
 
 COMPLIANCE_FAILURES=0
@@ -76,55 +131,131 @@ trees_match() {
 }
 
 for fmt in "${FORMATS[@]}"; do
-    entry="${TOOL[$fmt]}"; tool="${entry%%:*}"; flag="${entry#*:}"
+    entry="${TOOL[$fmt]}"; tool="${entry%%:*}"
     if ! have "$tool"; then
-        printf '%-10s | %-8s | %-18s | %-18s | %s\n' ".$fmt" "$tool" "-" "-" "tool not installed"
+        printf '%-11s | %-8s | %-18s | %-18s | %s\n' ".$fmt" "$tool" "-" "-" "tool not installed"
         continue
     fi
 
-    ours="$WORK/c-ours.$fmt"; theirs="$WORK/c-theirs.$fmt"
+    ours=$(arc "$fmt" c-ours); theirs=$(arc "$fmt" c-theirs)
     rm -f "$ours" "$theirs"
     rm -rf "$WORK/c-from-ours" "$WORK/c-from-theirs"
     mkdir -p "$WORK/c-from-ours" "$WORK/c-from-theirs"
 
-    "$TTAR" create "$ours" "$CORPUS" >/dev/null 2>&1
+    theirs_create "$fmt" "$theirs"
+    if [ ! -s "$theirs" ]; then
+        printf '%-11s | %-8s | %-18s | %-18s | %s\n' ".$fmt" "$tool" "-" "-" "$tool cannot create it here"
+        rm -rf "$WORK/c-from-ours" "$WORK/c-from-theirs"; rm -f "$ours" "$theirs"
+        continue
+    fi
 
-    case "$tool" in
-        tar) if [ -n "$flag" ]; then tar "$flag" -cf "$theirs" -C "$CORPUS" . >/dev/null 2>&1; else tar -cf "$theirs" -C "$CORPUS" . >/dev/null 2>&1; fi ;;
-        zip) (cd "$(dirname "$CORPUS")" && zip -q -r -y "$theirs" "$(basename "$CORPUS")") ;;
-        7z)  7z a -bso0 -bsp0 -snl "$theirs" "$CORPUS" >/dev/null 2>&1 ;;
-    esac
+    if [ -n "${READONLY[$fmt]:-}" ]; then
+        they_ok="n/a (read only)"
+    else
+        ours_create "$fmt" "$ours"
+        tool_extract "$fmt" "$ours" "$WORK/c-from-ours"
+        theirs_read=$?
+        mine="$WORK/c-from-ours$CORPUS"
+        [ -d "$mine" ] || mine="$WORK/c-from-ours/$(basename "$CORPUS")"
+        [ -d "$mine" ] || mine="$WORK/c-from-ours"
+        they_ok="no  (exit $theirs_read)"
+        [ "$theirs_read" -eq 0 ] && trees_match "$CORPUS" "$mine" && they_ok="yes, trees match"
+    fi
 
-    case "$tool" in
-        tar) tar -xf "$ours" -C "$WORK/c-from-ours" >/dev/null 2>&1 ;;
-        zip) unzip -qq -o "$ours" -d "$WORK/c-from-ours" >/dev/null 2>&1 ;;
-        7z)  7z x -y -bso0 -bsp0 -snl "$ours" "-o$WORK/c-from-ours" >/dev/null 2>&1 ;;
-    esac
-    theirs_read=$?
-
-    "$TTAR" extract "$theirs" "$WORK/c-from-theirs" >/dev/null 2>&1
+    run "$TTAR" extract "$theirs" "$WORK/c-from-theirs"
     ours_read=$?
-
-    mine="$WORK/c-from-ours$CORPUS"
-    [ -d "$mine" ] || mine="$WORK/c-from-ours/$(basename "$CORPUS")"
-    [ -d "$mine" ] || mine="$WORK/c-from-ours"
     yours="$WORK/c-from-theirs$CORPUS"
     [ -d "$yours" ] || yours="$WORK/c-from-theirs/$(basename "$CORPUS")"
     [ -d "$yours" ] || yours="$WORK/c-from-theirs"
-
-    they_ok="no  (exit $theirs_read)"
     we_ok="no  (exit $ours_read)"
-    [ "$theirs_read" -eq 0 ] && trees_match "$CORPUS" "$mine" && they_ok="yes, trees match"
     [ "$ours_read" -eq 0 ] && trees_match "$CORPUS" "$yours" && we_ok="yes, trees match"
 
     verdict="PASS"
     case "$they_ok$we_ok" in *no*) verdict="FAIL"; COMPLIANCE_FAILURES=$((COMPLIANCE_FAILURES + 1)) ;; esac
 
-    printf '%-10s | %-8s | %-18s | %-18s | %s\n' ".$fmt" "$tool" "$they_ok" "$we_ok" "$verdict"
-    rm -rf "$WORK/c-from-ours" "$WORK/c-from-theirs" "$ours" "$theirs"
+    printf '%-11s | %-8s | %-18s | %-18s | %s\n' ".$fmt" "$tool" "$they_ok" "$we_ok" "$verdict"
+    rm -rf "$WORK/c-from-ours" "$WORK/c-from-theirs"
+    rm -f "$ours" "$theirs"
 done
 
 printf '\n  %s\n' "compliance failures: $COMPLIANCE_FAILURES"
+
+echo
+echo "ENCRYPTION — 7-Zip reads what we encrypt, and we read what it encrypts"
+printf '%-11s | %-10s | %-18s | %-18s | %s\n' format scheme "7z reads ours" "we read theirs" "verdict"
+printf '%s\n' "--------------------------------------------------------------------------------------"
+
+for spec in "zip:aes256:-mem=AES256" "zip:aes192:-mem=AES192" "zip:aes128:-mem=AES128" "zip:zipcrypto:-mem=ZipCrypto" "7z:aes256:"; do
+    container="${spec%%:*}"; rest="${spec#*:}"; scheme="${rest%%:*}"; tflag="${rest#*:}"
+    if ! have 7z; then
+        printf '%-11s | %-10s | %-18s | %-18s | %s\n' ".$container" "$scheme" "-" "-" "7z not installed"
+        continue
+    fi
+
+    ours="$WORK/e-ours-$scheme.$container"; theirs="$WORK/e-theirs-$scheme.$container"
+    rm -f "$ours" "$theirs"
+    rm -rf "$WORK/e-from-ours" "$WORK/e-from-theirs"
+    mkdir -p "$WORK/e-from-ours" "$WORK/e-from-theirs"
+
+    run "$TTAR" create "$ours" "$CORPUS" --encryption "$scheme" --password pw
+    if [ "$container" = zip ]; then
+        run 7z a -tzip -ppw $tflag -bso0 -bsp0 -snl "$theirs" "$CORPUS"
+    else
+        run 7z a -t7z -ppw -mhe=on -bso0 -bsp0 -snl "$theirs" "$CORPUS"
+    fi
+
+    run 7z x -y -ppw -bso0 -bsp0 -snl "$ours" "-o$WORK/e-from-ours"
+    theirs_read=$?
+    run "$TTAR" extract "$theirs" "$WORK/e-from-theirs" --password pw
+    ours_read=$?
+
+    mine="$WORK/e-from-ours$CORPUS"; [ -d "$mine" ] || mine="$WORK/e-from-ours/$(basename "$CORPUS")"
+    yours="$WORK/e-from-theirs$CORPUS"; [ -d "$yours" ] || yours="$WORK/e-from-theirs/$(basename "$CORPUS")"
+
+    they_ok="no  (exit $theirs_read)"; we_ok="no  (exit $ours_read)"
+    [ "$theirs_read" -eq 0 ] && trees_match "$CORPUS" "$mine" && they_ok="yes, trees match"
+    [ "$ours_read" -eq 0 ] && trees_match "$CORPUS" "$yours" && we_ok="yes, trees match"
+
+    verdict="PASS"
+    case "$they_ok$we_ok" in *no*) verdict="FAIL"; COMPLIANCE_FAILURES=$((COMPLIANCE_FAILURES + 1)) ;; esac
+    printf '%-11s | %-10s | %-18s | %-18s | %s\n' ".$container" "$scheme" "$they_ok" "$we_ok" "$verdict"
+    rm -rf "$WORK/e-from-ours" "$WORK/e-from-theirs"; rm -f "$ours" "$theirs"
+done
+
+echo
+echo "VOLUMES — split archives, read back by us and by 7-Zip"
+printf '%-11s | %10s | %7s | %-18s | %s\n' format "piece" "pieces" "we read ours" "7z reads ours"
+printf '%s\n' "---------------------------------------------------------------------------"
+
+for container in zip 7z; do
+    vdir="$WORK/vol-$container"; rm -rf "$vdir"; mkdir -p "$vdir"
+    ours="$vdir/v.$container"
+    rm -rf "$WORK/v-out"; mkdir -p "$WORK/v-out"
+    run "$TTAR" create "$ours" "$CORPUS" --volume-size 4194304
+    pieces=$(find "$vdir" -type f | wc -l)
+
+    run "$TTAR" extract "$ours" "$WORK/v-out"
+    ours_read=$?
+    mine="$WORK/v-out$CORPUS"; [ -d "$mine" ] || mine="$WORK/v-out/$(basename "$CORPUS")"
+    we_ok="no  (exit $ours_read)"
+    [ "$ours_read" -eq 0 ] && trees_match "$CORPUS" "$mine" && we_ok="yes, trees match"
+
+    they_ok="-"
+    if have 7z; then
+        rm -rf "$WORK/v-7z"; mkdir -p "$WORK/v-7z"
+        if [ -f "$ours" ]; then first="$ours"; else first=$(find "$vdir" -type f | sort | head -1); fi
+        run 7z x -y -bso0 -bsp0 -snl "$first" "-o$WORK/v-7z"
+        t=$?
+        theirs="$WORK/v-7z$CORPUS"; [ -d "$theirs" ] || theirs="$WORK/v-7z/$(basename "$CORPUS")"
+        they_ok="no  (exit $t)"
+        [ "$t" -eq 0 ] && trees_match "$CORPUS" "$theirs" && they_ok="yes, trees match"
+        rm -rf "$WORK/v-7z"
+    fi
+
+    case "$we_ok$they_ok" in *no*) COMPLIANCE_FAILURES=$((COMPLIANCE_FAILURES + 1)) ;; esac
+    printf '%-11s | %10s | %7s | %-18s | %s\n' ".$container" "4.0M" "$pieces" "$we_ok" "$they_ok"
+    rm -rf "$WORK/v-out" "$vdir"
+done
 
 if [ -n "${COMPLIANCE_ONLY:-}" ]; then
     echo
@@ -134,79 +265,81 @@ fi
 
 echo
 echo "CREATION"
-printf '%-10s | %8s %8s %8s %7s | %8s %8s %8s\n' format time peak size ratio "tool" "time" "size"
-printf '%s\n' "-----------------------------------------------------------------------------------"
+printf '%-11s | %8s %8s %8s %7s | %8s %8s %8s\n' format time peak size ratio "tool" "time" "size"
+printf '%s\n' "------------------------------------------------------------------------------------"
 
 for fmt in "${FORMATS[@]}"; do
-    ours="$WORK/ours.$fmt"
-    rm -f "$ours"
-    run "$TTAR" create "$ours" "$CORPUS"
-    o_secs=$RUN_SECS; o_peak=$RUN_PEAK; o_size=$(sz "$ours")
+    entry="${TOOL[$fmt]}"; tool="${entry%%:*}"
+    ours=$(arc "$fmt" ours); theirs=$(arc "$fmt" theirs)
+    rm -f "$ours" "$theirs"
 
-    entry="${TOOL[$fmt]}"; tool="${entry%%:*}"; flag="${entry#*:}"
-    theirs="$WORK/theirs.$fmt"; rm -f "$theirs"
+    if [ -n "${READONLY[$fmt]:-}" ]; then
+        o_secs="-"; o_peak=0; o_size=0
+    else
+        ours_create "$fmt" "$ours"
+        o_secs=$RUN_SECS; o_peak=$RUN_PEAK; o_size=$(sz "$ours")
+    fi
+
     if have "$tool"; then
-        case "$tool" in
-            tar) if [ -n "$flag" ]; then run tar "$flag" -cf "$theirs" -C "$CORPUS" .; else run tar -cf "$theirs" -C "$CORPUS" .; fi ;;
-            zip) run zip -q -r "$theirs" "$CORPUS" ;;
-            7z)  run 7z a -bso0 -bsp0 "$theirs" "$CORPUS" ;;
-        esac
+        theirs_create "$fmt" "$theirs"
         t_secs=$RUN_SECS; t_size=$(sz "$theirs")
     else
         t_secs="-"; t_size=0
     fi
 
-    printf '%-10s | %7ss %6sMB %8s %6s%% | %8s %7ss %8s\n' \
-        ".$fmt" "$o_secs" "$o_peak" "$(human "$o_size")" "$(pct "$o_size" "$INPUT")" \
+    printf '%-11s | %7ss %6sMB %8s %6s%% | %8s %7ss %8s\n' \
+        ".$fmt" "$o_secs" "$o_peak" "$([ "$o_size" -gt 0 ] && human "$o_size" || echo '-')" \
+        "$([ "$o_size" -gt 0 ] && pct "$o_size" "$INPUT" || echo '-')" \
         "$tool" "$t_secs" "$([ "$t_size" -gt 0 ] && human "$t_size" || echo '-')"
 done
 
 echo
 echo "EXTRACTION"
-printf '%-10s | %8s %8s %9s | %8s %8s\n' format time peak "MB/s" "tool" "time"
-printf '%s\n' "---------------------------------------------------------------"
+printf '%-11s | %8s %8s %9s | %8s %8s\n' format time peak "MB/s" "tool" "time"
+printf '%s\n' "----------------------------------------------------------------"
 
 for fmt in "${FORMATS[@]}"; do
-    ours="$WORK/ours.$fmt"
-    [ -f "$ours" ] || continue
-    rm -rf "$WORK/o-out"; mkdir -p "$WORK/o-out"
-    run "$TTAR" extract "$ours" "$WORK/o-out"
-    o_secs=$RUN_SECS; o_peak=$RUN_PEAK
-
     entry="${TOOL[$fmt]}"; tool="${entry%%:*}"
-    theirs="$WORK/theirs.$fmt"
+    ours=$(arc "$fmt" ours); theirs=$(arc "$fmt" theirs)
+
+    if [ -s "$ours" ]; then
+        rm -rf "$WORK/o-out"; mkdir -p "$WORK/o-out"
+        run "$TTAR" extract "$ours" "$WORK/o-out"
+        o_secs=$RUN_SECS; o_peak=$RUN_PEAK
+    else
+        o_secs="-"; o_peak=0
+    fi
+
     rm -rf "$WORK/t-out"; mkdir -p "$WORK/t-out"
     if have "$tool" && [ -s "$theirs" ]; then
-        case "$tool" in
-            tar) run tar -xf "$theirs" -C "$WORK/t-out" ;;
-            zip) run unzip -qq -o "$theirs" -d "$WORK/t-out" ;;
-            7z)  run 7z x -y -bso0 -bsp0 "$theirs" "-o$WORK/t-out" ;;
-        esac
+        tool_extract "$fmt" "$theirs" "$WORK/t-out"
         t_secs=$RUN_SECS
     else
         t_secs="-"
     fi
 
-    printf '%-10s | %7ss %6sMB %9s | %8s %7ss\n' ".$fmt" "$o_secs" "$o_peak" "$(rate "$INPUT" "$o_secs")" "$tool" "$t_secs"
+    printf '%-11s | %7ss %6sMB %9s | %8s %7ss\n' ".$fmt" "$o_secs" "$o_peak" \
+        "$([ "$o_secs" != "-" ] && rate "$INPUT" "$o_secs" || echo '-')" "$tool" "$t_secs"
 done
 
 echo
 echo "COMPRESSION LEVELS (ours)"
-printf '%-10s | %23s | %23s | %23s\n' format "fast" "default" "best"
-printf '%s\n' "------------------------------------------------------------------------------------------"
+printf '%-11s | %23s | %23s | %23s\n' format "fast" "default" "best"
+printf '%s\n' "-------------------------------------------------------------------------------------------"
 
-for fmt in tar.gz tar.bz2 tar.xz tar.zst tar.lzma tar.lz zip 7z; do
-    printf '%-10s |' ".$fmt"
+for fmt in "${FORMATS[@]}"; do
+    [ -n "${READONLY[$fmt]:-}" ] && continue
+    [ "$fmt" = tar ] && continue
+    printf '%-11s |' ".$fmt"
     for level in fast default best; do
-        out="$WORK/lvl-$level.$fmt"; rm -f "$out"
-        run "$TTAR" create "$out" "$CORPUS" --level "$level"
+        out=$(arc "$fmt" "lvl-$level"); rm -f "$out"
+        ours_create "$fmt" "$out" --level "$level"
         printf ' %8s %6s%% %6ss |' "$(human "$(sz "$out")")" "$(pct "$(sz "$out")" "$INPUT")" "$RUN_SECS"
         rm -f "$out"
     done
     printf '\n'
 done
 
-echo
 echo "SPARSE FILES"
 SPARSE="$WORK/sparse"; rm -rf "$SPARSE"; mkdir -p "$SPARSE"
 python3 - "$SPARSE/holes.bin" <<'PY'
@@ -228,5 +361,5 @@ fi
 
 echo
 echo "work kept in $WORK"
-[ "$COMPLIANCE_FAILURES" -eq 0 ] || echo "COMPLIANCE FAILED in $COMPLIANCE_FAILURES format(s)"
+[ "$COMPLIANCE_FAILURES" -eq 0 ] || echo "COMPLIANCE FAILED in $COMPLIANCE_FAILURES case(s)"
 exit $(( COMPLIANCE_FAILURES > 0 ))

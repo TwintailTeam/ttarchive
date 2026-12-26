@@ -23,7 +23,8 @@ pub use winzip_aes::{AesExtra, Strength};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Encryption {
-    /// AES with a 256-bit key. The default, and the only scheme 7z defines.
+    /// AES with a 256-bit key. This is the default and the only scheme 7z
+    /// defines.
     #[default]
     Aes256,
     /// AES with a 192-bit key. ZIP only.
@@ -92,16 +93,8 @@ impl Drop for Password {
     fn drop(&mut self) { self.0.wipe(); }
 }
 
-/// Overwrite every element of `slice` with `zero`, in a way the compiler may
-/// not leave out.
-///
-/// An ordinary assignment to memory that is about to be freed is a dead
-/// store, and optimisers remove dead stores. A volatile write is one they
-/// must perform, and the fence keeps them from reordering it past the free.
 fn wipe_slice<T: Copy>(slice: &mut [T], zero: T) {
     for item in slice.iter_mut() {
-        // SAFETY: `item` is a valid, aligned, exclusive reference, and `T`
-        // is `Copy`, so overwriting it drops nothing.
         unsafe { std::ptr::write_volatile(item, zero) };
     }
     std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
@@ -109,7 +102,7 @@ fn wipe_slice<T: Copy>(slice: &mut [T], zero: T) {
 
 /// Something that can be overwritten with zeros where it lies.
 pub trait Wipe {
-    /// Overwrite the value with zeros. What it holds afterwards is still a
+    /// Overwrite the value with zeros. What it then holds is still a
     /// valid value of its type, of the same length.
     fn wipe(&mut self);
 }

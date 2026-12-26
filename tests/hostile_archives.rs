@@ -99,8 +99,6 @@ fn a_symlink_entry_carrying_megabytes_of_target_is_refused_before_it_is_read() {
 
 #[test]
 fn a_link_that_is_not_to_be_made_is_passed_over_whatever_its_target() {
-    // With links switched off the entry is skipped like any other that is
-    // not wanted, as it is in a ZIP: its target is neither read nor judged.
     let dir = common::TempDir::new("hostile-biglink-skipped");
     let summary = Archive::new(hostile("symlink_150M.7z")).set_restore_symlinks(false).extract_to(dir.join("out")).expect("a link nobody asked for cannot fail the archive");
     assert_eq!(summary.symlinks, 0);

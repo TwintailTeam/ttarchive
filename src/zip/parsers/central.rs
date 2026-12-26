@@ -20,8 +20,6 @@ pub(crate) fn parse_all(buf: &[u8], base: u64, expected: u64) -> Result<Vec<Entr
         entries.push(parse_one(&mut cursor)?);
     }
 
-    // The 16-bit count wraps in archives of 65536 entries or more written
-    // without Zip64, so only a difference that is not a whole wrap is wrong.
     let found = entries.len() as u64;
     if found < expected || !(found - expected).is_multiple_of(1 << 16) {
         return Err(Error::malformed_at(format!("central directory holds {found} entries where the archive declares {expected}"), base));
@@ -64,11 +62,6 @@ pub(crate) fn parse_one(cursor: &mut Cursor<'_>) -> Result<Entry> {
 
     let disk_start = extra_fields.disk_start.unwrap_or(disk_start as u32);
 
-    // The UTF-8 flag is the standard's way to mark a name, but plenty of
-    // writers store UTF-8 without setting it, or store a code page name and
-    // put the real one in a Unicode Path field. Text that is valid UTF-8 and
-    // not plain ASCII is almost never anything else, so it is read as such
-    // with or without the flag; only what is not falls back to CP437.
     let name = match extra_fields.unicode_path.as_ref().and_then(|field| field.for_field(&raw_name)) {
         Some(name) => name.to_owned(),
         None => cp437::decode_name(&raw_name, true),

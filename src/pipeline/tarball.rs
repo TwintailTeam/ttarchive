@@ -58,13 +58,11 @@ impl Wrapper {
         }))
     }
 
-    /// A reader of the decompressed tar. A wrapper that lets the stream say
-    /// how large a dictionary to keep is held to `limit`.
-    fn stream<'a, R: Read + 'a>(self, input: R, limit: MemoryLimit) -> Result<Box<dyn Read + 'a>> {
+    fn stream<'a, R: Read + 'a>(self, input: R, limit: MemoryLimit, threads: usize) -> Result<Box<dyn Read + 'a>> {
         match self {
             Wrapper::None => Ok(Box::new(input)),
             Wrapper::Gzip => Ok(Box::new(gzip::GzipReader::new(input))),
-            Wrapper::Bzip2 => Ok(Box::new(bzip2::Bzip2Reader::new(input))),
+            Wrapper::Bzip2 => Ok(Box::new(bzip2::Bzip2Reader::with_threads(input, bzip2::readers_within(limit, threads)))),
             Wrapper::Lzma => {
                 let reader = lzma::alone::reader(input)?;
                 limit.allow(reader.dictionary_size() as u64, "the dictionary an LZMA stream declares")?;
@@ -95,12 +93,6 @@ impl Wrapper {
         }
     }
 
-    /// Whether a file in this wrapper may be several streams end to end.
-    ///
-    /// Every one of these formats defines such a file to hold the data of
-    /// its streams joined, which is what lets a tarball be compressed in
-    /// pieces by several threads. A raw LZMA stream has no such rule; its
-    /// writer puts the threads to finding matches instead.
     fn splits(self) -> bool {
         match self {
             Wrapper::Gzip | Wrapper::Bzip2 | Wrapper::Xz | Wrapper::Zstd | Wrapper::Lzip => true,
@@ -108,13 +100,6 @@ impl Wrapper {
         }
     }
 
-    /// How much of the tar each piece holds.
-    ///
-    /// A piece starts with no history, so it has to be long next to the
-    /// distance its compressor looks back, or the joins cost ratio: three
-    /// dictionaries for LZMA, as xz itself cuts its blocks, and two windows
-    /// for zstd. Deflate and bzip2 look back so little that the size hardly
-    /// matters.
     fn piece(self, level: Level) -> usize {
         match self {
             Wrapper::Xz | Wrapper::Lzip => 3 * lzma::encode::dictionary_at(usize::MAX, level) as usize,
@@ -123,7 +108,6 @@ impl Wrapper {
         }
     }
 
-    /// Roughly what one worker holds besides its piece and its output.
     fn worker_memory(self, level: Level) -> usize {
         match self {
             Wrapper::Bzip2 => 24 * 100_000 * level.bzip2_block_size() as usize,
@@ -133,9 +117,6 @@ impl Wrapper {
         }
     }
 
-    /// Compress one piece, giving up once `stop` is raised. The pieces of
-    /// xz, lzip and zstd are long enough to take seconds, so those look at
-    /// the flag as they go; the others are over before it would matter.
     fn compress_piece(self, piece: &[u8], level: Level, stop: &AtomicBool) -> Result<Vec<u8>> {
         if stop.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(Error::Cancelled);
@@ -144,7 +125,7 @@ impl Wrapper {
             Wrapper::Gzip => gzip::compress(piece, level, &gzip::Member::default()),
             Wrapper::Bzip2 => bzip2::compress(piece, level.bzip2_block_size()),
             Wrapper::Xz => xz::encode::compress_at_unless(piece, level.search_depth(), level, stop),
-            Wrapper::Zstd => zstd::encode::compress_at_unless(piece, true, level.search_depth(), stop),
+            Wrapper::Zstd => zstd::encode::compress_at_unless(piece, true, level.zstd_search_depth(), stop),
             Wrapper::Lzip => lzip::compress_at_unless(piece, level.search_depth(), level, stop),
             Wrapper::None | Wrapper::Lzma | Wrapper::Compress => Err(self.unsupported()),
         }
@@ -190,7 +171,7 @@ fn holds_a_tar(archive: &Path, wrapper: Wrapper, limit: MemoryLimit) -> Result<b
         return Ok(true);
     }
 
-    let mut reader = wrapper.stream(BufReader::with_capacity(COPY_BUF, crate::utils::io::open(archive)?), limit)?;
+    let mut reader = wrapper.stream(BufReader::with_capacity(COPY_BUF, crate::utils::io::open(archive)?), limit, 1)?;
     let mut block = [0u8; crate::tar::header::BLOCK];
     if fill(&mut reader, &mut block)? < block.len() {
         return Ok(false);
@@ -216,7 +197,7 @@ fn holds_a_tar(archive: &Path, wrapper: Wrapper, limit: MemoryLimit) -> Result<b
 pub(crate) fn is_bare(archive: &Path, wrapper: Wrapper, limit: MemoryLimit) -> Result<bool> { Ok(!holds_a_tar(archive, wrapper, limit)?) }
 
 fn bare_entries(archive: &Path, wrapper: Wrapper, limit: MemoryLimit, stopper: &Stopper) -> Result<Vec<crate::pipeline::entry::Entry>> {
-    let mut reader = stopper.watch(wrapper.stream(BufReader::with_capacity(COPY_BUF, crate::utils::io::open(archive)?), limit)?);
+    let mut reader = stopper.watch(wrapper.stream(BufReader::with_capacity(COPY_BUF, crate::utils::io::open(archive)?), limit, 1)?);
     let mut chunk = vec![0u8; COPY_BUF];
     let mut size = 0u64;
     loop {
@@ -231,6 +212,7 @@ fn bare_entries(archive: &Path, wrapper: Wrapper, limit: MemoryLimit, stopper: &
 }
 
 fn extract_bare(archive: &Path, dest: &Path, wrapper: Wrapper, options: &ExtractOptions, reporter: &Reporter) -> Result<ExtractSummary> {
+    let readers = thread_count(options.threads, usize::MAX);
     let restore = Restore::new(options);
     let stopper = Stopper::new(options);
     let limit = options.memory();
@@ -267,7 +249,7 @@ fn extract_bare(archive: &Path, dest: &Path, wrapper: Wrapper, options: &Extract
     reporter.set_totals(0, 1);
     reporter.start_entry(&name);
 
-    let mut reader = wrapper.stream(BufReader::with_capacity(COPY_BUF, crate::utils::io::open(archive)?), limit)?;
+    let mut reader = wrapper.stream(BufReader::with_capacity(COPY_BUF, crate::utils::io::open(archive)?), limit, readers)?;
     let mut out = BufWriter::with_capacity(COPY_BUF, crate::utils::io::create(&target)?);
     let mut chunk = vec![0u8; COPY_BUF];
 
@@ -309,32 +291,24 @@ fn extract_bare(archive: &Path, dest: &Path, wrapper: Wrapper, options: &Extract
 
 const SPARSE_MINIMUM: u64 = 1 << 20;
 
-/// A tar whose entries can be reached in any order.
 enum Source {
     Plain(std::path::PathBuf),
     Buffered(Vec<u8>),
 }
 
-/// How a tarball's bytes are to be had.
 enum Opened<'a> {
-    /// Entries can be reached in any order, so they are planned first and
-    /// then written by several threads.
     Random(Source),
 
-    /// The decompressed tar is too large to hold, so it can only be read
-    /// once, from front to back. What was read while finding that out comes
-    /// first.
     Stream(Box<dyn Read + 'a>),
 }
 
 impl Source {
-    /// Open `path`, decompressing into memory while that stays under `hold`.
-    fn open<'a>(path: &Path, wrapper: Wrapper, hold: u64, limit: MemoryLimit, stopper: &'a Stopper) -> Result<Opened<'a>> {
+    fn open<'a>(path: &Path, wrapper: Wrapper, hold: u64, limit: MemoryLimit, readers: usize, stopper: &'a Stopper) -> Result<Opened<'a>> {
         if wrapper == Wrapper::None {
             return Ok(Opened::Random(Source::Plain(path.to_path_buf())));
         }
 
-        let mut reader = stopper.watch(wrapper.stream(BufReader::with_capacity(COPY_BUF, crate::utils::io::open(path)?), limit)?);
+        let mut reader = stopper.watch(wrapper.stream(BufReader::with_capacity(COPY_BUF, crate::utils::io::open(path)?), limit, readers)?);
         let mut held = Vec::new();
         let mut chunk = vec![0u8; COPY_BUF];
 
@@ -464,16 +438,6 @@ struct Parallel {
 }
 
 impl Parallel {
-    /// What each thread asked for adds to what the workers together may
-    /// hold, and the most that may come to.
-    ///
-    /// A worker holds its piece, its output and its compressor's tables:
-    /// about 26 MiB for bzip2, 130 MiB for xz at the default level, which
-    /// is what xz itself gives each of its threads, and close to a gigabyte
-    /// for xz at its best. The budget the rest of the pipeline works to,
-    /// 64 MiB, would leave bzip2 two workers and xz less than one. This one
-    /// gives every compressor but xz at its best a worker per thread, up to
-    /// sixteen, and that one two.
     const PER_THREAD: usize = 128 << 20;
     const BUDGET_MAX: usize = 2 << 30;
 
@@ -483,7 +447,7 @@ impl Parallel {
 
         let budget = (wanted * Self::PER_THREAD).clamp(512 << 20, Self::BUDGET_MAX);
         let each = chunk + chunk / 2 + wrapper.worker_memory(level);
-        let threads = ((budget / each).max(1)).min(wanted);
+        let threads = (budget / each).max(1).min(wanted);
 
         Parallel { out, wrapper, level, filling: Vec::new(), queued: Vec::new(), chunk, threads, stop }
     }
@@ -690,10 +654,6 @@ where
                         reporter.add_bytes(n as u64);
                     }
 
-                    // A file that shrank while it was read. Its header has
-                    // already promised the size it had, so the rest is made
-                    // up in zeros, as GNU tar does, a buffer at a time: what
-                    // is missing can be the whole of a very large file.
                     if written < *size {
                         buffer.fill(0);
                         while written < *size {
@@ -827,8 +787,6 @@ fn write_bodies(source: &Source, found: &[Scanned], bodies: &[Body], options: &E
     Ok(written.load(std::sync::atomic::Ordering::Relaxed))
 }
 
-/// Run `write`, and if it fails in a way that says the bytes are wrong,
-/// remove the file it was writing rather than leave it half made.
 fn discard_if_condemned<T>(target: &Path, write: impl FnOnce() -> Result<T>) -> Result<T> {
     write().inspect_err(|error| {
         if error.condemns_output() {
@@ -838,6 +796,7 @@ fn discard_if_condemned<T>(target: &Path, write: impl FnOnce() -> Result<T>) -> 
 }
 
 pub fn extract(archive: &Path, dest: &Path, wrapper: Wrapper, options: &ExtractOptions, reporter: &Reporter) -> Result<ExtractSummary> {
+    let readers = thread_count(options.threads, usize::MAX);
     if !holds_a_tar(archive, wrapper, options.memory())? {
         return extract_bare(archive, dest, wrapper, options, reporter);
     }
@@ -851,15 +810,12 @@ pub fn extract(archive: &Path, dest: &Path, wrapper: Wrapper, options: &ExtractO
     let limit = options.memory();
     let hold = MEMORY_BUDGET.min(options.memory_limit.unwrap_or(u64::MAX));
 
-    let source = match Source::open(archive, wrapper, hold, limit, &stopper)? {
+    let source = match Source::open(archive, wrapper, hold, limit, readers, &stopper)? {
         Opened::Random(source) => source,
         Opened::Stream(stream) => {
             let mut summary = ExtractSummary::default();
-            let reopen = || -> Result<Box<dyn Read + '_>> { Ok(Box::new(stopper.watch(wrapper.stream(BufReader::with_capacity(COPY_BUF, crate::utils::io::open(archive)?), limit)?))) };
+            let reopen = || -> Result<Box<dyn Read + '_>> { Ok(Box::new(stopper.watch(wrapper.stream(BufReader::with_capacity(COPY_BUF, crate::utils::io::open(archive)?), limit, readers)?))) };
 
-            // Stripping a shared root needs every name before the first
-            // file can be placed, and the stream can be read only once. So
-            // it is decoded a first time just for its names.
             let (stream, strip) = if options.strip_root {
                 drop(stream);
                 let found = scan(reopen()?)?;
@@ -911,9 +867,6 @@ pub fn extract(archive: &Path, dest: &Path, wrapper: Wrapper, options: &ExtractO
 
     let planned_links: crate::platform::policy::PlannedLinks = planned.iter().filter(|(_, index)| found[*index].meta.kind == EntryKind::Symlink).map(|(relative, _)| root.join(relative)).collect();
 
-    // What the archive holds where each link points, for a system that
-    // makes a link to a directory differently. A link is made in its turn
-    // here, often before the directory it points at.
     let mut shapes = crate::platform::policy::Shapes::where_links_have_kinds();
     for (relative, index) in &planned {
         let entry = &found[*index];
@@ -1026,11 +979,6 @@ fn make_hard_links(root: &Path, links: impl IntoIterator<Item = (std::path::Path
             continue;
         }
 
-        // The file a link names may lie behind a symbolic link, one from
-        // this archive or one that stood in the destination already, and
-        // linking to it would bring a file from outside in. That is an
-        // unsafe entry like any other: it stops the extraction unless the
-        // caller asked for such entries to be passed over.
         if crate::platform::policy::crosses_link(root, &link_target) {
             if options.unsafe_entries == crate::pipeline::UnsafeEntries::Skip {
                 summary.refused += 1;
@@ -1049,8 +997,6 @@ fn make_hard_links(root: &Path, links: impl IntoIterator<Item = (std::path::Path
     Ok(())
 }
 
-/// Give directories their recorded times and permissions, deepest first, now
-/// that nothing more will be written into them.
 fn date_directories<'a>(root: &Path, directories: impl Iterator<Item = (&'a Path, &'a EntryMeta)>, restore: &Restore) -> Result<()> {
     if !restore.anything() {
         return Ok(());
@@ -1068,8 +1014,6 @@ fn date_directories<'a>(root: &Path, directories: impl Iterator<Item = (&'a Path
     Ok(())
 }
 
-/// What one claimed path has added to the summary so far, so that a later
-/// entry of the same name can take it back.
 #[derive(Default)]
 struct Taken {
     files: u64,
@@ -1090,28 +1034,12 @@ struct LaterLink {
     meta: EntryMeta,
 }
 
-/// Extract a tar that can be read only once, writing each file as its bytes
-/// go by.
-///
-/// The planned extraction reads every header first, settles which entry
-/// wins each path, and only then writes. Here an entry is written before the
-/// ones after it are known, so when a later entry claims the same path, what
-/// the earlier one did is undone: its file is removed and its counts taken
-/// back. (A directory made only to hold that file stays, empty.) Links wait
-/// until every file is written, as they must be made last to be judged
-/// against everything else the archive holds.
-///
-/// A fault is met when the pass reaches it, so an extraction that fails
-/// leaves the entries before the fault on disk, where the planned one would
-/// often have written nothing yet.
 #[allow(clippy::too_many_arguments)]
 fn extract_in_passing<R: Read>(mut reader: TarReader<R>, root: &Path, strip: usize, options: &ExtractOptions, restore: &Restore, stopper: &Stopper, reporter: &Reporter, summary: &mut ExtractSummary) -> Result<()> {
     let mut rejected = Rejected::default();
     let mut claims = Claims::for_destination(root);
     let mut slots: Vec<Taken> = Vec::new();
 
-    // What the archive holds where each link points, for a system that
-    // makes a link to a directory differently.
     let mut shapes = crate::platform::policy::Shapes::where_links_have_kinds();
 
     let mut symlinks: Vec<LaterLink> = Vec::new();
@@ -1262,10 +1190,6 @@ fn extract_in_passing<R: Read>(mut reader: TarReader<R>, root: &Path, strip: usi
             continue;
         }
 
-        // Had the link been known before the files, an entry stored beneath
-        // it would have been refused for passing through a link. It was
-        // written into a real directory of the link's name instead, which is
-        // the same archive playing the same trick, so the link is refused.
         let beneath = fs::symlink_metadata(&target).is_ok_and(|found| found.is_dir());
         if beneath || crate::platform::policy::symlink_target_escapes(root, &target, &link.target, &planned_links) {
             if options.unsafe_entries == crate::pipeline::UnsafeEntries::Skip {
@@ -1335,11 +1259,6 @@ pub fn entries(archive: &Path, wrapper: Wrapper) -> Result<Vec<crate::pipeline::
 
 pub fn entries_within(archive: &Path, wrapper: Wrapper, limit: MemoryLimit) -> Result<Vec<crate::pipeline::entry::Entry>> { entries_watched(archive, wrapper, limit, &Stopper::never()) }
 
-/// List a tarball, giving up with [`Error::Cancelled`] once `stopper` is
-/// tripped.
-///
-/// Listing a compressed tarball decodes all of it, which for a large one
-/// takes as long as extracting it does, so it has to be as easy to stop.
 pub(crate) fn entries_watched(archive: &Path, wrapper: Wrapper, limit: MemoryLimit, stopper: &Stopper) -> Result<Vec<crate::pipeline::entry::Entry>> {
     stopper.check()?;
     if !holds_a_tar(archive, wrapper, limit)? {
@@ -1349,8 +1268,6 @@ pub(crate) fn entries_watched(archive: &Path, wrapper: Wrapper, limit: MemoryLim
     let listed = |entry: &crate::tar::TarEntry| crate::pipeline::entry::Entry { name: entry.name.clone(), size: entry.size, meta: entry.meta.clone(), detail: crate::pipeline::entry::EntryDetail::Tar(crate::pipeline::entry::TarDetail { typeflag: entry.kind.to_byte(), linkname: entry.linkname.clone(), uname: entry.uname.clone(), gname: entry.gname.clone(), devmajor: entry.devmajor, devminor: entry.devminor, sparse: entry.sparse.is_some() }) };
     let mut out = Vec::new();
 
-    // A plain tar is a file, so the data between its headers can be stepped
-    // over. A compressed one has to be decoded to reach the next header.
     if wrapper == Wrapper::None {
         let file = crate::utils::io::open(archive)?;
         let len = file.metadata()?.len();
@@ -1363,7 +1280,7 @@ pub(crate) fn entries_watched(archive: &Path, wrapper: Wrapper, limit: MemoryLim
         return Ok(out);
     }
 
-    let mut reader = TarReader::new(stopper.watch(wrapper.stream(BufReader::with_capacity(COPY_BUF, crate::utils::io::open(archive)?), limit)?)).within(limit);
+    let mut reader = TarReader::new(stopper.watch(wrapper.stream(BufReader::with_capacity(COPY_BUF, crate::utils::io::open(archive)?), limit, 1)?)).within(limit);
     while let Some(entry) = reader.next_entry()? {
         out.push(listed(&entry));
         reader.skip_data(&entry)?;
@@ -1372,19 +1289,12 @@ pub(crate) fn entries_watched(archive: &Path, wrapper: Wrapper, limit: MemoryLim
     Ok(out)
 }
 
-/// Read what is left of a decompressor once the tar inside it has ended.
-///
-/// A tar ends at its marker, but the stream around it goes on: padding, and
-/// then the checksum and sizes the wrapper closes with. Those are only
-/// checked when the decoder reaches them, so stopping at the marker would
-/// let a damaged tail go unnoticed.
 fn read_out<R: Read>(mut rest: R) -> Result<()> {
     let mut chunk = vec![0u8; COPY_BUF];
     while fill(&mut rest, &mut chunk)? > 0 {}
     Ok(())
 }
 
-/// Move past an entry's data in a tar `len` bytes long without reading it.
 fn step_over<R: Read + std::io::Seek>(reader: &mut TarReader<R>, entry: &crate::tar::TarEntry, len: u64) -> Result<()> {
     reader.seek_past(entry)?;
     if reader.position() > len {
@@ -1400,7 +1310,7 @@ struct Scanned {
     offset: u64,
     kind: Kind,
     linkname: String,
-    meta: crate::platform::EntryMeta,
+    meta: EntryMeta,
     sparse: Option<crate::tar::sparse::Map>,
 }
 
@@ -1425,7 +1335,6 @@ fn scan<R: Read>(plain: R) -> Result<Vec<Scanned>> {
     Ok(found)
 }
 
-/// [`scan`] for a tar that can be sought in: only its headers are read.
 fn scan_at(access: Access<'_>, stopper: &Stopper) -> Result<Vec<Scanned>> {
     let len = access.len()?;
     let mut reader = TarReader::new(access.open()?);

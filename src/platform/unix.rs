@@ -41,9 +41,6 @@ pub fn read_symlink_target(path: &Path) -> Result<Vec<u8>> {
     Ok(s.as_bytes().to_vec())
 }
 
-/// [`create_symlink`], for a caller that knows whether the link is to a
-/// directory. Here a link is a link whatever it points at, and the answer
-/// is not needed.
 pub fn create_symlink_to(target: &str, path: &Path, _directory: Option<bool>) -> Result<()> { create_symlink(target, path) }
 
 pub fn create_symlink(target: &str, path: &Path) -> Result<()> {

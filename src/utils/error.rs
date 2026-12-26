@@ -109,7 +109,7 @@ pub enum Unsupported {
 pub enum PathRejection {
     /// The name is an absolute path, or names a drive.
     Absolute,
-    /// The name escapes the destination with `..`.
+    /// The name climbs out of the destination through a parent folder.
     ParentTraversal,
     /// The name holds a character the platform rejects.
     IllegalCharacter,
@@ -127,8 +127,6 @@ impl Error {
     /// Whether the cause is a missing feature rather than a broken archive.
     pub fn is_unsupported(&self) -> bool { matches!(self, Error::Unsupported(_)) }
 
-    /// Whether the bytes an entry produced before failing are known to be
-    /// wrong, so that a file holding them should not be left behind.
     pub(crate) fn condemns_output(&self) -> bool { matches!(self, Error::Malformed { .. } | Error::ChecksumMismatch { .. } | Error::SizeMismatch { .. } | Error::WrongPassword | Error::AuthenticationFailed) }
 
     /// Whether a correct password is all that is missing.
@@ -233,10 +231,10 @@ impl From<io::Error> for Error {
     fn from(e: io::Error) -> Self {
         if e.get_ref().is_some_and(|inner| inner.is::<Error>()) {
             if let Some(boxed) = e.into_inner() {
-                match boxed.downcast::<Error>() {
-                    Ok(inner) => return *inner,
-                    Err(other) => return Error::Io(io::Error::other(other)),
-                }
+                return match boxed.downcast::<Error>() {
+                    Ok(inner) => *inner,
+                    Err(other) => Error::Io(io::Error::other(other)),
+                };
             }
             unreachable!("get_ref reported an inner error");
         }

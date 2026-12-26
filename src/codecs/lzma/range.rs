@@ -1,3 +1,4 @@
+use std::hint::select_unpredictable;
 use std::io::Read;
 
 use crate::utils::error::{Error, Result};
@@ -42,15 +43,8 @@ impl<R: Read> RangeDecoder<R> {
 
     pub(crate) fn into_buffer(self) -> Box<[u8]> { self.data }
 
-    /// Whether a byte has been asked for that the input did not have.
-    ///
-    /// A complete stream holds every byte its decoder reads: the encoder
-    /// flushes one for each the decoder is primed with. The zeros handed out
-    /// past the end only keep the hot loop free of error paths, and anything
-    /// decoded from them is not data.
     pub(crate) fn is_starved(&self) -> bool { self.synthetic > 0 }
 
-    /// Why the input ran out: the read error that ended it, or truncation.
     pub(crate) fn starvation(&mut self) -> Error {
         match self.failure.take() {
             Some(error) => Error::Io(error),
@@ -58,18 +52,8 @@ impl<R: Read> RangeDecoder<R> {
         }
     }
 
-    /// Whether the stream opened with the zero byte every range encoder
-    /// writes first.
-    ///
-    /// The byte carries no data, so a decoder can run without looking at it,
-    /// but xz and 7-Zip both refuse a stream that starts with anything else.
     pub(crate) fn starts_clean(&self) -> bool { self.lead == 0 }
 
-    /// Whether the coder has come to rest on the last byte of its input.
-    ///
-    /// An encoder flushes until nothing is left to tell apart, which leaves a
-    /// decoder that has read every byte holding zero. Anything else means the
-    /// bytes read so far are not the whole of what was encoded.
     pub(crate) fn is_settled(&self) -> bool { self.code == 0 }
 
     pub(crate) fn consumed(&self) -> usize { HEADER_LEN + self.total - (self.filled - self.pos) }
@@ -200,6 +184,28 @@ impl<R: Read> Hot<'_, R> {
 
         self.normalize();
         symbol
+    }
+
+    #[inline(always)]
+    pub(crate) fn literal(&mut self, probs: &mut [Prob; 0x300]) -> u32 {
+        let mut symbol = 1usize;
+        let mut prob = probs[1];
+
+        for _ in 0..8 {
+            let value = prob as u32;
+            let bound = (self.range >> PROB_BITS) * value;
+            let zero = self.code < bound;
+            let (low, high) = (probs[(symbol * 2) & 0x1FF], probs[(symbol * 2 + 1) & 0x1FF]);
+
+            self.range = select_unpredictable(zero, bound, self.range.wrapping_sub(bound));
+            self.code = select_unpredictable(zero, self.code, self.code.wrapping_sub(bound));
+            probs[symbol & 0xFF] = select_unpredictable(zero, value + (((1 << PROB_BITS) - value) >> MOVE_BITS), value - (value >> MOVE_BITS)) as Prob;
+            prob = select_unpredictable(zero, low, high);
+            symbol = symbol * 2 + usize::from(!zero);
+
+            self.normalize();
+        }
+        symbol as u32
     }
 
     #[inline(always)]

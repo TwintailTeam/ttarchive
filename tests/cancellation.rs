@@ -109,7 +109,6 @@ fn listing_a_tarball_reads_the_flag() {
         assert!(matches!(raised, Err(Error::Cancelled)), "{label}: listed to the end with the flag up: {:?}", raised.map(|entries| entries.len()));
     }
 
-    // A compressed file that holds no tar is listed by decoding it too.
     let bare = dir.write("notes.txt.gz", ttarchive::codecs::gzip::compress(&common::compressible(200_000), ttarchive::Level::Fast, &ttarchive::codecs::gzip::Member::default()).unwrap());
     assert_eq!(Archive::new(&bare).entries().unwrap().len(), 1);
     assert!(matches!(Archive::new(&bare).with_cancel(Arc::new(AtomicBool::new(true))).entries(), Err(Error::Cancelled)));

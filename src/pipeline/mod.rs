@@ -21,11 +21,11 @@ use crate::utils::limits::MemoryLimit;
 
 /// What to do about an entry that would write outside the destination.
 ///
-/// That means a name containing `..`, an absolute path or a drive letter, a
-/// symbolic link pointing somewhere outside, a hard link to a file that lies
-/// behind a symbolic link, or an entry of any name that would land beneath a
-/// symbolic link, whether the link came from the archive or stood in the
-/// destination already. Nothing is written through a link either way.
+/// That means a name that climbs to a parent folder, an absolute path or a
+/// drive letter, a symbolic link pointing somewhere outside, or a hard link to
+/// a file that lies behind a symbolic link. It also means an entry of any name
+/// that would land beneath a symbolic link, whether the link came from the
+/// archive or stood in the destination already. Nothing is written through a link either way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum UnsafeEntries {
     /// Stop the extraction. The default.
@@ -64,7 +64,7 @@ pub enum Overwrite {
 /// [`ExtractSummary::owners_not_restored`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Ownership {
-    /// Leave every file owned by the extracting user. The default, and what
+    /// Leave every file owned by the extracting user. This is the default and what
     /// `tar` does for anyone but root.
     #[default]
     Ignore,
@@ -109,7 +109,7 @@ pub struct ExtractOptions {
     /// The setuid and setgid bits lend a program its owner's rights, so they
     /// are restored only together with the owner they were recorded for:
     /// setuid when [`ExtractOptions::ownership`] gave the file its recorded
-    /// user, setgid when it gave it its recorded group. Otherwise they are
+    /// user, setgid when it gave it its recorded group. Otherwise, they are
     /// dropped, as `tar` does for anyone but root.
     ///
     /// When this is off, extracted files get the system's default permissions.
@@ -119,7 +119,7 @@ pub struct ExtractOptions {
     /// by default.
     ///
     /// Directories are done last, so writing their contents cannot change
-    /// their times afterwards. Symbolic links are left alone, since setting a
+    /// their times again. Symbolic links are left alone, since setting a
     /// time through one would change its target.
     ///
     /// When this is off, extracted files carry the time they were written.
@@ -171,7 +171,7 @@ pub struct ExtractOptions {
     ///
     /// Checked before each entry and while copying one, so a long extraction
     /// stops within one buffer. What was already written stays on disk, and the
-    /// call returns [`crate::Error::Cancelled`].
+    /// call returns an [`Error`](crate::Error) saying it was stopped.
     pub cancel: Option<Arc<AtomicBool>>,
 
     /// The most memory, in bytes, the archive may make a reader set aside for
@@ -262,7 +262,7 @@ pub struct CreateOptions {
     /// Checked before each entry, on every read of a file being stored, and
     /// by the threads that compress, each within a couple of megabytes of
     /// its work, so a long creation stops in well under a second. The call
-    /// returns [`crate::Error::Cancelled`] and what it had written of the
+    /// returns an [`Error`](crate::Error) saying it was stopped, and what it had written of the
     /// archive is removed.
     pub cancel: Option<Arc<AtomicBool>>,
 }
@@ -302,14 +302,14 @@ pub struct ExtractSummary {
 
     /// Files deleted because the archive marked them removed. 7z only.
     ///
-    /// An incremental 7z records a deletion as an anti item: an entry that
+    /// An incremental 7z records a deletion as an anti-item: an entry that
     /// names a path and carries nothing. Extracting one removes that path
     /// instead of writing it. Only paths that existed are counted.
     pub deleted: u64,
 
     /// Entries whose recorded owner could not be given back.
     ///
-    /// Always zero under [`Ownership::Ignore`]. Otherwise it counts every entry
+    /// Always zero under [`Ownership::Ignore`]. Otherwise, it counts every entry
     /// the system refused to hand over, which is all of them for anyone but
     /// root and everything on Windows. Entries that recorded no owner are not
     /// counted.
@@ -414,15 +414,10 @@ pub(crate) struct Stopper {
 impl Stopper {
     pub(crate) fn new(options: &ExtractOptions) -> Self { Stopper { flag: options.cancel.clone() } }
 
-    /// The stopper of a creation.
     pub(crate) fn of(options: &CreateOptions) -> Self { Stopper { flag: options.cancel.clone() } }
 
-    /// The flag itself, for code that cannot borrow the stopper: a
-    /// compressor's own threads, or a codec that knows nothing of this
-    /// module.
     pub(crate) fn flag(&self) -> Option<Arc<AtomicBool>> { self.flag.clone() }
 
-    /// A stopper nobody can trip, for callers that offer no way to cancel.
     pub(crate) fn never() -> Self { Stopper { flag: None } }
 
     #[inline]
@@ -439,12 +434,6 @@ impl Stopper {
     }
 }
 
-/// A reader or writer that stops with [`Error::Cancelled`] once asked to.
-///
-/// Decoding and copying one entry is a loop of reads and writes, so putting
-/// this around either end of it makes a long entry stop within one buffer.
-///
-/// [`Error::Cancelled`]: crate::utils::error::Error::Cancelled
 pub(crate) struct Watched<'a, T> {
     inner: T,
     stopper: &'a Stopper,

@@ -20,12 +20,6 @@ pub struct ZipReader<R> {
     prefix: u64,
 }
 
-/// How many bytes sit in front of the archive that its offsets do not count.
-///
-/// A self-extracting stub, a shebang line or any other file an archive was
-/// appended to moves everything without the offsets inside knowing. The gap
-/// between where the directory claims to end and where the record after it
-/// really is gives the length, accepted only if the directory is there.
 fn prefix_len<R: Read + Seek>(source: &mut R, directory: &eocd::Directory, recorded: u64) -> Result<u64> {
     let Some(gap) = recorded.checked_add(directory.size).and_then(|end| directory.directory_end.checked_sub(end)).filter(|gap| *gap > 0) else {
         return Ok(0);
@@ -176,9 +170,6 @@ impl EntryReader<'_> {
         }
         self.finished = true;
 
-        // Before anything else is said about the entry: a decoder that
-        // stopped short of the entry's end has not yet reached the code that
-        // says whether its bytes are the ones that were encrypted.
         self.rest.settle()?;
 
         let found = self.inner.count();
@@ -207,7 +198,6 @@ impl Read for EntryReader<'_> {
 
 pub fn read_range<R: Read + Seek>(source: R, range: &EntryRange, name: &str, out: &mut impl std::io::Write, reporter: &Reporter, buffer: &mut [u8], password: Option<&Password>) -> Result<()> { read_range_within(source, range, name, out, reporter, buffer, password, crate::utils::limits::MemoryLimit::default()) }
 
-/// [`read_range`], with the memory its decoder may set aside held to `limit`.
 #[allow(clippy::too_many_arguments)]
 pub fn read_range_within<R: Read + Seek>(source: R, range: &EntryRange, name: &str, out: &mut impl std::io::Write, reporter: &Reporter, buffer: &mut [u8], password: Option<&Password>, limit: crate::utils::limits::MemoryLimit) -> Result<()> {
     let method = Method::from_code(range.method_code)?;
@@ -231,9 +221,6 @@ pub fn read_range_within<R: Read + Seek>(source: R, range: &EntryRange, name: &s
         reporter.add_bytes(n as u64);
     }
 
-    // The decoder has stopped where its stream ends, which need not be where
-    // the entry does. An AES entry's authentication code follows its last
-    // byte, so the rest is read here for the code to be reached and checked.
     rest.settle()?;
 
     if written != range.uncompressed_size {

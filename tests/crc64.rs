@@ -98,8 +98,6 @@ fn the_field_arithmetic_behaves_like_the_table() {
 fn short_and_unaligned_inputs_agree_with_the_definition_from_any_starting_value() {
     use ttarchive::utils::crc64_ni;
 
-    // The definition, a bit at a time, sharing nothing with the tables or
-    // the instructions it is checking.
     fn bitwise(mut crc: u64, data: &[u8]) -> u64 {
         for &byte in data {
             crc ^= byte as u64;
@@ -117,7 +115,7 @@ fn short_and_unaligned_inputs_agree_with_the_definition_from_any_starting_value(
             for seed in [u64::MAX, 0, 0x0123_4567_89ab_cdef] {
                 assert_eq!(crc64_ni::update(seed, slice), bitwise(seed, slice), "{len} bytes from offset {start}, starting at {seed:#x}");
             }
-            assert_eq!(crc64::checksum(slice), !bitwise(u64::MAX, slice), "{len} bytes from offset {start}");
+            assert_eq!(checksum(slice), !bitwise(u64::MAX, slice), "{len} bytes from offset {start}");
         }
     }
 }

@@ -253,10 +253,6 @@ fn extract_defaults_to_directory_named_after_archive() {
 
 #[test]
 fn a_large_entry_compressed_in_pieces_matches_across_the_joins() {
-    // An entry over 8 MiB is cut into 2 MiB pieces that are compressed on
-    // separate threads. Here every piece opens with the 30 KB the one before
-    // closed on, and is noise otherwise, so the only thing there is to find
-    // lies across a join.
     const PIECE: usize = 2 * 1024 * 1024;
     const ECHO: usize = 30_000;
 

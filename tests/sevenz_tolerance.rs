@@ -10,8 +10,6 @@ fn hostile(name: &str) -> PathBuf { Path::new(env!("CARGO_MANIFEST_DIR")).join("
 
 #[test]
 fn a_folder_packed_with_a_coder_from_a_fork_does_not_hide_the_rest_of_the_archive() {
-    // Two folders of one file each: ok.txt is stored, zstd.txt claims the
-    // Zstandard coder of the 7-Zip ZS fork.
     let archive = hostile("one_unknown_coder.7z");
 
     let listed: Vec<(String, u64)> = Archive::new(&archive).entries().unwrap().into_iter().map(|entry| (entry.name, entry.size)).collect();
@@ -39,7 +37,6 @@ fn a_coder_nothing_knows_is_named_by_its_id() {
     assert_eq!(Codec::recognise(CoderId::new(&[0x21]).unwrap()), Codec::Lzma2);
 }
 
-/// An archive of `count` one-byte files, each stored in a folder of its own.
 fn many_folders(path: &Path, count: usize) {
     use ttarchive::sevenz::writer::{Item, Options, Packing, SevenZWriter};
 
@@ -51,8 +48,6 @@ fn many_folders(path: &Path, count: usize) {
     writer.finish().unwrap();
 }
 
-/// Open the archive and read every entry through its own folder, then plan
-/// an extraction of them all, which is everything short of writing files.
 fn open_and_read_everything(archive: &Path, count: usize) -> std::time::Duration {
     use std::io::Read;
 
@@ -86,19 +81,14 @@ fn an_archive_of_many_folders_opens_in_time_proportional_to_their_number() {
     many_folders(&few, small);
     many_folders(&many, large);
 
-    // Warm the cache and the allocator, then take the better of two runs.
     open_and_read_everything(&few, small);
     let quick = (0..2).map(|_| open_and_read_everything(&few, small)).min().unwrap();
     let slow = (0..2).map(|_| open_and_read_everything(&many, large)).min().unwrap();
     eprintln!("{small} folders: {quick:?}; {large} folders: {slow:?}");
 
-    // Eight times the folders should cost about eight times the work. Work
-    // that grows with the square would cost sixty-four times.
     assert!(slow < quick * 24 + std::time::Duration::from_millis(250), "{small} folders took {quick:?} and {large} took {slow:?}");
 }
 
-/// A stand-in for a self-extractor's program: bytes that are not an archive,
-/// with the 7z signature turning up in them where no archive starts.
 fn stub(len: usize) -> Vec<u8> {
     let mut program = common::pseudo_random(len, 77);
     program[..2].copy_from_slice(b"MZ");
@@ -169,8 +159,6 @@ fn an_archive_too_far_into_a_file_or_only_a_signature_is_not_found() {
     let decoys = dir.write("decoys.bin", stub(200_000));
     assert!(matches!(Archive::new(&decoys).entries(), Err(ttarchive::Error::UnknownFormat { .. })), "six bytes were taken for an archive");
 
-    // A signature whose start header checks out but points past the end of
-    // the file is no archive either.
     let mut cut = stub(50_000);
     let whole = std::fs::read(&archive).unwrap();
     cut.extend_from_slice(&whole[..whole.len() - 10]);
@@ -187,9 +175,6 @@ fn an_archive_is_looked_for_as_far_into_a_file_as_7zip_looks() {
     Archive::new(&archive).create_from([dir.join("src")]).unwrap();
     let packed = std::fs::read(&archive).unwrap();
 
-    // 7-Zip finds an archive that starts up to eight mebibytes in, and no
-    // further. The lengths around one mebibyte are where the search moves
-    // from one piece of the file to the next.
     for (len, found) in [((1usize << 20) - 2, true), (1 << 20, true), ((1 << 20) + 1, true), (3 << 20, true), (1 << 23, true), ((1 << 23) + 1, false)] {
         let mut file = stub(len);
         file.extend_from_slice(&packed);
@@ -213,8 +198,6 @@ fn an_archive_is_looked_for_as_far_into_a_file_as_7zip_looks() {
     }
 }
 
-/// Store the archive's header as one more packed stream and put an encoded
-/// header after it that says so, which is what packing a header means.
 fn wrap_the_header_once_more(archive: &mut Vec<u8>) {
     use ttarchive::sevenz::number::put_number;
     use ttarchive::utils::crc32::checksum;
@@ -256,7 +239,6 @@ fn a_header_packed_more_than_once_is_unwrapped_as_far_as_it_goes_but_not_for_eve
     let plain = Archive::new(&archive).entries().unwrap().len();
     assert!(plain >= 40);
 
-    // The writer packs the header once. Three more layers still open.
     for layers in 2..=4 {
         wrap_the_header_once_more(&mut bytes);
         let wrapped = dir.write(format!("wrapped-{layers}.7z"), &bytes);
@@ -276,8 +258,6 @@ fn a_header_packed_more_than_once_is_unwrapped_as_far_as_it_goes_but_not_for_eve
 fn a_coder_asking_for_more_memory_than_the_limit_is_refused_by_name_and_allowed_once_the_limit_is_lifted() {
     use ttarchive::Error;
 
-    // Each holds five bytes behind a coder that declares a dictionary or
-    // model of 1.5 GiB or more.
     for (name, least) in [("lzma2_dict1g5.7z", 3u64 << 29), ("lzma2_dict4g.7z", u32::MAX as u64), ("lzma_dict4g.7z", u32::MAX as u64), ("ppmd_mem4g.7z", 1 << 31)] {
         let archive = hostile(name);
         let dir = TempDir::new("7z-coder-memory");
@@ -294,13 +274,6 @@ fn a_coder_asking_for_more_memory_than_the_limit_is_refused_by_name_and_allowed_
             other => panic!("{name}: expected the memory limit to be named, got {other}"),
         }
 
-        // The dictionary is only ever as large as what has been decoded, so
-        // lifting the limit costs nothing for five bytes. PPMd sets its whole
-        // model aside at once, but as zeroed pages it never touches, which
-        // costs address space and not memory. A system that will not promise
-        // even that says so. Either way the size is no longer what refuses
-        // it: the PPMd fixture's sixteen packed zeros are more than its five
-        // bytes use, and it is that the decoder objects to.
         let lifted = Archive::new(&archive).set_memory_limit(None).extract_to(dir.join("lifted"));
         match lifted {
             Ok(summary) if !name.starts_with("ppmd") => assert_eq!(summary.bytes, 5, "{name}"),

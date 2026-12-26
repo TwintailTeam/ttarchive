@@ -1,9 +1,3 @@
-//! An entry whose own name is harmless can still be headed somewhere it
-//! must not go: into a directory that, in the destination, is a link to
-//! somewhere else. Nothing is ever written through such a link. Whether the
-//! entry stops the extraction or is passed over is the caller's choice, as
-//! for any other unsafe entry.
-
 #![cfg(unix)]
 
 mod common;
@@ -13,9 +7,6 @@ use std::path::{Path, PathBuf};
 use common::TempDir;
 use ttarchive::{Archive, ArchiveType, Error, ExtractOptions, Overwrite, UnsafeEntries};
 
-/// Entries of the archive that land beneath a link in the destination:
-/// `sub/`, `sub/a.txt`, `sub/link`, `sub/nested/`, `sub/nested/b.txt`,
-/// `deep/inner/` and `deep/inner/c.txt`.
 const BENEATH: u64 = 7;
 
 fn archive(dir: &TempDir, kind: ArchiveType) -> PathBuf {
@@ -35,8 +26,6 @@ fn archive(dir: &TempDir, kind: ArchiveType) -> PathBuf {
     path
 }
 
-/// A destination in which `sub` and `deep/inner` are links to a directory
-/// outside it.
 fn destination(dir: &TempDir, tag: &str) -> (PathBuf, PathBuf) {
     let outside = dir.join(format!("outside-{tag}"));
     let dest = dir.join(format!("dest-{tag}"));
@@ -54,8 +43,6 @@ fn untouched(outside: &Path, label: &str) {
     assert_eq!(std::fs::read(outside.join("keep.txt")).unwrap(), b"here before the extraction", "{label}");
 }
 
-/// Each format, and a tarball both as it is planned and as it is read in one
-/// pass, which a small memory limit forces.
 fn ways() -> Vec<(ArchiveType, Option<u64>, &'static str)> { vec![(ArchiveType::Zip, None, "zip"), (ArchiveType::SevenZ, None, "7z"), (ArchiveType::Tar, None, "tar"), (ArchiveType::TarGz, None, "tar.gz, planned"), (ArchiveType::TarGz, Some(700), "tar.gz, in one pass")] }
 
 #[test]
@@ -125,8 +112,6 @@ fn a_directory_entry_does_not_restore_its_mode_or_time_through_a_link() {
         }
         Archive::new(&path).with_extract_options(options).extract_to(&dest).unwrap_or_else(|e| panic!("{label}: {e}"));
 
-        // The archive's `sub/` has the mode and time of the source's, and
-        // would have given them to whatever the link names.
         let after = std::fs::metadata(&outside).unwrap();
         assert_eq!(after.permissions().mode() & 0o777, 0o700, "{label}: the mode of a directory outside the destination was changed");
         assert_eq!(after.modified().unwrap(), before, "{label}: the time of a directory outside the destination was changed");

@@ -9,9 +9,6 @@ use ttarchive::codecs::lzma::encode::{self, Encoder, Feed, Finder};
 use ttarchive::codecs::lzma::{LzmaDecoder, Properties, alone, lzma2};
 use ttarchive::codecs::{lzip, xz};
 
-/// Sentences from a small vocabulary, with the odd number and a line break:
-/// text that has a great deal to match but nothing that repeats exactly for
-/// long.
 fn prose(len: usize, seed: u32) -> Vec<u8> {
     const WORDS: [&str; 40] = ["the", "of", "and", "archive", "entry", "header", "stream", "window", "match", "literal", "distance", "length", "repeat", "price", "state", "table", "block", "chunk", "reader", "writer", "to", "in", "is", "that", "it", "for", "with", "as", "on", "by", "from", "at", "be", "this", "which", "or", "an", "are", "not", "one"];
 
@@ -50,8 +47,6 @@ fn prose(len: usize, seed: u32) -> Vec<u8> {
     out
 }
 
-/// Fixed-width records with a counter, a few slowly changing fields and
-/// some noise: the shape of tables and of much binary data.
 fn records(len: usize, seed: u32) -> Vec<u8> {
     let noise = pseudo_random(len / 4 + 16, seed);
     let mut out = Vec::with_capacity(len + 24);
@@ -83,8 +78,6 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> { vec![("prose", prose(700_000, 3))
 
 #[test]
 fn the_default_level_packs_about_as_small_as_the_xz_tool_at_its_default() {
-    // For scale: the greedy parser this replaced made 188,712 and 127,920
-    // bytes of the two generated inputs, and xz -6 makes 154,236 and 105,832.
     let bounds = [("prose", 162_000usize), ("records", 112_000)];
 
     for (label, data) in samples() {
@@ -103,8 +96,6 @@ fn the_default_level_packs_about_as_small_as_the_xz_tool_at_its_default() {
 
 #[test]
 fn a_higher_level_is_never_much_larger_and_reaches_further_back() {
-    // The opening comes again after more than the megabyte the fast level
-    // can see behind it, and within what the others can.
     let opening = prose(200_000, 11);
     let mut data = opening.clone();
     data.extend_from_slice(&prose(1_150_000, 12));
@@ -185,9 +176,6 @@ fn a_stream_pushed_in_odd_pieces_is_byte_for_byte_what_one_push_writes() {
 
 #[test]
 fn renumbering_the_match_finder_changes_nothing_it_finds() {
-    // The finder keeps positions in 32 bits and moves them all down before
-    // they run out. Started a little short of that point, it has to write
-    // the same stream as one started from nothing.
     let data = [prose(300_000, 31), records(200_000, 32), prose(300_000, 31)].concat();
     let props = Properties { lc: 3, lp: 0, pb: 2, dict_size: 1 << 19 };
 
@@ -213,7 +201,6 @@ fn renumbering_the_match_finder_changes_nothing_it_finds() {
 fn the_memory_an_encoder_holds_is_reported_near_what_xz_needs_at_the_same_dictionary() {
     let mib = |bytes: usize| bytes >> 20;
 
-    // xz reports 94 MiB at -6 (8 MiB dictionary) and 674 MiB at -9 (64 MiB).
     let default = encode::encoder_memory(usize::MAX, Level::Default);
     let best = encode::encoder_memory(usize::MAX, Level::Best);
     assert!((80..=110).contains(&mib(default)), "default: {} MiB", mib(default));
@@ -222,7 +209,6 @@ fn the_memory_an_encoder_holds_is_reported_near_what_xz_needs_at_the_same_dictio
     let fast = encode::encoder_memory(usize::MAX, Level::Fast);
     assert!(mib(fast) <= 12, "fast: {} MiB", mib(fast));
 
-    // A short input needs tables only for itself.
     let small = encode::encoder_memory(100_000, Level::Best);
     assert!(small < 4 << 20, "100 kB at best: {small} bytes");
     assert!(encode::encoder_memory(3 << 20, Level::Best) < encode::encoder_memory(30 << 20, Level::Best));

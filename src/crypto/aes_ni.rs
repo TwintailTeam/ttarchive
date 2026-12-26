@@ -56,8 +56,6 @@ fn keystream_agrees(key: &[u8]) -> bool {
     })
 }
 
-/// One block each way through the entry points [`Aes`] and [`AesDecrypt`]
-/// use, and a chain of blocks through CBC encryption.
 fn blocks_agree(key: &[u8]) -> bool {
     let (Some(forward), Some(backward), Some(hardware)) = (Aes::new(key), AesDecrypt::new(key), AesNi::build(key)) else {
         return false;
@@ -91,9 +89,6 @@ fn blocks_agree(key: &[u8]) -> bool {
 
     let mut by_hardware = first;
     let mut opened = sealed;
-    // SAFETY: `agrees` runs only once `cpu::aes()` has reported the AES
-    // instructions, and the keys are the schedules `Aes` and `AesDecrypt`
-    // built for `rounds` rounds.
     unsafe {
         encrypt_block_impl(forward.round_key_bytes(), forward.rounds(), &mut by_hardware);
         decrypt_block_impl(backward.round_key_bytes(), forward.rounds(), &mut opened);
@@ -150,12 +145,8 @@ pub(crate) struct AesNiDecrypt {
 unsafe impl Send for AesNiDecrypt {}
 unsafe impl Sync for AesNiDecrypt {}
 
-/// Overwrite a key schedule with zeros in a way the compiler may not leave
-/// out; see [`crate::crypto::Secret`].
 fn wipe_schedule(round_keys: &mut [Block; SCHEDULE]) {
     for key in round_keys.iter_mut() {
-        // SAFETY: `key` is a valid, aligned, exclusive reference to a vector
-        // of plain bytes, for which all zeros is a value.
         unsafe { std::ptr::write_volatile(key, std::mem::zeroed()) };
     }
     std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
@@ -186,30 +177,19 @@ impl AesNi {
     }
 }
 
-/// Encrypt one block with the schedule [`Aes`] built.
-///
-/// For callers that have seen [`available`] return true.
 pub(crate) fn encrypt_block(round_keys: &[u8; 240], rounds: usize, block: &mut [u8; BLOCK_SIZE]) {
     debug_assert!(rounds < SCHEDULE);
-    // SAFETY: the caller has seen `available()` return true, so the CPU has
-    // the AES instructions; `rounds + 1` sixteen-byte keys fit in 240 bytes
-    // for every key size `Aes` accepts.
     unsafe { encrypt_block_impl(round_keys, rounds, block) }
 }
 
-/// Decrypt one block with the schedule [`AesDecrypt`] built, which is the
-/// one the equivalent inverse cipher wants.
 pub(crate) fn decrypt_block(round_keys: &[u8; 240], rounds: usize, block: &mut [u8; BLOCK_SIZE]) {
     debug_assert!(rounds < SCHEDULE);
-    // SAFETY: as for `encrypt_block`.
     unsafe { decrypt_block_impl(round_keys, rounds, block) }
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "aes,sse2")]
 unsafe fn encrypt_block_impl(round_keys: &[u8; 240], rounds: usize, block: &mut [u8; BLOCK_SIZE]) {
-    // SAFETY: every load is unaligned and inside `round_keys` (index at most
-    // `rounds`, which is at most 14) or `block`.
     unsafe {
         let key = |index: usize| _mm_loadu_si128(round_keys.as_ptr().add(index * BLOCK_SIZE).cast());
 
@@ -225,7 +205,6 @@ unsafe fn encrypt_block_impl(round_keys: &[u8; 240], rounds: usize, block: &mut 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "aes,sse2")]
 unsafe fn decrypt_block_impl(round_keys: &[u8; 240], rounds: usize, block: &mut [u8; BLOCK_SIZE]) {
-    // SAFETY: as for `encrypt_block_impl`.
     unsafe {
         let key = |index: usize| _mm_loadu_si128(round_keys.as_ptr().add(index * BLOCK_SIZE).cast());
 
@@ -241,8 +220,6 @@ unsafe fn decrypt_block_impl(round_keys: &[u8; 240], rounds: usize, block: &mut 
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "aes,neon")]
 unsafe fn encrypt_block_impl(round_keys: &[u8; 240], rounds: usize, block: &mut [u8; BLOCK_SIZE]) {
-    // SAFETY: every load is inside `round_keys` (index at most `rounds`,
-    // which is at most 14) or `block`.
     unsafe {
         let key = |index: usize| vld1q_u8(round_keys.as_ptr().add(index * BLOCK_SIZE));
 
@@ -258,8 +235,6 @@ unsafe fn encrypt_block_impl(round_keys: &[u8; 240], rounds: usize, block: &mut 
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "aes,neon")]
 unsafe fn decrypt_block_impl(round_keys: &[u8; 240], rounds: usize, block: &mut [u8; BLOCK_SIZE]) {
-    // SAFETY: as for `encrypt_block_impl`. The schedule is the equivalent
-    // inverse one, used from its last key back to its first.
     unsafe {
         let key = |index: usize| vld1q_u8(round_keys.as_ptr().add(index * BLOCK_SIZE));
 
@@ -273,20 +248,14 @@ unsafe fn decrypt_block_impl(round_keys: &[u8; 240], rounds: usize, block: &mut 
 }
 
 impl AesNi {
-    /// Encrypt whole blocks in CBC mode where they lie, carrying the chain
-    /// value in and out through `chain`.
     pub(crate) fn cbc_encrypt(&self, chain: &mut [u8; BLOCK_SIZE], data: &mut [u8]) {
         debug_assert_eq!(data.len() % BLOCK_SIZE, 0);
-        // SAFETY: an `AesNi` exists only where `build` was reached, which is
-        // after `cpu::aes()` reported the AES instructions.
         unsafe { self.cbc_encrypt_impl(chain, data) }
     }
 
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     #[target_feature(enable = "aes,sse2")]
     unsafe fn cbc_encrypt_impl(&self, chain: &mut [u8; BLOCK_SIZE], data: &mut [u8]) {
-        // SAFETY: every load and store is unaligned and inside `chain` or a
-        // sixteen-byte chunk of `data`.
         unsafe {
             let mut previous = _mm_loadu_si128(chain.as_ptr().cast());
 
@@ -306,8 +275,6 @@ impl AesNi {
     #[cfg(target_arch = "aarch64")]
     #[target_feature(enable = "aes,neon")]
     unsafe fn cbc_encrypt_impl(&self, chain: &mut [u8; BLOCK_SIZE], data: &mut [u8]) {
-        // SAFETY: every load and store is inside `chain` or a sixteen-byte
-        // chunk of `data`.
         unsafe {
             let mut previous = vld1q_u8(chain.as_ptr());
 

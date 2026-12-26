@@ -68,9 +68,6 @@ fn codec_memory_past_the_ceiling_is_refused_as_unsupported() {
 
 #[test]
 fn an_allocation_the_machine_cannot_make_is_an_error_rather_than_an_abort() {
-    // Half the address space is out of reach where pointers are 64 bits wide.
-    // A 32-bit process may well be given it, so there a second half is asked
-    // for while the first is held, and the two together cannot be had.
     let error = match zeroed(usize::MAX / 2) {
         Err(error) => error,
         Ok(_held) => zeroed(usize::MAX / 2).map(|granted| granted.len()).unwrap_err(),
@@ -88,8 +85,6 @@ fn a_ppmd_coder_asking_for_more_than_it_may_have_is_refused_before_anything_is_a
 
     let stream = [0u8; 64];
 
-    // The format's own ceiling is a few bytes short of 4 GiB, and a coder
-    // past it is refused outright.
     let error = ppmd::h::Reader::new(&stream[..], 1_000, 6, u32::MAX).err().expect("refused");
     assert!(error.is_unsupported(), "{error}");
     let mut properties = vec![6u8];
@@ -97,7 +92,6 @@ fn a_ppmd_coder_asking_for_more_than_it_may_have_is_refused_before_anything_is_a
     let error = ppmd::h::from_properties(&stream[..], &properties, 1_000).err().expect("refused");
     assert!(error.is_unsupported(), "{error}");
 
-    // Below that it is the caller's limit that decides, at the first read.
     for mem_size in [MAX_CODEC_MEMORY + 1, ppmd::h::MAX_MEM_SIZE] {
         let started = Instant::now();
         let mut reader = ppmd::h::Reader::new(&stream[..], 1_000, 6, mem_size).expect("the format allows it").within(MemoryLimit::default());
@@ -125,7 +119,7 @@ fn a_real_archive_rewritten_to_claim_four_gigabytes_fails_cleanly() {
 
     let started = Instant::now();
     let error = Archive::new(&bomb).extract_to(dir.join("out")).expect_err("four gigabytes is refused");
-    assert!(matches!(error, ttarchive::Error::MemoryLimit { needed: 0xFFFF_FFFF, limit: 0x4000_0000, .. }), "{error}");
+    assert!(matches!(error, Error::MemoryLimit { needed: 0xFFFF_FFFF, limit: 0x4000_0000, .. }), "{error}");
     assert!(started.elapsed() < Duration::from_secs(1), "refusing took {:?}", started.elapsed());
 }
 
@@ -293,8 +287,7 @@ fn a_sparse_entry_claiming_four_terabytes_of_holes_is_restored_as_holes_rather_t
                 assert!(fs::metadata(&restored).unwrap().blocks() < 1024, "the holes were written out as zeros");
             }
         }
-        // A file system with no sparse files, or none this large, says so.
-        Err(error) => assert!(matches!(error, ttarchive::Error::Io(_)), "{error}"),
+        Err(error) => assert!(matches!(error, Error::Io(_)), "{error}"),
     }
     assert!(resident_peak_kib().saturating_sub(before) < 64 * 1024, "the holes were held in memory");
 }

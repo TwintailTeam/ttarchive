@@ -56,12 +56,8 @@ pub struct EntryMeta {
     pub mtime: Option<i64>,
     pub atime: Option<i64>,
     pub ctime: Option<i64>,
-    /// The part of `mtime` below a second, in nanoseconds. Zero when the
-    /// source recorded whole seconds only.
     pub mtime_nanos: u32,
-    /// The part of `atime` below a second, in nanoseconds.
     pub atime_nanos: u32,
-    /// The part of `ctime` below a second, in nanoseconds.
     pub ctime_nanos: u32,
     pub uid: Option<u32>,
     pub gid: Option<u32>,

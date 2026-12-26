@@ -31,7 +31,6 @@ impl Sliding {
 
     pub fn push(&mut self, more: &[u8]) { self.bytes.extend_from_slice(more); }
 
-    /// Drop everything held and count positions from zero again.
     pub fn restart(&mut self) {
         self.bytes.clear();
         self.base = 0;

@@ -68,7 +68,6 @@ impl<R: Read> Read for Tracked<'_, R> {
 impl<R: Read> TarReader<R> {
     pub fn new(inner: R) -> Self { TarReader { inner, position: 0, global: Attributes::default(), finished: false, limit: MemoryLimit::default() } }
 
-    /// Hold what the archive makes this reader set aside to `limit`.
     pub fn within(mut self, limit: MemoryLimit) -> Self {
         self.limit = limit;
         self
@@ -274,13 +273,6 @@ impl<R: Read> TarReader<R> {
         Ok(stored)
     }
 
-    /// Write a sparse entry into `file` with its holes left as holes.
-    ///
-    /// The stored bytes go where the entry's map places them and the file is
-    /// then set to its full length, so nothing the size of the holes is ever
-    /// held in memory or, on a file system with sparse files, on disk.
-    /// Returns the file's full length. `on_bytes` is told of the stored bytes
-    /// as they are written and of the holes at the end.
     pub fn restore_sparse(&mut self, entry: &TarEntry, file: &mut std::fs::File, buffer: &mut [u8], mut on_bytes: impl FnMut(u64)) -> Result<u64> {
         let Some(recorded) = entry.sparse.as_ref().filter(|_| entry.is_sparse() && entry.kind.carries_data()) else {
             return self.copy_data(entry, file, buffer, on_bytes);
@@ -344,11 +336,6 @@ impl<R: Read> TarReader<R> {
 }
 
 impl<R: Read + std::io::Seek> TarReader<R> {
-    /// Step over an entry's data without reading it.
-    ///
-    /// Seeking past the end of a file is not an error, so a caller that
-    /// cares whether the data was all there compares [`TarReader::position`]
-    /// with the length of what it is reading.
     pub fn seek_past(&mut self, entry: &TarEntry) -> Result<()> {
         if !entry.kind.carries_data() {
             return Ok(());

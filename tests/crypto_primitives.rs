@@ -64,7 +64,6 @@ fn pbkdf2_known_vectors() {
 
 #[test]
 fn pbkdf2_matches_its_definition_in_terms_of_hmac() {
-    // The definition, with nothing cached: each round is a whole HMAC.
     fn by_definition(password: &[u8], salt: &[u8], iterations: u32, len: usize) -> Vec<u8> {
         let mut out = Vec::new();
         for index in 1u32.. {
@@ -244,13 +243,10 @@ fn sevenz_aes_cbc_encrypt_is_undone_by_the_reader() {
 
 #[test]
 fn salts_and_ivs_do_not_repeat_and_are_not_visibly_patterned() {
-    // This cannot show that the bytes come from the system's generator, only
-    // catch a generator that is plainly broken: a constant, a counter, or one
-    // that starts over.
     let mut seen = std::collections::HashSet::new();
     let mut all = Vec::new();
     for _ in 0..4000 {
-        let properties = sevenz_aes::Properties::generate(19).unwrap();
+        let properties = Properties::generate(19).unwrap();
         assert_eq!(properties.salt.len(), 8);
         assert!(seen.insert((properties.salt.clone(), properties.iv)), "a salt and IV came up twice in 4000 draws");
         all.extend_from_slice(&properties.salt);
@@ -353,14 +349,9 @@ fn hardware_and_software_cbc_agree() {
 fn cbc_encryption_matches_the_nist_vectors_with_and_without_the_cpu() {
     use ttarchive::crypto::aes::{CbcDecrypt, CbcEncrypt};
 
-    // NIST SP 800-38A, F.2.1, F.2.3 and F.2.5.
     let plain = unhex("6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710");
     let iv: [u8; 16] = unhex("000102030405060708090a0b0c0d0e0f").try_into().unwrap();
-    let vectors = [
-        ("2b7e151628aed2a6abf7158809cf4f3c", "7649abac8119b246cee98e9b12e9197d5086cb9b507219ee95db113a917678b273bed6b8e3c1743b7116e69e222295163ff1caa1681fac09120eca307586e1a7"),
-        ("8e73b0f7da0e6452c810f32b809079e562f8ead2522c6b7b", "4f021db243bc633d7178183a9fa071e8b4d9ada9ad7dedf4e5e738763f69145a571b242012fb7ae07fa9baac3df102e008b0e27988598881d920a9e64f5615cd"),
-        ("603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4", "f58c4c04d6e5f1ba779eabfb5f7bfbd69cfc4e967edb808d679f777bc6702c7d39f23369a9d9bacfa530e26304231461b2eb05e2c39be9fcda6c19078c6a9d1b"),
-    ];
+    let vectors = [("2b7e151628aed2a6abf7158809cf4f3c", "7649abac8119b246cee98e9b12e9197d5086cb9b507219ee95db113a917678b273bed6b8e3c1743b7116e69e222295163ff1caa1681fac09120eca307586e1a7"), ("8e73b0f7da0e6452c810f32b809079e562f8ead2522c6b7b", "4f021db243bc633d7178183a9fa071e8b4d9ada9ad7dedf4e5e738763f69145a571b242012fb7ae07fa9baac3df102e008b0e27988598881d920a9e64f5615cd"), ("603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4", "f58c4c04d6e5f1ba779eabfb5f7bfbd69cfc4e967edb808d679f777bc6702c7d39f23369a9d9bacfa530e26304231461b2eb05e2c39be9fcda6c19078c6a9d1b")];
 
     for (key, cipher) in vectors {
         let key = unhex(key);
@@ -371,7 +362,6 @@ fn cbc_encryption_matches_the_nist_vectors_with_and_without_the_cpu() {
             assert_eq!(hex(&whole), cipher, "{} bit key, {label}", key.len() * 8);
         }
 
-        // The chain has to carry from one call to the next.
         let mut pieces = plain.clone();
         let mut encrypt = CbcEncrypt::new(&key, iv).unwrap();
         for piece in pieces.chunks_mut(16) {

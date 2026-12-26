@@ -365,10 +365,10 @@ fn a_tar_link_that_walks_through_another_link_is_refused() {
     std::os::unix::fs::symlink("x/l/..", dir.join("src/m")).unwrap();
 
     let archive = dir.join("chain.tar");
-    ttarchive::Archive::new(&archive).create_from([dir.join("src/x"), dir.join("src/m")]).unwrap();
+    Archive::new(&archive).create_from([dir.join("src/x"), dir.join("src/m")]).unwrap();
 
     let dest = dir.join("deep/dest");
-    let error = ttarchive::Archive::new(&archive).extract_to(&dest).expect_err("m resolves to the parent of the destination");
+    let error = Archive::new(&archive).extract_to(&dest).expect_err("m resolves to the parent of the destination");
     assert!(matches!(error, ttarchive::Error::UnsafeEntryPath { .. }), "{error}");
     assert!(std::fs::symlink_metadata(dest.join("m")).is_err(), "the escaping link must not be created");
 }
@@ -381,15 +381,8 @@ fn a_tar_hard_link_to_a_file_behind_a_link_on_disk_is_refused_or_skipped_as_aske
     let dir = common::TempDir::new("tar-safe-hard-link");
     let secret = dir.write("outside/secret.txt", b"not the archive's to link to");
 
-    // Each archive names its file through a link that stands in the
-    // destination before anything is extracted: directly, through a second
-    // link, and below a real directory.
     type Links = &'static [(&'static str, &'static str)];
-    let cases: [(&str, Links, &str); 3] = [
-        ("direct", &[("link", "../outside")], "link/secret.txt"),
-        ("chained", &[("first", "second"), ("second", "../outside")], "first/secret.txt"),
-        ("deeper", &[("real/link", "../../outside")], "real/link/secret.txt"),
-    ];
+    let cases: [(&str, Links, &str); 3] = [("direct", &[("link", "../outside")], "link/secret.txt"), ("chained", &[("first", "second"), ("second", "../outside")], "first/secret.txt"), ("deeper", &[("real/link", "../../outside")], "real/link/secret.txt")];
 
     for (label, links, target) in cases {
         let mut tar = TarWriter::new(Vec::new());
@@ -401,8 +394,6 @@ fn a_tar_hard_link_to_a_file_behind_a_link_on_disk_is_refused_or_skipped_as_aske
         let plain = dir.write(format!("{label}.tar"), &tar);
         let packed = dir.write(format!("{label}.tar.gz"), ttarchive::codecs::gzip::compress(&tar, ttarchive::Level::Fast, &ttarchive::codecs::gzip::Member::default()).unwrap());
 
-        // A memory limit below the tar's size makes a compressed tarball be
-        // extracted in one pass, which makes its hard links by another route.
         for (way, archive, limit) in [("planned", &plain, None), ("in one pass", &packed, Some(700))] {
             for policy in [UnsafeEntries::Refuse, UnsafeEntries::Skip] {
                 let dest = dir.join(format!("{label}-{}-{policy:?}", way.replace(' ', "-")));

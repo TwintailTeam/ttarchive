@@ -17,10 +17,7 @@ pub(crate) struct ExtraFields {
     pub atime_nanos: u32,
     pub ctime_nanos: u32,
 
-    /// The extended timestamp field's three times as stored, before
-    /// [`ExtraFields::settle_times`] has decided how to read them.
     stamped: [Option<u32>; 3],
-    /// Whether an NTFS field gave the times, which then stand.
     exact: bool,
 
     pub uid: Option<u32>,
@@ -32,8 +29,6 @@ pub(crate) struct ExtraFields {
     pub unicode_comment: Option<Unicode>,
 }
 
-/// An Info-ZIP Unicode Path or Comment field: UTF-8 text that stands in for
-/// a header field, with the CRC of the field it replaces.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Unicode {
     replaces: u32,
@@ -51,9 +46,6 @@ impl Unicode {
         Some(Unicode { replaces, text })
     }
 
-    /// The text, if it was written for exactly these header bytes. A tool
-    /// that renames an entry without knowing the field leaves a stale one
-    /// behind, which the CRC gives away.
     pub(crate) fn for_field(&self, raw: &[u8]) -> Option<&str> { (crate::utils::crc32::checksum(raw) == self.replaces && !self.text.is_empty()).then_some(self.text.as_str()) }
 }
 
@@ -142,12 +134,6 @@ fn parse_ntfs(block: &[u8], out: &mut ExtraFields) {
     }
 }
 
-/// The field's times are 32-bit seconds since 1970, and nothing in it says
-/// whether they are signed. Info-ZIP's notes call them signed, and zip and
-/// bsdtar write 1969 as a negative number; but they write 2040 as the same
-/// 32 bits an unsigned count would hold. So the bits are kept as they are
-/// here, and [`ExtraFields::settle_times`] reads them against the DOS date,
-/// which is how unzip and libarchive tell the two apart.
 fn parse_extended_timestamp(block: &[u8], out: &mut ExtraFields) {
     let mut c = Cursor::new(block, 0);
     let Ok(flags) = c.u8("timestamp flags") else { return };
@@ -159,21 +145,9 @@ fn parse_extended_timestamp(block: &[u8], out: &mut ExtraFields) {
     }
 }
 
-/// A day short of where a signed 32-bit time ends, in January 2038. A DOS
-/// date is local time in a zone nobody recorded, hence the day.
 const SIGNED_END: i64 = (1 << 31) - 86_400;
 
 impl ExtraFields {
-    /// Decide what the extended timestamp field's times mean, given the
-    /// entry's DOS date as seconds since 1970.
-    ///
-    /// A time with its top bit set is either past January 2038, counted
-    /// unsigned, or before 1970, counted signed. The DOS date settles it:
-    /// it reaches 2107 and cannot go below 1980, so a writer leaves a date
-    /// past 2038 there for the first and 1980 for the second.
-    ///
-    /// Times from an NTFS field are 64 bits wide and stand as they are,
-    /// wherever in the record that field came.
     pub(crate) fn settle_times(&mut self, dos_mtime: i64) {
         if self.exact {
             return;
@@ -254,17 +228,6 @@ pub(crate) fn write_zip64(out: &mut Vec<u8>, need: Zip64Need, uncompressed: u64,
     }
 }
 
-/// Record `mtime` to the second, beyond what the DOS date in the header can
-/// say.
-///
-/// From 1970 to 2106 that is the extended timestamp field, which every
-/// reader knows. It holds 32 bits, so a time outside those years goes in an
-/// NTFS field instead, the one 7-Zip writes for every entry. 7-Zip and
-/// libarchive read it; a reader that does not is left with the DOS date.
-///
-/// A time before 1970 is deliberately not written to the extended field as
-/// a negative number, though zip and bsdtar do: 7-Zip reads that field
-/// unsigned and shows such a file as modified in 2106.
 pub(crate) fn write_times(out: &mut Vec<u8>, mtime: i64) {
     let Ok(seconds) = u32::try_from(mtime) else {
         let ticks = datetime::filetime_from_unix(mtime);
@@ -273,8 +236,6 @@ pub(crate) fn write_times(out: &mut Vec<u8>, mtime: i64) {
         put_u32(out, 0);
         put_u16(out, 0x0001);
         put_u16(out, 24);
-        // Modified, accessed, created. Only the first is known here, and a
-        // zero would be read as the year 1601.
         for _ in 0..3 {
             put_u64(out, ticks);
         }

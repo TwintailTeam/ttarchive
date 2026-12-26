@@ -96,3 +96,15 @@ fn every_frame_the_reference_encoder_writes_still_decodes() {
         }
     }
 }
+
+#[test]
+fn a_frame_that_needs_an_external_dictionary_is_refused() {
+    let error = zstd::decompress(&fixture("dictionary_id.zst"), 0).expect_err("a dictionary frame should be refused");
+    assert!(matches!(error, Error::Unsupported(_)), "{error}");
+    assert!(error.to_string().contains("external dictionary"), "{error}");
+}
+
+#[test]
+fn a_frame_that_declares_a_dictionary_id_of_zero_still_decodes() {
+    assert_eq!(decodes("zero_dictionary_id.zst"), fixture("dictionary_plain.bin"));
+}

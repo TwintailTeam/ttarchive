@@ -132,9 +132,6 @@ fn fill_exact<R: Read + ?Sized>(input: &mut R, buffer: &mut [u8], short: &'stati
     Ok(())
 }
 
-/// Read a PAX 1.0 map from the head of an entry's data, a block at a time.
-///
-/// Returns the map and how many of the entry's `stored` bytes it took up.
 pub(crate) fn read_map<R: Read + ?Sized>(input: &mut R, real_size: u64, stored: u64, limit: MemoryLimit) -> Result<(Map, u64)> {
     let mut block = [0u8; BLOCK];
     let mut used = 0u64;
@@ -183,12 +180,6 @@ pub(crate) fn read_map<R: Read + ?Sized>(input: &mut R, real_size: u64, stored: 
     Ok((map, used))
 }
 
-/// Write a sparse entry's stored bytes where its map places them.
-///
-/// `input` supplies the stored bytes in order. Nothing is written between
-/// the segments, so a file system that can leave a hole there does. The
-/// caller sets the file's final length, since the last hole has no byte to
-/// mark its end.
 pub(crate) fn restore<R: Read + ?Sized, W: Write + Seek>(map: &Map, input: &mut R, out: &mut W, buffer: &mut [u8], mut on_bytes: impl FnMut(u64)) -> Result<()> {
     map.validate()?;
 
@@ -214,10 +205,6 @@ const BLOCK: usize = 512;
 
 const MIN_HOLE: usize = BLOCK;
 
-/// Finds the holes in a file as its bytes go by.
-///
-/// A run of at least a block of zeros is a hole; anything shorter stays with
-/// the data around it. Data is kept in whole blocks.
 #[derive(Default)]
 pub(crate) struct Scanner {
     segments: Vec<Segment>,
@@ -270,8 +257,6 @@ impl Scanner {
         }
     }
 
-    /// The map of a file of `real_size` bytes, of which everything not fed
-    /// is taken to be zeros.
     pub(crate) fn finish(mut self, real_size: u64) -> Map {
         if self.at < real_size {
             if self.zeros == 0 {
@@ -289,9 +274,6 @@ impl Scanner {
             last.length = last.length.min(real_size - last.offset);
         }
 
-        // GNU tar sizes the file from the map's last entry rather than from the
-        // recorded real size, so a file ending in a hole needs an empty segment
-        // at its end, as GNU tar itself writes.
         let reach = self.segments.last().map_or(0, |last| last.offset + last.length);
         if reach < real_size {
             self.segments.push(Segment { offset: real_size, length: 0 });

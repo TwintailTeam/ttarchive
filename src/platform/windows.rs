@@ -67,7 +67,7 @@ pub fn identity(_md: &fs::Metadata) -> Option<(u64, u64)> { None }
 pub fn create_hard_link(target: &Path, path: &Path) -> Result<()> {
     match fs::remove_file(path) {
         Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.into()),
     }
     fs::hard_link(target, path)?;
@@ -80,21 +80,8 @@ pub fn read_symlink_target(path: &Path) -> Result<Vec<u8>> {
     Ok(s.replace('\\', "/").into_bytes())
 }
 
-/// Make a link at `path` pointing at `target`, as a link to a directory or
-/// to a file by what stands at `target` now.
-///
-/// That is right for a link made on its own. A link made while an archive
-/// is extracted may point at a directory that is not there yet; see
-/// [`create_symlink_to`].
 pub fn create_symlink(target: &str, path: &Path) -> Result<()> { create_symlink_to(target, path, None) }
 
-/// [`create_symlink`], for a caller that knows whether the link is to a
-/// directory.
-///
-/// Windows has a kind of link for each, and one made as the wrong kind
-/// does not resolve. `directory` is what the caller knows of the target,
-/// from the archive the link came out of; only where it knows nothing is
-/// the disk asked, which can say no more than what is there so far.
 pub fn create_symlink_to(target: &str, path: &Path, directory: Option<bool>) -> Result<()> {
     match fs::remove_file(path) {
         Ok(()) => {}

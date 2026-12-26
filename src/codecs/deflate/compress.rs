@@ -138,8 +138,6 @@ impl Freqs {
     }
 }
 
-/// What the tokens counted in `freqs` cost under the given code lengths,
-/// extra bits included.
 fn payload_bits(freqs: &Freqs, lit_len: &[u8], dist_len: &[u8]) -> u64 {
     let mut bits = 0u64;
     for (symbol, (&count, &length)) in freqs.literal.iter().zip(lit_len).enumerate() {
@@ -152,13 +150,6 @@ fn payload_bits(freqs: &Freqs, lit_len: &[u8], dist_len: &[u8]) -> u64 {
     bits
 }
 
-/// Watches the mix of tokens for the point where it changes.
-///
-/// Tokens are sorted into a few rough kinds. Those seen since the last check
-/// are held apart from the ones before, and when the two mixes disagree by
-/// enough, the block is better ended: a code fitted to both halves fits
-/// neither well. The measure and its thresholds follow libdeflate's block
-/// splitter.
 #[derive(Default)]
 struct Drift {
     settled: [u32; Drift::KINDS],
@@ -172,7 +163,6 @@ impl Drift {
     const CHECK_EVERY: u32 = 512;
     const SHORTEST_BLOCK: usize = 5000;
 
-    /// Note a token, and say how many bytes it stands for.
     #[inline]
     fn observe(&mut self, token: Token) -> usize {
         let (kind, bytes) = match token {
@@ -184,9 +174,6 @@ impl Drift {
         bytes
     }
 
-    /// Whether the tokens seen since the last check differ enough from those
-    /// before to end a block of `block_len` bytes here. If not, they join
-    /// the ones before.
     fn has_turned(&mut self, block_len: usize) -> bool {
         if self.settled_total > 0 {
             let mut total_delta = 0u64;
@@ -369,17 +356,12 @@ struct BlockWriter {
 }
 
 impl BlockWriter {
-    /// A writer for a stream of `len` bytes in all, history included.
     fn for_input(level: Level, len: usize) -> Self { BlockWriter::holding(MatchFinder::for_input(level, len)) }
 
     fn new(level: Level) -> Self { BlockWriter::holding(MatchFinder::new(level)) }
 
     fn holding(finder: MatchFinder) -> Self { BlockWriter { bits: BitWriter::with_capacity(BLOCK_SIZE / 2), finder, tokens: Vec::new() } }
 
-    /// Write `data[start..end]` as one block.
-    ///
-    /// `data[..start]` is the stream just before it, as much as the caller
-    /// still holds, and the block's matches may reach back into it.
     fn write_block(&mut self, data: &[u8], start: usize, end: usize, is_final: bool, level: Level) {
         let block = &data[start..end];
 
@@ -419,9 +401,6 @@ impl BlockWriter {
 
         self.finder.tokenize(data, from, end, end, &mut tokens);
 
-        // One Huffman code has to serve the whole of a block, so a block
-        // ends wherever the tokens start to look different from the ones it
-        // has collected so far.
         let mut drift = Drift::default();
         let (mut first_token, mut first_byte, mut byte) = (0usize, 0usize, 0usize);
         for (i, &token) in tokens.iter().enumerate() {
@@ -439,8 +418,6 @@ impl BlockWriter {
         self.tokens = tokens;
     }
 
-    /// Write `tokens`, which stand for `bytes`, in whichever block type is
-    /// smallest.
     fn write_coded(&mut self, tokens: &[Token], bytes: &[u8], is_final: bool) {
         let freqs = Freqs::count(tokens);
 
@@ -451,11 +428,6 @@ impl BlockWriter {
 
         let stored_bits = stored_bits(bytes.len());
 
-        // A match costs a length and a distance, some twenty bits, however
-        // short it is. Where the bytes are few in kind, the literals it
-        // stands for can cost less than that, and the block is smaller with
-        // no matches in it at all. The entropy of a sample of the bytes says
-        // whether that is likely, and only then is the block costed that way.
         let best = stored_bits.min(fixed_bits).min(dynamic_bits);
         if tokens.len() < bytes.len() && sampled_entropy_bits(bytes) < best {
             let plain = Freqs::of_bytes(bytes);
@@ -475,12 +447,6 @@ impl BlockWriter {
         }
     }
 
-    /// Write a block the probe found no repetition in.
-    ///
-    /// No repetition does not mean no gain: text in a small alphabet, base64
-    /// for one, has nothing to match and still shrinks by a quarter under a
-    /// Huffman code alone. So the bytes are costed as literals, and stored
-    /// only when that code would not pay for its own header.
     fn write_unmatched(&mut self, data: &[u8], is_final: bool) {
         let mut drift = Drift::default();
         let mut first = 0usize;
@@ -509,7 +475,6 @@ impl BlockWriter {
         self.write_literal_block(data, &header, is_final);
     }
 
-    /// Write `data` as a block of literals under the code in `header`.
     fn write_literal_block(&mut self, data: &[u8], header: &DynamicHeader, is_final: bool) {
         self.write_dynamic_header(header, is_final);
         let codes = canonical_codes(&header.lit_lengths);
@@ -575,17 +540,9 @@ impl BlockWriter {
     }
 }
 
-/// Roughly how many bits `data` would take if each byte were coded by how
-/// often it occurs, going by every fourth byte.
-///
-/// The logarithm is taken in fixed point and interpolated in a straight line
-/// between powers of two, which is out by at most a twelfth of a bit a
-/// byte: near enough to decide whether the exact sum is worth working out,
-/// and the same on every machine.
 fn sampled_entropy_bits(data: &[u8]) -> u64 {
     const STEP: usize = 4;
 
-    /// The base-two logarithm of `n`, in 256ths.
     fn log2_q8(n: u32) -> u64 {
         let whole = n.ilog2();
         let fraction = ((n as u64) << 8 >> whole) - 256;
@@ -606,8 +563,6 @@ fn sampled_entropy_bits(data: &[u8]) -> u64 {
     (sampled >> 8) * data.len() as u64 / total as u64
 }
 
-/// What `len` bytes cost as stored blocks: a header for each 65,535 of them,
-/// counting the padding to a byte boundary at its worst.
 fn stored_bits(len: usize) -> u64 { len.div_ceil(MAX_STORED).max(1) as u64 * (3 + 32 + 7) + len as u64 * 8 }
 
 fn emit_tokens(bits: &mut BitWriter, tokens: &[Token], lit_codes: &[u16], lit_lengths: &[u8], dist_codes: &[u16], dist_lengths: &[u8]) {
@@ -643,10 +598,8 @@ pub struct DeflateEncoder<W: Write> {
     level: Level,
     blocks: BlockWriter,
 
-    /// The window that was last compressed, then the bytes waiting to be.
     buffer: Vec<u8>,
 
-    /// How much of the front of `buffer` is that window.
     history: usize,
 
     written: u64,
@@ -671,8 +624,6 @@ impl<W: Write> DeflateEncoder<W> {
         Ok(())
     }
 
-    /// Compress the waiting bytes as a block, and keep the end of them as the
-    /// window the next block may match against.
     fn emit_pending(&mut self) -> io::Result<()> {
         self.blocks.write_block(&self.buffer, self.history, self.buffer.len(), false, self.level);
 
@@ -696,11 +647,6 @@ impl<W: Write> DeflateEncoder<W> {
 }
 
 impl<W: Write> Write for DeflateEncoder<W> {
-    /// Take `buf` a block at a time, so that each byte is copied once however
-    /// much arrives in one call.
-    ///
-    /// A full block waits until more input follows it: if none does, `finish`
-    /// can mark it as the last one instead of adding an empty block to say so.
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let mut rest = buf;
         while !rest.is_empty() {
@@ -725,21 +671,8 @@ impl<W: Write> Encoder for DeflateEncoder<W> {
     }
 }
 
-/// Compress one piece of a stream that is being compressed in pieces.
-///
-/// Each piece ends on a byte boundary, so the pieces can be produced in any
-/// order, or at once, and joined afterwards. Only the one made with
-/// `is_final` ends the stream.
 pub fn compress_chunk(data: &[u8], level: Level, is_final: bool) -> Vec<u8> { compress_chunk_after(data, 0, level, is_final) }
 
-/// Compress `data[history..]` as one piece of a stream, with `data[..history]`
-/// being the bytes of the stream just before it.
-///
-/// The piece may refer back into that history, as it could if the stream were
-/// compressed in one go, so cutting a stream into pieces costs almost nothing
-/// in size. Only the last 32 KiB of history can be reached; passing more is
-/// harmless. Whoever decodes the piece must have decoded the history first,
-/// which joining the pieces in order takes care of.
 pub fn compress_chunk_after(data: &[u8], history: usize, level: Level, is_final: bool) -> Vec<u8> {
     let reach = history.min(MAX_DISTANCE);
     let data = &data[history - reach..];

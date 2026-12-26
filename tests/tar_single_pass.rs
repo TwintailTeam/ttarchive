@@ -1,9 +1,3 @@
-//! A compressed tarball too large to hold in memory is extracted in one pass,
-//! each file written as its bytes are decoded. A smaller one is read whole,
-//! planned, and written by several threads. The two must not be tellable
-//! apart by what they leave behind, so every case here is run both ways: once
-//! as it comes, and once with a memory limit small enough to force the pass.
-
 mod common;
 
 use std::collections::BTreeMap;
@@ -71,7 +65,6 @@ fn outcome(result: &Result<ExtractSummary, Error>) -> String {
     }
 }
 
-/// Extract `archive` each way into a fresh copy of what `prepare` sets up.
 fn each_way(archive: &Path, options: &ExtractOptions, prepare: impl Fn(&Path)) -> Vec<(&'static str, String, BTreeMap<String, String>)> {
     let dir = TempDir::new("single-pass-out");
     let mut seen = Vec::new();
@@ -87,7 +80,6 @@ fn each_way(archive: &Path, options: &ExtractOptions, prepare: impl Fn(&Path)) -
     seen
 }
 
-/// Extract `archive` both ways and require the same result and the same files.
 fn both_ways(label: &str, archive: &Path, options: &ExtractOptions, prepare: impl Fn(&Path)) -> (String, BTreeMap<String, String>) {
     let mut seen = each_way(archive, options, prepare);
 
@@ -95,19 +87,12 @@ fn both_ways(label: &str, archive: &Path, options: &ExtractOptions, prepare: imp
     if seen[0].1.starts_with("files ") {
         assert_eq!(seen[0].2, seen[1].2, "{label}: the two ways leave different files");
     }
-    // An extraction that fails stops where it is, and the two ways get to a
-    // fault in different orders: the planned one makes its links before its
-    // files and finds most faults before writing anything, the single pass
-    // meets each entry as it comes. What a failure leaves behind is therefore
-    // not compared, only that it is the same failure.
     let (_, result, files) = seen.remove(0);
     (result, files)
 }
 
 fn defaults() -> ExtractOptions { ExtractOptions::default() }
 
-// Counts the link among what is on disk, and only Unix promises an ordinary
-// user that a link asked for is a link made.
 #[cfg(unix)]
 #[test]
 fn an_ordinary_tree_comes_out_the_same_either_way() {
@@ -120,14 +105,7 @@ fn an_ordinary_tree_comes_out_the_same_either_way() {
     assert_eq!(result, format!("files 4 directories 2 symlinks 1 hardlinks 1 specials 1 skipped 0 refused 0 bytes {}", 5 + big.len() + noise.len()));
     assert_eq!(files.len(), 9, "{files:?}");
 
-    for (label, options) in [
-        ("one component stripped", ExtractOptions { strip_components: 1, ..defaults() }),
-        ("the shared root stripped", ExtractOptions { strip_root: true, ..defaults() }),
-        ("a selection", ExtractOptions { selection: vec!["top/sub".into(), "top/zero".into()], ..defaults() }),
-        ("links left out", ExtractOptions { restore_symlinks: false, ..defaults() }),
-        ("one thread", ExtractOptions { threads: Some(1), ..defaults() }),
-        ("nothing preserved", ExtractOptions { preserve_permissions: false, preserve_timestamps: false, ..defaults() }),
-    ] {
+    for (label, options) in [("one component stripped", ExtractOptions { strip_components: 1, ..defaults() }), ("the shared root stripped", ExtractOptions { strip_root: true, ..defaults() }), ("a selection", ExtractOptions { selection: vec!["top/sub".into(), "top/zero".into()], ..defaults() }), ("links left out", ExtractOptions { restore_symlinks: false, ..defaults() }), ("one thread", ExtractOptions { threads: Some(1), ..defaults() }), ("nothing preserved", ExtractOptions { preserve_permissions: false, preserve_timestamps: false, ..defaults() })] {
         both_ways(label, &archive, &options, |_| {});
     }
 }
@@ -182,8 +160,6 @@ fn files_already_in_the_destination_are_treated_the_same_either_way() {
     }
 }
 
-// The planned way finds a link by looking for it on disk, so this too needs
-// links that are really made.
 #[cfg(unix)]
 #[test]
 fn unsafe_entries_are_refused_or_skipped_the_same_either_way() {
@@ -209,11 +185,6 @@ fn unsafe_entries_are_refused_or_skipped_the_same_either_way() {
         for unsafe_entries in [UnsafeEntries::Refuse, UnsafeEntries::Skip] {
             let options = ExtractOptions { unsafe_entries, ..defaults() };
 
-            // One archive cannot have both a link and a file beneath it. The
-            // planned way makes the link and stops at the file, whatever it
-            // was told about skipping; the single pass has written the file
-            // into a real directory by the time it meets the link, and skips
-            // or refuses the link. Either is safe, and they cannot agree.
             if *label == "a file stored beneath a link" && unsafe_entries == UnsafeEntries::Skip {
                 for (way, result, files) in each_way(&archive, &options, |_| {}) {
                     nothing_escaped(&format!("{label}, {way}"), &files);
@@ -306,8 +277,6 @@ fn listing_a_plain_tar_reads_its_headers_and_not_the_data_between_them() {
     let names: Vec<String> = Archive::new(&archive).entries().unwrap().into_iter().map(|e| e.name).collect();
     assert_eq!(names, ["first.bin", "second.txt"]);
 
-    // A tar cut off inside an entry's data has to be noticed even though the
-    // data is stepped over rather than read.
     let cut = dir.write("cut.tar", &bytes[..2 << 20]);
     Archive::new(&cut).entries().expect_err("a tar that ends inside its first entry listed cleanly");
     Archive::new(&cut).extract_to(dir.join("out")).expect_err("a tar that ends inside its first entry extracted cleanly");
@@ -318,8 +287,6 @@ fn a_damaged_tail_after_the_tar_has_ended_is_noticed_when_listing_and_either_way
     let dir = TempDir::new("single-pass-tail");
     let archive = tarball(&dir, "a.tar.gz", &[Piece::File("a.bin", &pseudo_random(300_000, 1)), Piece::File("b.txt", b"b")]);
 
-    // The last eight bytes of a gzip stream are its checksum and length,
-    // well past the marker that ends the tar inside it.
     let mut bytes = std::fs::read(&archive).unwrap();
     let checksum = bytes.len() - 8;
     bytes[checksum] ^= 0x55;

@@ -1,8 +1,3 @@
-// A WinZip AES entry ends in an authentication code over everything that was
-// encrypted. The cipher itself is a keystream, so whoever knows what an entry
-// holds can turn it into anything of their choosing without the password;
-// the code is the only thing that says so. These rewrite an entry that way
-// and require that it is not handed out as genuine.
 mod common;
 
 use std::fs;
@@ -30,8 +25,6 @@ fn crc32(data: &[u8]) -> u32 {
     !crc
 }
 
-/// Where the AES extra field of the header at `at` keeps the entry's real
-/// method, and whether the field asks for the CRC to be checked as well.
 fn aes_field(bytes: &[u8], mut at: usize, end: usize) -> (usize, bool) {
     while at + 4 <= end {
         let (id, len) = (u16_at(bytes, at), u16_at(bytes, at + 2));
@@ -43,10 +36,6 @@ fn aes_field(bytes: &[u8], mut at: usize, end: usize) -> (usize, bool) {
     panic!("the entry has no AES extra field");
 }
 
-/// Turn the one stored AES entry of `archive`, known to hold `known`,
-/// into a deflated entry holding `wanted`, touching nothing that needs the
-/// password: the keystream is recovered from the known bytes, and the method
-/// and sizes stand in the clear.
 fn rewrite(archive: &Path, salt: usize, known: &[u8], wanted: &[u8]) {
     let mut bytes = fs::read(archive).unwrap();
     assert_eq!(&bytes[..4], b"PK\x03\x04");
@@ -54,7 +43,6 @@ fn rewrite(archive: &Path, salt: usize, known: &[u8], wanted: &[u8]) {
     let data = local_extra + u16_at(&bytes, 28);
     let cipher = data + salt + 2;
 
-    // One stored deflate block, the last of its stream.
     let mut stream = vec![0x01];
     stream.extend_from_slice(&(wanted.len() as u16).to_le_bytes());
     stream.extend_from_slice(&(!(wanted.len() as u16)).to_le_bytes());

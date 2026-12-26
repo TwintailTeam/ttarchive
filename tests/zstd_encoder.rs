@@ -38,7 +38,6 @@ fn reference_decodes(frame: &[u8], want: &[u8], what: &str) {
     assert!(output.stdout == want, "{what}: zstd decoded our frame to different bytes");
 }
 
-/// Bytes with no repeats to match, drawn unevenly from `alphabet`.
 fn uneven(len: usize, seed: u32, alphabet: &[u8]) -> Vec<u8> {
     let raw = common::pseudo_random(len * 2, seed);
     raw.as_chunks::<2>().0.iter().map(|pair| alphabet[(usize::from(pair[0]).min(usize::from(pair[1])) * alphabet.len()) >> 8]).collect()
@@ -109,8 +108,6 @@ fn literals_that_use_every_byte_value_are_still_huffman_coded() {
 
 #[test]
 fn a_block_gets_sequence_tables_fitted_to_it() {
-    // Short matches at scattered distances between unmatched bytes: the
-    // format's predefined tables price these far above what a fitted one does.
     let noise = common::pseudo_random(40_000, 11);
     let mut data = Vec::with_capacity(400_000);
     let mut at = 0usize;
@@ -143,8 +140,6 @@ fn the_reference_decoder_reads_every_frame_this_encoder_writes() {
     }
 }
 
-/// Fixed-width records, each a copy of the one before with a single byte
-/// changed: every match is at the same distance as the last.
 fn records(count: usize) -> Vec<u8> {
     let noise = common::pseudo_random(count + 64, 21);
     let mut record = noise[..64].to_vec();
@@ -167,8 +162,6 @@ fn a_match_at_the_distance_just_used_costs_no_offset() {
 
 #[test]
 fn a_stream_far_longer_than_the_window_keeps_finding_matches() {
-    // Three slides of the writer's buffer, with the only matches to be had
-    // three megabytes back.
     let chunk = common::pseudo_random(3 << 20, 31);
     let mut data = Vec::with_capacity(chunk.len() * 11);
     for _ in 0..11 {

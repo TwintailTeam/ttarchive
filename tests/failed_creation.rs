@@ -7,8 +7,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use common::TempDir;
 use ttarchive::{Archive, ArchiveType, Error, Level, Method};
 
-/// Every format that can be written, and with it the methods of ZIP and 7z
-/// that are packed along a path of their own.
 fn ways() -> Vec<(ArchiveType, Option<Method>, String)> {
     let mut ways: Vec<_> = ArchiveType::ALL.into_iter().filter(|kind| kind.can_write()).map(|kind| (kind, None, kind.extension().to_owned())).collect();
     for (kind, method) in [(ArchiveType::Zip, Method::Bzip2), (ArchiveType::SevenZ, Method::Deflate)] {
@@ -38,7 +36,6 @@ fn sources(dir: &TempDir, files: usize) -> std::path::PathBuf {
     dir.join("src")
 }
 
-/// Make the archive, raising the cancel flag once twenty entries are in.
 fn cancelled_part_way(archive: Archive, source: &Path) -> ttarchive::Result<ttarchive::CreateSummary> {
     let flag = Arc::new(AtomicBool::new(false));
     let raised = flag.clone();
@@ -98,8 +95,6 @@ fn a_creation_that_fails_on_an_input_leaves_nothing_behind() {
     let source = sources(&dir, 120);
 
     for (kind, method, label) in ways() {
-        // The inputs are listed first and read afterwards. One that has
-        // gone by the time it is to be read fails the archive part way.
         let doomed = dir.write("src/file-zzz.bin", common::pseudo_random(20_000, 999));
         let out = dir.join("out");
         std::fs::create_dir_all(&out).unwrap();
@@ -124,8 +119,6 @@ fn a_refusal_before_anything_is_written_leaves_the_archive_that_was_there() {
     let dir = TempDir::new("failed-create-refused");
     let source = sources(&dir, 4);
 
-    // Neither format can record a hole, and both say so before they open
-    // their output.
     for kind in [ArchiveType::Zip, ArchiveType::SevenZ] {
         let path = dir.join(format!("kept{}", kind.extension()));
         Archive::new(&path).create_from([&source]).unwrap();
@@ -136,7 +129,6 @@ fn a_refusal_before_anything_is_written_leaves_the_archive_that_was_there() {
         assert!(std::fs::read(&path).unwrap() == before, "{kind:?}: a refused creation changed the archive that was there");
     }
 
-    // An input that is not there fails the listing of what to store.
     let path = dir.join("kept.tar.gz");
     Archive::new(&path).create_from([&source]).unwrap();
     let before = std::fs::read(&path).unwrap();
@@ -157,7 +149,6 @@ fn a_split_archive_that_is_cancelled_takes_its_volumes_away() {
         let name = format!("set{}", kind.extension());
         let path = out.join(&name);
 
-        // An archive in one piece under the name the set is to have.
         archive_for(&path, kind, method).create_from([dir.join("other")]).unwrap();
         let before = std::fs::read(&path).unwrap();
 
@@ -166,7 +157,6 @@ fn a_split_archive_that_is_cancelled_takes_its_volumes_away() {
         assert_eq!(names_in(&out), vec![name.clone()], "{label}: a cancelled set left volumes behind");
         assert!(std::fs::read(&path).unwrap() == before, "{label}");
 
-        // The same set made to its end replaces it and reads back whole.
         let summary = archive_for(&path, kind, method).set_volume_size(256 * 1024).create_from([&source]).unwrap_or_else(|e| panic!("{label}: {e}"));
         assert!(summary.volumes > 1, "{label}: the input was meant to need several volumes");
         assert_eq!(names_in(&out).len(), summary.volumes as usize, "{label}: {:?}", names_in(&out));
@@ -202,7 +192,6 @@ fn a_finished_archive_replaces_the_one_that_was_there_and_leaves_no_temporary() 
         assert_eq!(names_in(&out), vec![name], "{label}");
         assert_eq!(Archive::new(&path).set_type(kind).entries().unwrap().iter().filter(|entry| entry.is_file()).count(), 6, "{label}");
 
-        // An archive kept from other users stays kept from them.
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -231,7 +220,6 @@ fn an_archive_written_through_a_link_replaces_what_the_link_names() {
         assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "{label}: the link was replaced by the archive");
         assert_eq!(Archive::new(&real).set_type(kind).entries().unwrap().iter().filter(|entry| entry.is_file()).count(), 6, "{label}");
 
-        // A link to nothing is written through as well.
         let nowhere = dir.join(format!("out/dangling-{index}{}", kind.extension()));
         let target = dir.join(format!("real/made-through-{index}{}", kind.extension()));
         std::os::unix::fs::symlink(&target, &nowhere).unwrap();
@@ -254,7 +242,6 @@ fn an_archive_written_to_a_device_leaves_the_device_alone() {
         Archive::new("/dev/null").set_type(kind).create_from([&source]).unwrap_or_else(|e| panic!("{kind:?}: {e}"));
         assert!(std::fs::metadata("/dev/null").unwrap().file_type().is_char_device(), "{kind:?}");
 
-        // Cancelled, there is nothing of the archive's to remove.
         let result = Archive::new("/dev/null").set_type(kind).with_cancel(Arc::new(AtomicBool::new(true))).create_from([&source]);
         assert!(matches!(result, Err(Error::Cancelled)), "{kind:?}: {result:?}");
         assert!(std::fs::metadata("/dev/null").unwrap().file_type().is_char_device(), "{kind:?}");
@@ -274,8 +261,6 @@ fn an_archive_is_not_one_of_its_own_entries() {
         let name = format!("self{}", kind.extension());
         let path = source.join(&name);
 
-        // The first time it is not there to be found; the second time it
-        // is, and is to be left out all the same. Named outright, too.
         for round in 0..3 {
             let inputs = if round == 2 { vec![source.clone(), path.clone()] } else { vec![source.clone()] };
             let summary = archive_for(&path, kind, method).create_from(&inputs).unwrap_or_else(|e| panic!("{label}, round {round}: {e}"));

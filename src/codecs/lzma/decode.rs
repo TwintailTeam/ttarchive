@@ -114,9 +114,6 @@ impl LzmaCore {
         self.reps = [0; 4];
     }
 
-    /// Decode until `limit` bytes have been produced in all, or the end
-    /// marker is met. No match may reach past `end`, the size the stream
-    /// declares; `limit` is only where this call pauses.
     pub(crate) fn decode<R: Read>(&mut self, rc: &mut RangeDecoder<R>, window: &mut Window, limit: u64, end: u64) -> Result<Stop> {
         let mut hot = rc.hot();
         let outcome = self.run(&mut hot, window, limit, end);
@@ -124,12 +121,6 @@ impl LzmaCore {
         outcome
     }
 
-    /// Settle a stream whose declared size has all been produced.
-    ///
-    /// An encoder that stops there flushes, which leaves the decoder at rest.
-    /// One that writes an end marker as well, as the LZMA SDK does when asked
-    /// to, leaves exactly that marker to read. Anything else means the size
-    /// in the header is not the size of what was encoded.
     pub(crate) fn close<R: Read>(&mut self, rc: &mut RangeDecoder<R>, window: &mut Window) -> Result<()> {
         if rc.is_starved() {
             return Err(rc.starvation());
@@ -250,9 +241,10 @@ impl LzmaCore {
                 }
             }
             None => {
-                for _ in 0..8 {
-                    symbol = (symbol << 1) | rc.bit_fed(&mut table[symbol as usize]);
-                }
+                symbol = match table.first_chunk_mut::<0x300>() {
+                    Some(table) => rc.literal(table),
+                    None => return Err(Error::malformed("internal: an lzma literal table is too short")),
+                };
             }
         }
 
@@ -343,11 +335,6 @@ impl<R: Read> LzmaDecoder<R> {
         Ok(())
     }
 
-    /// The dictionary the stream declares, in bytes.
-    ///
-    /// Nothing is set aside for it up front: the window grows with what is
-    /// decoded, so this is the most the decoder will come to hold, not what it
-    /// holds now.
     pub fn dictionary_size(&self) -> u32 { self.core.props.dict_size }
 }
 

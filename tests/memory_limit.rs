@@ -87,7 +87,6 @@ fn an_xz_stream_declaring_a_dictionary_of_one_and_a_half_gibibytes_needs_the_lim
     use std::io::Read;
     use ttarchive::codecs::xz;
 
-    // 152 bytes that declare a 1.5 GiB dictionary and unpack to a kilobyte.
     let packed = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/xz/dictionary_of_1536_mib.xz")).unwrap();
 
     let error = xz::Reader::new(packed.as_slice(), 0).limit_dictionary(1 << 30).read_to_end(&mut Vec::new()).unwrap_err();

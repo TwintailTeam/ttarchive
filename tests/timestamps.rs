@@ -106,8 +106,8 @@ fn a_read_only_file_still_gets_its_time() {
     make_writable(&file);
 }
 
-fn make_writable(path: &std::path::Path) {
-    let mut permissions = std::fs::metadata(path).unwrap().permissions();
+fn make_writable(path: &Path) {
+    let mut permissions = fs::metadata(path).unwrap().permissions();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -119,7 +119,7 @@ fn make_writable(path: &std::path::Path) {
     {
         permissions.set_readonly(false);
     }
-    std::fs::set_permissions(path, permissions).unwrap();
+    fs::set_permissions(path, permissions).unwrap();
 }
 
 #[test]
@@ -341,8 +341,6 @@ fn a_zip_carries_times_before_1970_and_past_2106_through_its_own_round_trip() {
     }
 }
 
-/// A ZIP of one stored entry whose records carry `extra` and the DOS date
-/// and time given.
 fn zip_with_extra(extra: &[u8], dos_date: u16, dos_time: u16) -> Vec<u8> {
     let (name, body) = (b"f.txt", b"body");
     let crc = ttarchive::utils::crc32::checksum(body).to_le_bytes();
@@ -398,22 +396,15 @@ fn an_extended_timestamp_with_its_top_bit_set_is_read_against_the_dos_date() {
     let dos_2040_06_01_noon: (u16, u16) = ((60 << 9) | (6 << 5) | 1, 12 << 11);
     let dos_2038_01_18_evening: (u16, u16) = ((58 << 9) | (1 << 5) | 18, 18 << 11);
 
-    // What zip and bsdtar write for a file from 1969: a negative count,
-    // beside the earliest date the DOS field has.
     let from_1969 = zip_with_extra(&extended_timestamp(-43_200i32 as u32), DOS_1980.0, DOS_1980.1);
     assert_eq!(listed_mtime(&dir, "1969.zip", &from_1969), Some(-43_200), "a count with its top bit set beside a DOS date of 1980 is a time before 1970, not one in 2106");
 
-    // And for a file from 2040: the count wrapped into the same 32 bits,
-    // beside a DOS date that says 2040.
     let from_2040 = zip_with_extra(&extended_timestamp(IN_2040 as u32), dos_2040_06_01_noon.0, dos_2040_06_01_noon.1);
     assert_eq!(listed_mtime(&dir, "2040.zip", &from_2040), Some(IN_2040), "a count with its top bit set beside a DOS date past 2038 is not a time in 1904");
 
-    // The first second a signed count cannot hold, written some hours west
-    // of Greenwich, where the local date is still the day before.
     let at_the_edge = zip_with_extra(&extended_timestamp(0x8000_0000), dos_2038_01_18_evening.0, dos_2038_01_18_evening.1);
     assert_eq!(listed_mtime(&dir, "edge.zip", &at_the_edge), Some(0x8000_0000));
 
-    // Below the top bit there is nothing to decide.
     let plain = zip_with_extra(&extended_timestamp(1_000_000_000), DOS_1980.0, DOS_1980.1);
     assert_eq!(listed_mtime(&dir, "plain.zip", &plain), Some(1_000_000_000));
 }

@@ -1,18 +1,11 @@
 use crate::codecs::zstd::entropy::Seq;
 
-/// The shortest match any finder reports.
 const MIN_MATCH: usize = 4;
 
-/// After this many bytes without a match the fast finders start to skip
-/// ahead, one byte further for every `1 << SKIP_SHIFT` literals pending.
 const SKIP_SHIFT: u32 = 8;
 
-/// A match this long ends a search: a longer one would save little, and
-/// looking for it through a run of repeats costs the length again per try.
 const SUFFICIENT: usize = 256;
 
-/// A finder reads eight bytes at a position and one past it, so it stops
-/// this far short of the end and leaves the rest as literals.
 const LOOKAHEAD: usize = 9;
 
 #[inline(always)]
@@ -33,7 +26,6 @@ fn hash6(value: u64, log: u32) -> usize { ((value << 16).wrapping_mul(227_718_03
 #[inline(always)]
 fn hash8(value: u64, log: u32) -> usize { (value.wrapping_mul(0xCF1B_BCDC_B7A5_6463) >> (64 - log)) as usize }
 
-/// How many bytes at `ahead` repeat those at `behind`, stopping at `end`.
 #[inline(always)]
 fn common(buf: &[u8], mut ahead: usize, mut behind: usize, end: usize) -> usize {
     let from = ahead;
@@ -52,12 +44,6 @@ fn common(buf: &[u8], mut ahead: usize, mut behind: usize, end: usize) -> usize 
     ahead - from
 }
 
-/// The value the format writes for a match `distance` back, after
-/// `lit_len` literals, given the three most recent distances.
-///
-/// A distance that repeats a recent one is written as 1, 2 or 3; anything
-/// else as itself plus three. `repeats` is updated the way a decoder updates
-/// its own copy.
 #[inline(always)]
 fn code_offset(repeats: &mut [u32; 3], lit_len: u32, distance: u32) -> u32 {
     let [first, second, third] = *repeats;
@@ -75,8 +61,6 @@ fn code_offset(repeats: &mut [u32; 3], lit_len: u32, distance: u32) -> u32 {
             return 3;
         }
     } else {
-        // With no literals before it a match cannot name the most recent
-        // distance, so the three codes shift along by one.
         if distance == second {
             *repeats = [second, first, third];
             return 1;
@@ -95,13 +79,9 @@ fn code_offset(repeats: &mut [u32; 3], lit_len: u32, distance: u32) -> u32 {
     distance + 3
 }
 
-/// What a block parses into: its literals end to end, and the sequences
-/// that say where the matches go between them.
 pub(crate) struct Parsed {
     pub(crate) literals: Vec<u8>,
     pub(crate) sequences: Vec<Seq>,
-    /// The three most recent match distances, as the decoder will hold them
-    /// once it has read every sequence stored so far.
     pub(crate) repeats: [u32; 3],
 }
 
@@ -113,8 +93,6 @@ impl Parsed {
         self.sequences.clear();
     }
 
-    /// Store the literals from `anchor` to `start` and a match of
-    /// `match_len` bytes found `distance` back from `start`.
     #[inline(always)]
     fn push(&mut self, buf: &[u8], anchor: usize, start: usize, match_len: usize, distance: usize) {
         let lit_len = (start - anchor) as u32;
@@ -126,49 +104,26 @@ impl Parsed {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Strategy {
-    /// One table of recent positions and the first match that turns up.
     Fast,
-    /// Two tables, one keyed on eight bytes and one on five, so a long match
-    /// is preferred when there is one.
     Double,
-    /// Every earlier position with the same four bytes, chained together and
-    /// searched to a fixed depth, then compared against the matches one and
-    /// two bytes further on before any is taken.
     Lazy,
 }
 
-/// Finds the matches in a block.
-///
-/// Positions are indices into the buffer the caller passes, held as `u32`.
-/// A caller that drops bytes from the front of its buffer says so with
-/// [`Matcher::slide`], and positions never grow past what a buffer can hold
-/// however much data has gone through.
 pub(crate) struct Matcher {
     strategy: Strategy,
     attempts: usize,
-    /// The eight-byte table of [`Strategy::Double`].
     long: Vec<u32>,
     long_log: u32,
-    /// The only table of [`Strategy::Fast`], the five-byte table of
-    /// [`Strategy::Double`], and the chain heads of [`Strategy::Lazy`].
     short: Vec<u32>,
     short_log: u32,
     chain: Vec<u32>,
     chain_mask: usize,
-    /// The first position [`Strategy::Lazy`] has not chained yet.
     unchained: usize,
 }
 
 fn log_for(bytes: usize) -> u32 { usize::BITS - bytes.max(2).saturating_sub(1).leading_zeros() }
 
 impl Matcher {
-    /// A finder for the given search depth, with tables sized for `bytes` of
-    /// input and matches reaching back at most `1 << window_log`.
-    ///
-    /// The depth is [`crate::codecs::Level::search_depth`]: 8 and below is
-    /// the fast finder, up to 32 the double one, and beyond that the lazy
-    /// one, which tries half that many candidates at each position. Twice as
-    /// many would cost nearly twice the time for half a percent.
     pub(crate) fn new(depth: usize, bytes: usize, window_log: u32) -> Self {
         let fit = log_for(bytes).clamp(10, window_log);
         let (strategy, long_log, short_log, chain_log) = match depth {
@@ -181,10 +136,6 @@ impl Matcher {
         Matcher { strategy, attempts: depth / 2, long: table(long_log), long_log, short: table(short_log), short_log, chain: table(chain_log), chain_mask: (1usize << chain_log) - 1, unchained: 0 }
     }
 
-    /// Tell the finder the buffer lost its first `by` bytes.
-    ///
-    /// `by` must be a multiple of the window size, which keeps every chain
-    /// slot naming the position it named before.
     pub(crate) fn slide(&mut self, by: usize) {
         debug_assert_eq!(by & self.chain_mask, 0);
         let by = by as u32;
@@ -194,8 +145,6 @@ impl Matcher {
         self.unchained = self.unchained.saturating_sub(by as usize);
     }
 
-    /// Parse `buf[start..end]`, with everything before `start` available to
-    /// match against as far back as `max_distance`.
     pub(crate) fn parse(&mut self, buf: &[u8], start: usize, end: usize, max_distance: usize, parsed: &mut Parsed) {
         let anchor = if end - start > 2 * LOOKAHEAD {
             match self.strategy {
@@ -303,8 +252,6 @@ impl Matcher {
                     source = long_candidate;
                     length = 8 + common(buf, at + 8, long_candidate + 8, end);
                 } else if short_candidate < at && at - short_candidate <= max_distance && read32(buf, short_candidate) == here as u32 {
-                    // A five-byte match is in hand. One byte on there may be
-                    // an eight-byte one, which is usually the better trade.
                     let next = read64(buf, at + 1);
                     let next_slot = hash8(next, long_log);
                     let next_candidate = long[next_slot] as usize;
@@ -365,10 +312,6 @@ impl Matcher {
         anchor
     }
 
-    /// Chain every position up to and including `at`, then follow the chain
-    /// from `at` for the longest match of at least [`MIN_MATCH`] bytes.
-    ///
-    /// Returns the length and the distance, or a length of zero.
     #[inline(always)]
     fn longest(&mut self, buf: &[u8], at: usize, end: usize, max_distance: usize) -> (usize, usize) {
         let log = self.short_log;
@@ -386,8 +329,6 @@ impl Matcher {
         self.short[slot] = at as u32;
         self.unchained = at + 1;
 
-        // A chain slot is reused once the position that owned it is a whole
-        // table behind, so the walk stops short of that.
         let lowest = at.saturating_sub(max_distance.min(mask));
         let mut best = MIN_MATCH - 1;
         let mut distance = 0usize;
@@ -414,8 +355,6 @@ impl Matcher {
     }
 
     fn parse_lazy(&mut self, buf: &[u8], start: usize, end: usize, max_distance: usize, parsed: &mut Parsed) -> usize {
-        // What a match is worth against another found one or two bytes
-        // later: four points a byte, less the bits its offset costs.
         let price = |distance: usize| (usize::BITS - 1 - (distance + 3).leading_zeros()) as isize;
 
         let limit = end - LOOKAHEAD;
@@ -425,7 +364,6 @@ impl Matcher {
         while at < limit {
             let repeat = parsed.repeats[0] as usize;
 
-            // (start, length, distance, whether it repeats the last distance)
             let mut best = (at + 1, 0usize, 0usize, true);
             if repeat <= at + 1 && read32(buf, at + 1) == read32(buf, at + 1 - repeat) {
                 best.1 = MIN_MATCH + common(buf, at + 1 + MIN_MATCH, at + 1 + MIN_MATCH - repeat, end);

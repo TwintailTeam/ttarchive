@@ -1,16 +1,19 @@
 pub(crate) mod model;
 pub(crate) mod range;
 
-use std::io::Read;
+use std::io::{self, Read, Write};
 
+use crate::codecs::Encoder;
+use crate::codecs::ppmd::Counting;
 use crate::utils::error::{Error, Result, Unsupported};
 use model::{Ppmd8, RESTORE_CUT_OFF, RESTORE_RESTART, SYM_END, SYM_ERROR};
+use range::{RangeDecoder, RangeEncoder};
 
 const MIN_ORDER: u32 = 2;
 
-fn start<R: Read>(mut inner: R, limit: crate::utils::limits::MemoryLimit) -> Result<Ppmd8<R>> {
+fn start<R: Read>(mut inner: R, limit: crate::utils::limits::MemoryLimit) -> Result<Ppmd8<RangeDecoder<R>>> {
     let mut head = [0u8; 2];
-    inner.read_exact(&mut head).map_err(|e| if e.kind() == std::io::ErrorKind::UnexpectedEof { Error::malformed("ppmd entry has no parameter word") } else { Error::Io(e) })?;
+    inner.read_exact(&mut head).map_err(|e| if e.kind() == io::ErrorKind::UnexpectedEof { Error::malformed("ppmd entry has no parameter word") } else { Error::Io(e) })?;
 
     let word = u16::from_le_bytes(head) as u32;
     let order = (word & 0x0f) + 1;
@@ -26,7 +29,63 @@ fn start<R: Read>(mut inner: R, limit: crate::utils::limits::MemoryLimit) -> Res
     debug_assert!(restore == RESTORE_RESTART || restore == RESTORE_CUT_OFF);
 
     limit.allow((memory_mb as u64) << 20, "the model a PPMd entry declares")?;
-    Ppmd8::new(inner, memory_mb << 20, order, restore)
+    Ppmd8::<RangeDecoder<R>>::new(inner, memory_mb << 20, order, restore)
+}
+
+fn settings(order: u32, memory_mb: u32, restore: u32) -> Result<u16> {
+    if !(MIN_ORDER..=model::MAX_ORDER).contains(&order) {
+        return Err(Error::malformed(format!("ppmd var. I cannot encode at order {order}, outside {MIN_ORDER}..={}", model::MAX_ORDER)));
+    }
+    if !(1..=256).contains(&memory_mb) {
+        return Err(Error::malformed(format!("ppmd var. I cannot encode with a {memory_mb} MiB sub-allocator, outside 1..=256")));
+    }
+    if restore > RESTORE_CUT_OFF {
+        return Err(Error::Unsupported(Unsupported::Other("a PPMd coder using the FREEZE restore method, whose two revisions disagree")));
+    }
+    Ok(((order - 1) | ((memory_mb - 1) << 4) | (restore << 12)) as u16)
+}
+
+pub fn compress(data: &[u8], order: u32, memory_mb: u32, restore: u32) -> Result<Vec<u8>> {
+    let mut writer = Writer::new(Vec::new(), order, memory_mb, restore)?;
+    writer.write_all(data)?;
+    writer.into_inner()
+}
+
+pub struct Writer<W: Write> {
+    model: Box<Ppmd8<RangeEncoder<Counting<W>>>>,
+}
+
+impl<W: Write> Writer<W> {
+    pub fn new(inner: W, order: u32, memory_mb: u32, restore: u32) -> Result<Self> {
+        let word = settings(order, memory_mb, restore)?;
+        let mut counting = Counting::new(inner);
+        counting.write_all(&word.to_le_bytes())?;
+        let model = Ppmd8::<RangeEncoder<Counting<W>>>::new(counting, memory_mb << 20, order, restore)?;
+        Ok(Writer { model: Box::new(model) })
+    }
+
+    pub fn into_inner(mut self) -> Result<W> {
+        self.model.finish()?;
+        Ok(self.model.into_inner().into_inner())
+    }
+}
+
+impl<W: Write> Write for Writer<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        for &byte in buf {
+            self.model.encode_symbol(i32::from(byte))?;
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> { Ok(()) }
+}
+
+impl<W: Write> Encoder for Writer<W> {
+    fn finish(mut self: Box<Self>) -> Result<u64> {
+        self.model.finish()?;
+        Ok(self.model.into_inner().written())
+    }
 }
 
 pub fn decompress(data: &[u8], expected: u64) -> Result<Vec<u8>> {
@@ -37,7 +96,7 @@ pub fn decompress(data: &[u8], expected: u64) -> Result<Vec<u8>> {
 
 enum Stage<R> {
     Start(R),
-    Running(Box<Ppmd8<R>>),
+    Running(Box<Ppmd8<RangeDecoder<R>>>),
     Done,
     Failed,
 }
@@ -52,14 +111,12 @@ pub struct Reader<R> {
 impl<R: Read> Reader<R> {
     pub fn new(inner: R, expected: u64) -> Self { Reader { stage: Stage::Start(inner), expected, produced: 0, limit: crate::utils::limits::MemoryLimit::UNLIMITED } }
 
-    /// Refuse an entry whose model would need more than `limit`. The format
-    /// lets an entry ask for up to 256 MiB.
     pub fn within(mut self, limit: crate::utils::limits::MemoryLimit) -> Self {
         self.limit = limit;
         self
     }
 
-    fn decode(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+    fn decode(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if matches!(self.stage, Stage::Start(_)) {
             let Stage::Start(inner) = std::mem::replace(&mut self.stage, Stage::Done) else { unreachable!("the stage was just checked") };
             self.stage = Stage::Running(Box::new(start(inner, self.limit)?));
@@ -96,14 +153,7 @@ impl<R: Read> Reader<R> {
     }
 }
 
-/// Hold the end of an entry to what its writer must have put there.
-///
-/// The entry's size says where the data stops, but the stream goes on: an
-/// end mark, coded like any symbol, and then the bytes that flush the range
-/// coder. A stream cut short, padded, or damaged past its last data symbol
-/// still yields every byte of the data, so only looking at the end shows it.
-/// 7-Zip asks the same four things of a ZIP entry.
-fn finish<R: Read>(model: &mut Ppmd8<R>, expected: u64) -> std::io::Result<()> {
+fn finish<R: Read>(model: &mut Ppmd8<RangeDecoder<R>>, expected: u64) -> io::Result<()> {
     let symbol = model.decode_symbol();
     if let Some(failure) = model.take_failure() {
         return Err(failure);
@@ -124,7 +174,7 @@ fn finish<R: Read>(model: &mut Ppmd8<R>, expected: u64) -> std::io::Result<()> {
 }
 
 impl<R: Read> Read for Reader<R> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if buf.is_empty() {
             return Ok(0);
         }

@@ -141,7 +141,6 @@ fn main() {
         println!("{:<34} {:>8.3}s   ({} rounds)", format!("7zAES, 2^{cycles} rounds"), elapsed, 1u64 << cycles);
     }
 
-    // WinZip AES-256 asks for 66 bytes: two keys and a two-byte check.
     let mut fastest = f64::MAX;
     for _ in 0..200 {
         let start = Instant::now();

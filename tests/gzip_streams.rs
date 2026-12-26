@@ -103,3 +103,32 @@ fn an_empty_gzip_extra_field_is_read_rather_than_reported_as_cut_short() {
     assert_eq!(streamed(&packed).unwrap(), plain);
     assert_eq!(gzip::decompress(&packed, 0).unwrap(), plain);
 }
+
+#[test]
+fn refuses_an_extra_field_longer_than_the_header_can_record() {
+    let data = b"payload".to_vec();
+    let member = Member { extra: Some(vec![0x41; 70_000]), ..Member::default() };
+    let err = gzip::compress(&data, Level::Default, &member).expect_err("an extra field of 70,000 bytes cannot be recorded");
+    assert!(matches!(err, ttarchive::Error::Unsupported(_)), "got {err:?}");
+
+    let member = Member { extra: Some(vec![0x41; u16::MAX as usize]), ..Member::default() };
+    let packed = gzip::compress(&data, Level::Default, &member).expect("65,535 bytes still fit");
+    assert_eq!(gzip::decompress(&packed, data.len()).expect("round trip"), data);
+}
+
+#[test]
+fn refuses_a_name_or_comment_holding_a_zero_byte() {
+    let data = b"payload".to_vec();
+
+    let member = Member { name: Some(b"inner\0outer".to_vec()), ..Member::default() };
+    let err = gzip::compress(&data, Level::Default, &member).expect_err("a zero byte ends the name");
+    assert!(matches!(err, ttarchive::Error::Unsupported(_)), "got {err:?}");
+
+    let member = Member { comment: Some(b"inner\0outer".to_vec()), ..Member::default() };
+    let err = gzip::compress(&data, Level::Default, &member).expect_err("a zero byte ends the comment");
+    assert!(matches!(err, ttarchive::Error::Unsupported(_)), "got {err:?}");
+
+    let member = Member { name: Some(b"plain.txt".to_vec()), comment: Some(b"a comment".to_vec()), ..Member::default() };
+    let packed = gzip::compress(&data, Level::Default, &member).expect("clean name and comment");
+    assert_eq!(gzip::decompress(&packed, data.len()).expect("round trip"), data);
+}

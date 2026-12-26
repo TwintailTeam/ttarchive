@@ -4,9 +4,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::codecs::Level;
 use crate::codecs::lzma::decode::Properties;
+pub use crate::codecs::lzma::finder::Finder;
 use crate::codecs::lzma::finder::{Matcher, Matches, memcmplen};
 use crate::codecs::lzma::range::{MOVE_BITS, PROB_BITS, PROB_INIT, Prob, TOP, probs};
-pub use crate::codecs::lzma::finder::Finder;
 pub use crate::codecs::sliding::{Feed, Sliding};
 use crate::utils::error::{Error, Result};
 
@@ -27,26 +27,17 @@ const POS_STATES: usize = 1 << MAX_POS_BITS;
 
 const REPS: u32 = 4;
 
-/// The `back` that stands for a literal where the others stand for a repeat
-/// (0 to 3) or a distance (4 and up).
 const LITERAL: u32 = u32::MAX;
 
-/// How far ahead one run of the optimal parser plans.
 const OPTS: usize = 1 << 12;
 
 const INFINITY_PRICE: u32 = 1 << 30;
 
-/// How many matches may be coded before the distance prices are worked out
-/// afresh from the probabilities, which have moved on in the meantime.
 const DIST_PRICE_LIFE: u32 = 1 << 7;
 
 const PRICE_SHIFT: u32 = 4;
 const PROB_MAX: u32 = (1 << PROB_BITS) - 1;
 
-/// What it costs, in sixteenths of a bit, to code a bit whose probability of
-/// being zero is the index times sixteen out of 2048. The range coder itself
-/// never needs this; the parser does, to weigh one way of coding a stretch
-/// against another before committing to either.
 const PRICES: [u8; 1 << (PROB_BITS - PRICE_SHIFT)] = {
     let mut table = [0u8; 1 << (PROB_BITS - PRICE_SHIFT)];
     let mut i = (1u32 << PRICE_SHIFT) / 2;
@@ -114,9 +105,6 @@ pub struct RangeEncoder<W> {
 impl<W: Write> RangeEncoder<W> {
     pub fn new(out: W) -> Self { RangeEncoder { out, held: Vec::new(), low: 0, range: u32::MAX, cache: 0, pending: 1 } }
 
-    /// Bytes go to a buffer of the coder's own, so that coding a bit cannot
-    /// fail and need not be checked; [`RangeEncoder::hand_over`] passes them
-    /// on once a span is done.
     #[inline]
     fn shift_low(&mut self) {
         if self.low < 0xFF00_0000 || self.low > 0xFFFF_FFFF {
@@ -144,7 +132,6 @@ impl<W: Write> RangeEncoder<W> {
         Ok(())
     }
 
-    /// How long the output would be if the coder were finished now.
     fn finished_len(&self) -> usize { self.held.len() + self.pending as usize + 4 }
 
     #[inline(always)]
@@ -152,9 +139,6 @@ impl<W: Write> RangeEncoder<W> {
         let value = *prob as u32;
         let bound = (self.range >> PROB_BITS) * value;
 
-        // The two outcomes are told apart by a mask and not by a branch. A
-        // bit of incompressible data is a coin toss, and a branch on it is
-        // mispredicted half the time, eight times for every literal.
         let one = 0u32.wrapping_sub(bit);
         self.low += (bound & one) as u64;
         self.range = (bound & !one) | (self.range.wrapping_sub(bound) & one);
@@ -220,9 +204,6 @@ struct LenEncoder {
     mid: Vec<Prob>,
     high: Vec<Prob>,
 
-    /// The price of every length in every position state, as of the last
-    /// time each state's row was worked out, and how many more lengths may
-    /// be coded in that state before it is worked out again.
     prices: Vec<u32>,
     counters: [u32; POS_STATES],
     table_size: usize,
@@ -254,7 +235,6 @@ impl LenEncoder {
         }
     }
 
-    /// Start pricing lengths up to `nice_len`, the longest the parser weighs.
     fn start_pricing(&mut self, nice_len: usize, pos_states: usize) {
         self.table_size = nice_len + 1 - MATCH_MIN_LEN as usize;
         self.prices = vec![0; POS_STATES * LEN_SYMBOLS];
@@ -289,7 +269,6 @@ impl LenEncoder {
     #[inline(always)]
     fn price(&self, len: usize, pos_state: usize) -> u32 { self.prices[pos_state * LEN_SYMBOLS + len - MATCH_MIN_LEN as usize] }
 
-    /// The prices of every length in one position state, the shortest first.
     #[inline(always)]
     fn row(&self, pos_state: usize) -> &[u32; LEN_SYMBOLS] { self.prices[pos_state * LEN_SYMBOLS..(pos_state + 1) * LEN_SYMBOLS].try_into().expect("a whole row") }
 }
@@ -343,9 +322,6 @@ fn after_long_rep(state: usize) -> usize { if state < 7 { 8 } else { 11 } }
 #[inline(always)]
 fn after_short_rep(state: usize) -> usize { if state < 7 { 9 } else { 11 } }
 
-/// One position in the stretch the parser is planning: the cheapest way
-/// found so far to have coded everything up to it, and how to get back to
-/// the position that way came from.
 #[derive(Clone, Copy, Default)]
 struct Optimal {
     price: u32,
@@ -376,15 +352,11 @@ impl Optimal {
     fn is_short_rep(&self) -> bool { self.back_prev == 0 }
 }
 
-/// What the parser decided at the start of a stretch.
 enum Opening {
-    /// One symbol, without weighing anything.
     Decided(u32, usize),
-    /// The stretch is worth planning, at least this far.
     Plan(usize),
 }
 
-/// Whether the two bytes at `a` and at `b` differ.
 #[inline(always)]
 fn differ_in_two(data: &[u8], a: usize, b: usize) -> bool { data[a] != data[b] || data[a + 1] != data[b + 1] }
 
@@ -401,12 +373,10 @@ pub struct Encoder {
     pos_mask: u32,
     lp_mask: u32,
 
-    /// The finder runs ahead of what has been coded by this many positions.
     read_ahead: usize,
     matches: Box<Matches>,
     longest: usize,
 
-    /// `(fast, nice_len)` once the price tables are set up for a finder.
     tuned: Option<(bool, usize)>,
     fast: bool,
     nice_len: usize,
@@ -422,54 +392,32 @@ pub struct Encoder {
     match_price_count: u32,
     align_price_count: u32,
 
-    /// A flag that calls the coding off, and whether it has.
     stop: Option<Arc<AtomicBool>>,
     stopped: bool,
 }
 
-/// How many positions are coded between two looks at the flag that calls
-/// the coding off.
 const STOP_EVERY: usize = 1 << 12;
 
 impl Encoder {
     pub fn new(props: Properties) -> Self {
         let dist_bits = 32 - props.dict_size.max(2).saturating_sub(1).leading_zeros();
-        Encoder {
-            props,
-            model: Model::new(props),
-            state: 0,
-            reps: [0; 4],
-            pos_mask: (1u32 << props.pb) - 1,
-            lp_mask: (1u32 << props.lp) - 1,
-            read_ahead: 0,
-            matches: Box::default(),
-            longest: 0,
-            tuned: None,
-            fast: true,
-            nice_len: MATCH_MAX_LEN as usize,
-            opts: Vec::new(),
-            opts_end: 0,
-            opts_cur: 0,
-            slot_prices: [[0; 64]; LEN_TO_POS_STATES],
-            dist_prices: [[0; FULL_DISTANCES as usize]; LEN_TO_POS_STATES],
-            align_prices: [0; ALIGN_SIZE],
-            dist_table_size: (dist_bits * 2).clamp(START_POS_MODEL_INDEX, 64),
-            match_price_count: 0,
-            align_price_count: 0,
-            stop: None,
-            stopped: false,
+        Encoder { props, model: Model::new(props), state: 0, reps: [0; 4], pos_mask: (1u32 << props.pb) - 1, lp_mask: (1u32 << props.lp) - 1, read_ahead: 0, matches: Box::default(), longest: 0, tuned: None, fast: true, nice_len: MATCH_MAX_LEN as usize, opts: Vec::new(), opts_end: 0, opts_cur: 0, slot_prices: [[0; 64]; LEN_TO_POS_STATES], dist_prices: [[0; FULL_DISTANCES as usize]; LEN_TO_POS_STATES], align_prices: [0; ALIGN_SIZE], dist_table_size: (dist_bits * 2).clamp(START_POS_MODEL_INDEX, 64), match_price_count: 0, align_price_count: 0, stop: None, stopped: false }
+    }
+
+    pub(crate) fn stop_on(&mut self, flag: Arc<AtomicBool>) { self.stop = Some(flag); }
+
+    fn tune(&mut self, finder: &Finder) { self.tune_to((finder.is_fast(), finder.nice_len())); }
+
+    pub(crate) fn renew(&mut self) {
+        let (tuned, stop) = (self.tuned, self.stop.take());
+        *self = Encoder::new(self.props);
+        self.stop = stop;
+        if let Some(tuned) = tuned {
+            self.tune_to(tuned);
         }
     }
 
-    /// Give the coding up, within a few thousand positions, once `flag` is
-    /// raised. A span being coded then ends in [`Error::Cancelled`], and
-    /// what was written of it is of no use.
-    pub(crate) fn stop_on(&mut self, flag: Arc<AtomicBool>) { self.stop = Some(flag); }
-
-    /// Set up for the way `finder` searches: nothing for the fast parser,
-    /// the price tables for the one that weighs its choices.
-    fn tune(&mut self, finder: &Finder) {
-        let wanted = (finder.is_fast(), finder.nice_len());
+    fn tune_to(&mut self, wanted: (bool, usize)) {
         if self.tuned == Some(wanted) {
             return;
         }
@@ -581,8 +529,6 @@ impl Encoder {
     #[inline(always)]
     fn rep_price(&self, rep: usize, len: usize, state: usize, pos_state: usize) -> u32 { self.model.rep_len.price(len, pos_state) + self.pure_rep_price(rep, state, pos_state) }
 
-    /// What a distance costs after each of the four classes of length:
-    /// two, three, four, and anything longer.
     #[inline(always)]
     fn dist_row(&self, dist: u32) -> [u32; LEN_TO_POS_STATES] {
         if dist < FULL_DISTANCES {
@@ -653,9 +599,6 @@ impl Encoder {
         }
     }
 
-    /// Code one symbol: a literal, a repeat of one of the last four
-    /// distances (`back` 0 to 3, one byte long for a short repeat), or a
-    /// match at distance code `back - 4`.
     fn encode_symbol<W: Write>(&mut self, rc: &mut RangeEncoder<W>, data: &[u8], idx: usize, position: u32, back: u32, len: usize) {
         let pos_state = (position & self.pos_mask) as usize;
         let match_index = (self.state << MAX_POS_BITS) + pos_state;
@@ -713,9 +656,6 @@ impl Encoder {
         }
     }
 
-    /// Take in the position the finder stands at and keep what it finds,
-    /// cut to what is left of the span: nothing coded here may reach past
-    /// `to`, though the finder itself compares as far as the data goes.
     fn read_matches<M: Matcher>(&mut self, finder: &mut M, data: &[u8], base: usize, to: usize) -> usize {
         let cap = to - (finder.position() - base);
         let mut longest = finder.find(data, base, &mut self.matches) as usize;
@@ -747,9 +687,6 @@ impl Encoder {
         self.read_ahead += count;
     }
 
-    /// The parser of xz's and 7-Zip's fast mode: take the longest match
-    /// unless a repeat is nearly as long, or the next byte starts a better
-    /// one.
     fn optimum_fast<M: Matcher>(&mut self, finder: &mut M, data: &[u8], base: usize, idx: usize, to: usize) -> (u32, usize) {
         let nice_len = self.nice_len;
 
@@ -833,9 +770,6 @@ impl Encoder {
         (back_main + REPS, len_main)
     }
 
-    /// The parser of xz's and 7-Zip's normal mode: price every way of coding
-    /// the next stretch, each against the probabilities as they stand, and
-    /// follow the cheapest chain back from its end.
     fn optimum_normal<M: Matcher>(&mut self, finder: &mut M, data: &[u8], base: usize, idx: usize, to: usize, position: u32) -> (u32, usize) {
         if self.opts_end != self.opts_cur {
             let planned = &self.opts[self.opts_cur];
@@ -998,8 +932,6 @@ impl Encoder {
         Opening::Plan(len_end)
     }
 
-    /// Price every way on from position `cur` of the plan, which stands at
-    /// `idx` in the data, with `avail` bytes it may still reach.
     #[allow(clippy::too_many_arguments)]
     #[inline(always)]
     fn extend_plan(&mut self, reps: &mut [u32; 4], data: &[u8], idx: usize, mut len_end: usize, position: u32, cur: usize, avail_full: usize) -> usize {
@@ -1090,7 +1022,6 @@ impl Encoder {
         }
         let avail = avail_full.min(nice_len);
 
-        // A literal, then the last distance again.
         if !next_is_literal && match_byte != current {
             let limit = avail_full.min(nice_len + 1);
             let len_test = memcmplen(data, idx - rep0, idx, 1, limit) - 1;
@@ -1150,7 +1081,6 @@ impl Encoder {
                 start_len = len_test + 1;
             }
 
-            // The repeat, a literal, then the same distance again.
             let mut len_test_2 = len_test + 1;
             let limit = avail_full.min(len_test_2 + nice_len);
             if len_test_2 < limit {
@@ -1228,7 +1158,6 @@ impl Encoder {
                 }
 
                 if len_test == self.matches.len[i] as usize {
-                    // The match, a literal, then the same distance again.
                     let back_idx = idx - cur_back as usize - 1;
                     let mut len_test_2 = len_test + 1;
                     let limit = avail_full.min(len_test_2 + nice_len);
@@ -1279,8 +1208,6 @@ impl Encoder {
         len_end
     }
 
-    /// Turn the chain of cheapest steps that ends at `cur` round, so that it
-    /// can be followed from the start, and give its first step.
     fn trace_back(&mut self, mut cur: usize) -> (u32, usize) {
         self.opts_end = cur;
 
@@ -1339,20 +1266,6 @@ impl Encoder {
         rc.hand_over()
     }
 
-    /// [`Encoder::encode_span`] with the matches found on other threads,
-    /// ahead of the parsing: `threads` in all, this one included. The
-    /// output is the same bytes for any number of them.
-    ///
-    /// The search is most of an encoder's work, about two thirds of it at
-    /// the default level, and what is found at a position does not depend
-    /// on what the parser does with it, so it can be done ahead and shared
-    /// out; see [`Finder::ahead`]. The parsing and the coding stay on this
-    /// thread and set the pace from about four threads up, at a little
-    /// under half the time one thread takes.
-    ///
-    /// The fast levels are left to one thread. Their search is a short
-    /// walk down a hash chain, which costs less than handing its results
-    /// from one thread to another.
     pub fn encode_span_on<W: Write>(&mut self, feed: &Feed, from: usize, to: usize, finder: &mut Finder, rc: &mut RangeEncoder<W>, threads: usize) -> Result<()> {
         let helpers = threads.saturating_sub(1).min(HELPERS_MAX);
         if helpers == 0 || finder.is_fast() || to <= from || to - from < SPAN_WORTH_HELP || !finder.has_room_ahead(to - from) {
@@ -1367,9 +1280,24 @@ impl Encoder {
         rc.hand_over()
     }
 
-    /// Code from `from` towards `to`, stopping early, between symbols, once
-    /// the coder holds `enough` bytes. Returns where it stopped.
-    pub(crate) fn encode_until<W: Write>(&mut self, feed: &Feed, from: usize, to: usize, finder: &mut Finder, rc: &mut RangeEncoder<W>, enough: usize) -> usize { self.encode_while(feed, from, to, finder, rc, enough) }
+    pub(crate) fn helpers_for(&self, from: usize, to: usize, finder: &Finder, threads: usize) -> usize {
+        let helpers = threads.saturating_sub(1).min(HELPERS_MAX);
+        if helpers == 0 || finder.is_fast() || to <= from || to - from < SPAN_WORTH_HELP || !finder.has_room_ahead(to - from) {
+            return 0;
+        }
+        helpers
+    }
+
+    pub(crate) fn open_span(&mut self, finder: &mut Finder, from: usize) { self.begin(finder, from); }
+
+    pub(crate) fn encode_until_with<W: Write, M: Matcher>(&mut self, feed: &Feed, from: usize, to: usize, matcher: &mut M, rc: &mut RangeEncoder<W>, enough: usize) -> usize {
+        if from >= to {
+            return from;
+        }
+        let base = feed.base();
+        let data = feed.slice(base, feed.end());
+        self.run(data, base, from, to, matcher, rc, enough)
+    }
 
     fn encode_while<W: Write>(&mut self, feed: &Feed, from: usize, to: usize, finder: &mut Finder, rc: &mut RangeEncoder<W>, enough: usize) -> usize {
         if from >= to {
@@ -1382,9 +1310,6 @@ impl Encoder {
         self.run(data, base, from, to, finder, rc, enough)
     }
 
-    /// Make ready to code from `from` with `finder`: set the parser up for
-    /// it, and have it start afresh there unless that is where it and the
-    /// parser left off.
     fn begin(&mut self, finder: &mut Finder, from: usize) {
         self.tune(finder);
         if self.read_ahead != 0 || self.opts_cur != self.opts_end || finder.position() != from {
@@ -1400,8 +1325,6 @@ impl Encoder {
         let to_idx = to - base;
         let mut idx = from - base;
 
-        // The first byte of all has nothing before it to be matched against
-        // or to set its context, so it is a literal whatever follows.
         if idx == 0 {
             self.encode_symbol(rc, data, 0, base as u32, LITERAL, 1);
             finder.skip(data, base, 1);
@@ -1419,7 +1342,7 @@ impl Encoder {
                 look = idx + STOP_EVERY;
             }
 
-            let position = (base.wrapping_add(idx)) as u32;
+            let position = base.wrapping_add(idx) as u32;
             let (back, len) = if self.fast { self.optimum_fast(finder, data, base, idx, to_idx) } else { self.optimum_normal(finder, data, base, idx, to_idx, position) };
 
             self.encode_symbol(rc, data, idx, position, back, len);
@@ -1457,32 +1380,16 @@ pub fn dictionary_at(len: usize, level: Level) -> u32 {
     wanted.max(1 << 12)
 }
 
-/// Roughly the bytes one encoder holds while it packs `len` bytes at
-/// `level`: the match finder's tables, the window a writer keeps of the
-/// dictionary and of what it has yet to pack, and the parser's own tables.
-/// `usize::MAX` for `len` gives the most the level can come to, which is
-/// what a writer that does not know its input's length grows to.
-///
-/// The tables are set aside at once but only become real memory as they
-/// are written to, so an input shorter than the dictionary costs less than
-/// its writer was sized for. [`compress_raw`] and the .lzma one-shot read
-/// their input where it lies and keep no window, so they hold less than
-/// this by the dictionary's size.
 pub fn encoder_memory(len: usize, level: Level) -> usize {
     let dictionary = dictionary_at(len, level) as usize;
     let window = dictionary + dictionary / 4 + (1 << 17) + len.min(PENDING);
     Finder::memory(len, dictionary, level.search_depth()) + window + OPTS * size_of::<Optimal>() + (1 << 16)
 }
 
-/// The most threads that are put to searching ahead of the parser. Past
-/// this the parser cannot keep up with what they find.
 const HELPERS_MAX: usize = 4;
 
-/// A span shorter than this is not worth starting threads for.
 const SPAN_WORTH_HELP: usize = 1 << 16;
 
-/// The most input a writer holds that it has not packed yet: a chunk's
-/// worth it is waiting to fill, and the piece it was last handed.
 const PENDING: usize = 3 << 20;
 
 pub fn properties_byte(props: Properties) -> u8 { ((props.pb * 5 + props.lp) * 9 + props.lc) as u8 }

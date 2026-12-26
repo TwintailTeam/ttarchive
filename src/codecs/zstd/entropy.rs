@@ -9,20 +9,11 @@ const LITERAL_LENGTH_MAX_LOG: u32 = 9;
 const MATCH_LENGTH_MAX_LOG: u32 = 9;
 const OFFSET_MAX_LOG: u32 = 8;
 
-/// The fewest literals worth a Huffman table of their own, and the fewest
-/// worth coding with a table an earlier block already sent.
 const FRESH_TABLE_MINIMUM: usize = 63;
 const KEPT_TABLE_MINIMUM: usize = 6;
 
-/// Below this many literals one stream is used; four need a jump table and
-/// only pay for themselves by letting a decoder run them side by side.
 const FOUR_STREAM_MINIMUM: usize = 256;
 
-/// One sequence: `lit_len` literals, then `match_len` bytes copied from
-/// earlier output.
-///
-/// `offset` is the value the format codes, not the distance: 1, 2 and 3 name
-/// the repeat offsets, and anything larger is the distance plus three.
 #[derive(Clone, Copy)]
 pub(crate) struct Seq {
     pub(crate) lit_len: u32,
@@ -33,10 +24,6 @@ pub(crate) struct Seq {
 #[inline(always)]
 fn highbit(value: u32) -> u32 { 31 - value.leading_zeros() }
 
-/// Writes a bitstream that will be read from its last bit backwards.
-///
-/// Bits collect in `acc` and only [`BitSink::flush`] moves them out, so a
-/// caller may add up to 57 bits between flushes.
 struct BitSink<'a> {
     buf: &'a mut Vec<u8>,
     pos: usize,
@@ -104,7 +91,6 @@ impl ForwardWriter {
     }
 }
 
-/// An FSE table laid out for encoding: the inverse of [`super::fse::Table`].
 #[derive(Clone)]
 struct CTable {
     log: u32,
@@ -175,19 +161,12 @@ impl CTable {
         CTable { log, next, delta_bits, delta_state }
     }
 
-    /// A table that only ever codes `symbol`, in no bits at all.
     fn constant(symbol: u8) -> Self {
         let mut norm = vec![0i16; symbol as usize + 1];
         norm[symbol as usize] = 1;
         CTable::build(&norm, 0)
     }
 
-    /// The state to start from when `symbol` is the last one the decoder
-    /// will read.
-    ///
-    /// Of the states that code the symbol it picks one that costs the most
-    /// bits to leave, so a decoder that runs until its stream is used up
-    /// always asks for at least one bit more after the last symbol.
     #[inline(always)]
     fn start(&self, symbol: u8) -> u32 {
         let delta = self.delta_bits[symbol as usize];
@@ -207,23 +186,12 @@ impl CTable {
     fn flush(&self, state: u32, sink: &mut BitSink<'_>) { sink.add(u64::from(state & ((1u32 << self.log) - 1)), self.log); }
 }
 
-/// The table log that suits `total` symbols drawn from an alphabet reaching
-/// `max_symbol`.
-///
-/// Fewer symbols earn a coarser table, since a finer one costs more to
-/// describe than it saves. It is never so coarse that a symbol present could
-/// be left without a slot.
 fn table_log(max_log: u32, total: u32, max_symbol: u32, minus: u32) -> u32 {
     let from_total = highbit(total.max(2) - 1).saturating_sub(minus);
     let needed = (highbit(total.max(1)) + 1).min(highbit(max_symbol.max(1)) + 2);
     max_log.min(from_total).max(needed).max(MIN_TABLE_LOG)
 }
 
-/// Scale `counts` to sum to the table size, giving every symbol present at
-/// least one slot.
-///
-/// `low_prob` marks the rarest symbols as "less than one", which the format
-/// writes as -1 and which keeps them out of the way at the end of the table.
 fn normalize(counts: &[u32], total: u32, log: u32, low_prob: bool) -> Vec<i16> {
     const REST_TO_BEAT: [u64; 8] = [0, 473_195, 504_333, 520_860, 550_000, 700_000, 750_000, 830_000];
 
@@ -268,9 +236,6 @@ fn normalize(counts: &[u32], total: u32, log: u32, low_prob: bool) -> Vec<i16> {
     norm
 }
 
-/// The fallback for distributions [`normalize`] cannot round in one pass:
-/// round everything down, then take from or give to the largest shares until
-/// the table is full.
 fn normalize_evenly(counts: &[u32], total: u32, log: u32) -> Vec<i16> {
     let size = 1i64 << log;
     let mut norm: Vec<i16> = counts.iter().map(|&count| if count == 0 { 0 } else { ((i64::from(count) * size) / i64::from(total)).max(1) as i16 }).collect();
@@ -288,8 +253,6 @@ fn normalize_evenly(counts: &[u32], total: u32, log: u32) -> Vec<i16> {
     norm
 }
 
-/// Write the description of a normalised distribution, as a decoder's
-/// [`super::fse::Table::parse`] reads it.
 fn describe_table(norm: &[i16], log: u32) -> Vec<u8> {
     let alphabet = norm.iter().rposition(|&count| count != 0).map_or(0, |last| last + 1);
 
@@ -342,9 +305,6 @@ fn describe_table(norm: &[i16], log: u32) -> Vec<u8> {
     writer.finish()
 }
 
-/// How many bits coding `counts` costs with the table `norm` describes.
-///
-/// `None` when the table has no slot for a symbol that occurs.
 fn cost_with(counts: &[u32], norm: impl Fn(usize) -> i32, log: u32) -> Option<f32> {
     let mut bits = 0f32;
     for (symbol, &count) in counts.iter().enumerate() {
@@ -360,11 +320,7 @@ fn cost_with(counts: &[u32], norm: impl Fn(usize) -> i32, log: u32) -> Option<f3
     Some(bits + log as f32)
 }
 
-/// A Huffman code for literals: each byte's code and length, and the
-/// description a decoder rebuilds it from.
 struct HuffmanCode {
-    /// The code in the low 16 bits and its length above them. Zero for a byte
-    /// the code cannot write.
     codes: [u32; 256],
     description: Vec<u8>,
 }
@@ -399,8 +355,6 @@ impl HuffmanCode {
         Some(HuffmanCode { codes, description })
     }
 
-    /// The bits `freqs` cost in this code, or `None` if it cannot write one
-    /// of the bytes.
     fn cost(&self, freqs: &[u32; 256]) -> Option<u64> {
         let mut bits = 0u64;
         for (symbol, &count) in freqs.iter().enumerate() {
@@ -417,11 +371,6 @@ impl HuffmanCode {
     }
 }
 
-/// Describe a Huffman code by the weight of every symbol but the last, whose
-/// weight a decoder works out from the rest.
-///
-/// Up to 128 weights fit as four bits each. More than that, or fewer when it
-/// is shorter, go FSE-compressed. `None` when neither form can hold them.
 fn describe_weights(weights: &[u8]) -> Option<Vec<u8>> {
     let direct = (weights.len() <= 128).then(|| {
         let mut out = Vec::with_capacity(1 + weights.len().div_ceil(2));
@@ -562,24 +511,18 @@ fn match_length_code(length: u32) -> u8 {
     if base < 128 { MATCH_LENGTH_CODE[base as usize] } else { (highbit(base) + 36) as u8 }
 }
 
-/// A table this encoder described to the decoder, kept so a later block can
-/// reuse it for nothing.
 struct Described {
     table: CTable,
     norm: Vec<i16>,
     log: u32,
 }
 
-/// One of the three symbol streams a sequence is coded in.
 struct Channel {
     default_norm: &'static [i32],
     default_log: u32,
     max_log: u32,
     predefined: CTable,
-    /// The described table the decoder holds, if the last table it was given
-    /// for this channel was a described one.
     held: Option<Described>,
-    /// What `held` becomes if the block being built is the one written.
     pending: Option<Option<Described>>,
     constant: Option<CTable>,
     codes: Vec<u8>,
@@ -599,8 +542,6 @@ impl Channel {
         Channel { default_norm, default_log, max_log, predefined: CTable::build(&norm, default_log), held: None, pending: None, constant: None, codes: Vec::new() }
     }
 
-    /// Pick how this block's symbols are coded, writing any table
-    /// description to `out`.
     fn choose(&mut self, out: &mut Vec<u8>) -> Mode {
         let total = self.codes.len() as u32;
         let last = *self.codes.last().expect("a block with sequences has codes");
@@ -628,8 +569,6 @@ impl Channel {
 
         let repeat = self.held.as_ref().and_then(|held| cost_with(counts, |symbol| held.norm.get(symbol).map_or(0, |&share| i32::from(share)), held.log));
 
-        // The last symbol is carried by the starting state and costs nothing,
-        // so it is left out of the distribution the table is fitted to.
         let trimmed = u32::from(counts[last as usize] > 1);
         counts[last as usize] -= trimmed;
         let fitted_total = total - trimmed;
@@ -670,13 +609,6 @@ impl Channel {
     }
 }
 
-/// The entropy stage of the encoder: literals to Huffman codes, sequences to
-/// three interleaved FSE streams.
-///
-/// A decoder keeps the tables one block sends and lets the next reuse them,
-/// so this keeps the same tables. A block is only a candidate until
-/// [`Entropy::commit`]: one that turns out no smaller than its input is
-/// written raw instead, and the decoder never sees its tables.
 pub(crate) struct Entropy {
     huffman: Option<HuffmanCode>,
     huffman_pending: Option<HuffmanCode>,
@@ -688,14 +620,11 @@ pub(crate) struct Entropy {
 impl Entropy {
     pub(crate) fn new() -> Self { Entropy { huffman: None, huffman_pending: None, literal_length: Channel::new(&DEFAULT_LITERAL_LENGTH, DEFAULT_LITERAL_LENGTH_LOG, LITERAL_LENGTH_MAX_LOG), offset: Channel::new(&DEFAULT_OFFSET, DEFAULT_OFFSET_LOG, OFFSET_MAX_LOG), match_length: Channel::new(&DEFAULT_MATCH_LENGTH, DEFAULT_MATCH_LENGTH_LOG, MATCH_LENGTH_MAX_LOG) } }
 
-    /// Append the body of a compressed block to `out`.
     pub(crate) fn encode_block(&mut self, literals: &[u8], sequences: &[Seq], out: &mut Vec<u8>) {
         self.encode_literals(literals, out);
         self.encode_sequences(sequences, out);
     }
 
-    /// Record that the block just encoded was written, so the decoder now
-    /// holds its tables.
     pub(crate) fn commit(&mut self) {
         if let Some(next) = self.huffman_pending.take() {
             self.huffman = Some(next);
@@ -705,7 +634,6 @@ impl Entropy {
         self.match_length.commit();
     }
 
-    /// Forget the block just encoded: it was written some other way.
     pub(crate) fn discard(&mut self) {
         self.huffman_pending = None;
         self.literal_length.pending = None;

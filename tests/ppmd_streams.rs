@@ -8,11 +8,8 @@ use ttarchive::utils::limits::MemoryLimit;
 
 fn fixture(name: &str) -> Vec<u8> { std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ppmd").join(name)).unwrap() }
 
-/// A var. H stream as 7zz packs it into a 7z folder: 4000 bytes of C header
-/// text at order 6.
 fn var_h() -> Vec<u8> { fixture("var_h_order6_4000_bytes.bin") }
 
-/// The same text as 7zz packs it into a ZIP entry: var. I at order 8.
 fn var_i() -> Vec<u8> { fixture("var_i_order8_4000_bytes.bin") }
 
 const PLAIN_LEN: u64 = 4000;
@@ -42,9 +39,6 @@ fn a_7z_ppmd_model_over_a_gibibyte_is_decoded_once_the_limit_is_lifted() {
     let error = read_h(&packed, 1 << 24, MemoryLimit::new(Some(1 << 20))).unwrap_err();
     assert!(matches!(error, Error::MemoryLimit { needed: 0x100_0000, limit: 0x10_0000, .. }), "{error}");
 
-    // The model is one zeroed allocation of which a short stream touches a
-    // few pages, so this costs address space and not memory. A system that
-    // will not promise even that says so, and there is nothing to test.
     match read_h(&packed, large, MemoryLimit::UNLIMITED) {
         Ok(plain) => assert!(is_the_text(&plain), "a larger sub-allocator changed what a short stream decodes to"),
         Err(Error::Malformed { detail, .. }) if detail.contains("cannot set aside") => eprintln!("skipping: this system will not reserve 1.5 GiB"),
@@ -54,9 +48,6 @@ fn a_7z_ppmd_model_over_a_gibibyte_is_decoded_once_the_limit_is_lifted() {
 
 fn read_i(packed: &[u8]) -> Result<Vec<u8>, Error> { ppmd::i::decompress(packed, PLAIN_LEN) }
 
-/// Ways to damage a stream past its last data symbol. Each leaves every byte
-/// of the text decodable, so a reader that stops at the declared size sees
-/// nothing wrong.
 fn bent_tails(packed: &[u8]) -> Vec<(String, Vec<u8>)> {
     let mut bent = Vec::new();
     for cut in 1..=4 {
@@ -78,8 +69,6 @@ fn a_zip_ppmd_entry_must_end_with_its_end_mark_on_its_last_packed_byte() {
         assert!(matches!(error, Error::Malformed { .. }), "{label}: {error}");
     }
 
-    // The last three bytes flush the range coder and hold no symbol, so
-    // changing one changes nothing that is decoded. 7-Zip refuses each.
     for back in 1..=3 {
         let mut bent = packed.clone();
         let at = bent.len() - back;
@@ -160,7 +149,6 @@ fn packed_bytes_are_read_in_blocks_rather_than_one_read_each() {
     assert!(reads.get() < 10, "var. I made {} reads for {} packed bytes", reads.get(), packed.len());
 }
 
-/// Hands out `data` and fails once, with `kind`, when it reaches `at`.
 struct FailsOnce<'a> {
     data: &'a [u8],
     pos: usize,
@@ -198,8 +186,6 @@ fn a_read_that_fails_is_reported_as_that_failure_from_the_first_byte_on() {
     use std::io::ErrorKind;
 
     for (variant, packed) in [('h', var_h()), ('i', var_i())] {
-        // The first bytes are read before any symbol is decoded: the
-        // parameter word of a ZIP entry, then the range coder's opening code.
         for at in (0..10).chain([packed.len() / 2, packed.len() - 1]) {
             for kind in [ErrorKind::ConnectionReset, ErrorKind::WouldBlock, ErrorKind::PermissionDenied] {
                 let error = read_through(variant, &packed, at, kind).expect_err("a failed read cannot give the text");
@@ -210,4 +196,61 @@ fn a_read_that_fails_is_reported_as_that_failure_from_the_first_byte_on() {
             assert!(is_the_text(&plain), "var. {variant}, interrupted at packed byte {at}");
         }
     }
+}
+
+fn the_text() -> Vec<u8> {
+    let mut plain = Vec::new();
+    ppmd::h::Reader::new(var_h().as_slice(), PLAIN_LEN, 6, 1 << 24).unwrap().read_to_end(&mut plain).unwrap();
+    plain
+}
+
+#[test]
+fn both_encoders_write_the_very_bytes_7_zip_wrote() {
+    let plain = the_text();
+    assert!(is_the_text(&plain));
+
+    assert_eq!(ppmd::h::compress(&plain, 6, 1 << 24).unwrap(), var_h());
+    assert_eq!(ppmd::i::compress(&plain, 8, 1, 0).unwrap(), var_i());
+}
+
+#[test]
+fn what_the_encoders_write_reads_back_at_every_setting() {
+    let text = the_text();
+    let bodies: [&[u8]; 6] = [&[], &[0x41], &[0xff; 10_000], &text, b"the quick brown fox jumps over the lazy dog", &text[..17]];
+
+    for body in bodies {
+        for order in [2u32, 6, 16] {
+            for mem_size in [1u32 << 11, 1 << 16, 1 << 24] {
+                let packed = ppmd::h::compress(body, order, mem_size).unwrap();
+                let mut plain = Vec::new();
+                ppmd::h::Reader::new(packed.as_slice(), body.len() as u64, order, mem_size).unwrap().read_to_end(&mut plain).unwrap();
+                assert_eq!(plain, body, "var. H order {order}, {mem_size} byte model");
+            }
+
+            for memory_mb in [1u32, 16] {
+                for restore in [0u32, 1] {
+                    let packed = ppmd::i::compress(body, order, memory_mb, restore).unwrap();
+                    let plain = ppmd::i::decompress(&packed, body.len() as u64).unwrap();
+                    assert_eq!(plain, body, "var. I order {order}, {memory_mb} MiB model, restore {restore}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_encoders_refuse_settings_the_formats_cannot_carry() {
+    for order in [0u32, 1, 65] {
+        assert!(ppmd::h::compress(b"x", order, 1 << 16).is_err(), "var. H took order {order}");
+    }
+    for order in [0u32, 1, 17] {
+        assert!(ppmd::i::compress(b"x", order, 1, 0).is_err(), "var. I took order {order}");
+    }
+
+    assert!(ppmd::h::compress(b"x", 6, 2047).is_err());
+    assert!(ppmd::i::compress(b"x", 6, 0, 0).is_err());
+    assert!(ppmd::i::compress(b"x", 6, 257, 0).is_err());
+
+    let error = ppmd::i::compress(b"x", 6, 1, 2).unwrap_err();
+    assert!(matches!(error, Error::Unsupported(_)), "{error}");
 }

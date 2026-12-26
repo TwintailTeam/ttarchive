@@ -729,8 +729,8 @@ fn a_tarball_compressed_in_pieces_is_the_same_on_any_number_of_threads_and_reads
         assert!(bytes == std::fs::read(&four).unwrap(), "{label}: the archive depends on how many threads wrote it");
         assert!(bytes.windows(magic.len()).filter(|window| window == &magic).count() >= 2, "{label}: 21 MiB should have been cut into more than one stream");
 
-        if let Some((tool, flag)) = tool.filter(|(tool, _)| common::have(tool)) {
-            let checked = std::process::Command::new(tool).arg(flag).arg(&four).output().unwrap();
+        if let Some((tool, flag)) = tool.filter(|(tool, _)| have(tool)) {
+            let checked = Command::new(tool).arg(flag).arg(&four).output().unwrap();
             assert!(checked.status.success(), "{label}: {tool} {flag} refused it: {}", String::from_utf8_lossy(&checked.stderr));
         }
 

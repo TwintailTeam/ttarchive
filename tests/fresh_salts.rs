@@ -1,8 +1,3 @@
-// Salts, IVs and encryption headers come from the operating system's random
-// number generator, by a different call on each kind of system. These run
-// the whole path on whatever system the suite is built for: a generator that
-// could not be reached would fail the archive, and one that repeated itself
-// would show here.
 mod common;
 
 use std::fs;
@@ -18,7 +13,6 @@ const PASSWORD: &str = "the same password both times";
 
 fn body() -> Vec<u8> { compressible(30_000) }
 
-/// Make the same archive of the same file twice, under the same password.
 fn twice(dir: &TempDir, kind: ArchiveType, encryption: Option<EncryptionMethod>) -> [PathBuf; 2] {
     let input = dir.write("in/secret.txt", body());
     ["first", "second"].map(|name| {
@@ -38,8 +32,6 @@ fn extracts(archive: &Path, dir: &TempDir, tag: &str) {
     assert_eq!(fs::read(out.join("secret.txt")).unwrap(), body(), "{}", archive.display());
 }
 
-/// What follows the first local header of a ZIP: the salt of an AES entry,
-/// or the twelve byte header of a ZipCrypto one.
 fn after_the_first_local_header(archive: &Path, len: usize) -> Vec<u8> {
     let bytes = fs::read(archive).unwrap();
     assert_eq!(&bytes[..4], b"PK\x03\x04");
@@ -49,7 +41,6 @@ fn after_the_first_local_header(archive: &Path, len: usize) -> Vec<u8> {
     bytes[at..at + len].to_vec()
 }
 
-/// The 7zAES properties of every encrypted folder of a 7z.
 fn seven_zip_properties(archive: &Path) -> Vec<Properties> {
     let reader = SevenZReader::open_with(archive, Some(PASSWORD.into())).unwrap();
     let found: Vec<Properties> = reader.header().streams.folders.iter().flat_map(|folder| &folder.coders).filter(|coder| coder.codec == Codec::Aes256Sha256).map(|coder| Properties::parse(&coder.properties).unwrap()).collect();
@@ -77,8 +68,6 @@ fn two_zipcrypto_zips_of_one_file_under_one_password_start_from_different_header
     let dir = TempDir::new("fresh-salt-zipcrypto");
     let [first, second] = twice(&dir, ArchiveType::Zip, Some(EncryptionMethod::ZipCrypto));
 
-    // The header is itself encrypted; what was random shows in its first
-    // eleven bytes, the twelfth being a check on the password.
     assert_ne!(after_the_first_local_header(&first, 11), after_the_first_local_header(&second, 11));
 
     extracts(&first, &dir, "first");

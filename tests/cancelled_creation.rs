@@ -7,11 +7,9 @@ use std::time::{Duration, Instant};
 use common::TempDir;
 use ttarchive::{Archive, ArchiveType, Error, Level, Method};
 
-/// Every format that can be written, and with it the methods of ZIP and 7z
-/// that are packed along a path of their own.
 fn ways() -> Vec<(ArchiveType, Option<Method>, String)> {
     let mut ways: Vec<_> = ArchiveType::ALL.into_iter().filter(|kind| kind.can_write()).map(|kind| (kind, None, kind.extension().to_owned())).collect();
-    for (kind, method) in [(ArchiveType::Zip, Method::Bzip2), (ArchiveType::Zip, Method::Store), (ArchiveType::SevenZ, Method::Deflate), (ArchiveType::SevenZ, Method::Bzip2), (ArchiveType::SevenZ, Method::Store)] {
+    for (kind, method) in [(ArchiveType::Zip, Method::Bzip2), (ArchiveType::Zip, Method::Store), (ArchiveType::SevenZ, Method::Deflate), (ArchiveType::SevenZ, Method::Bzip2), (ArchiveType::SevenZ, Method::Store), (ArchiveType::Zip, Method::Ppmd), (ArchiveType::SevenZ, Method::Ppmd)] {
         ways.push((kind, Some(method), format!("{} with {method:?}", kind.extension())));
     }
     ways
@@ -75,13 +73,8 @@ fn a_flag_raised_between_entries_stops_the_rest() {
     }
 }
 
-/// How long a creation may go on after its flag is raised. A debug build
-/// packs a megabyte in the time a release build packs a hundred, and the
-/// threads finish what they have in hand.
 fn patience() -> Duration { if cfg!(debug_assertions) { Duration::from_secs(60) } else { Duration::from_secs(3) } }
 
-/// A file with no end in sight: a hole of 64 GiB, which costs nothing to
-/// make and which no format gets through before a flag goes up.
 #[cfg(unix)]
 #[test]
 fn a_flag_raised_inside_one_endless_file_stops_every_format_promptly() {
@@ -111,9 +104,6 @@ fn a_flag_raised_inside_one_endless_file_stops_every_format_promptly() {
                 }
             };
 
-            // Whichever comes first: enough of the file read that its
-            // compressors are at work, or long enough for a format that
-            // reports nothing until a file is done.
             let by_bytes = raise.clone();
             let archive = archive_for(&path, kind, method).set_level(level).set_threads(Some(3)).with_cancel(flag.clone()).on_progress(move |update| {
                 if update.processed_bytes >= 48 << 20 {
@@ -147,9 +137,6 @@ fn a_flag_raised_inside_one_endless_file_stops_every_format_promptly() {
 
 #[test]
 fn a_small_lzma_tarball_is_cancelled_while_it_is_compressed() {
-    // Under a dictionary's worth, a .tar.lzma is gathered whole and packed
-    // in one go once the last entry is in, with nothing more to be read
-    // that could notice the flag.
     let dir = TempDir::new("cancel-create-lzma");
     dir.write("src/noise.bin", common::two_symbol(6 << 20, 3));
 
@@ -171,12 +158,35 @@ fn a_small_lzma_tarball_is_cancelled_while_it_is_compressed() {
 }
 
 #[test]
+fn a_block_of_noise_shared_by_several_threads_is_cancelled_while_it_is_packed() {
+    let dir = TempDir::new("cancel-create-noise");
+    dir.write("src/noise.bin", common::incompressible(20 << 20, 11));
+
+    for threads in [1, 2, 8] {
+        let flag = Arc::new(AtomicBool::new(false));
+        let raised = flag.clone();
+        let timer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            raised.store(true, Ordering::SeqCst);
+            Instant::now()
+        });
+
+        let result = Archive::new(dir.join("noise.7z")).set_threads(Some(threads)).with_cancel(flag).create_from([dir.join("src")]);
+        let returned = Instant::now();
+        let raised_at = timer.join().unwrap();
+
+        assert!(matches!(result, Err(Error::Cancelled)), "{threads} threads: expected Cancelled, got {result:?}");
+        let waited = returned.saturating_duration_since(raised_at);
+        assert!(waited < patience(), "{threads} threads: the creation went on for {waited:?} after its flag was raised");
+    }
+}
+
+#[test]
 fn a_flag_that_stays_down_changes_nothing() {
     let dir = TempDir::new("cancel-create-none");
     for index in 0..30 {
         dir.write(format!("src/file-{index:02}.txt"), common::compressible(40_000 + index as usize * 977));
     }
-    // A ZIP packs an entry over 8 MiB in pieces, along a path of its own.
     dir.write("large/large.bin", common::compressible((8 << 20) + 4096));
 
     for (kind, method, label) in ways() {

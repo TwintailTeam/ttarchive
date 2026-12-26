@@ -1,20 +1,18 @@
 mod common;
 
-use ttarchive::codecs::lzma::{self, Properties, lzma2};
 use ttarchive::codecs::lzip;
+use ttarchive::codecs::lzma::{self, Properties, lzma2};
 use ttarchive::{Error, Level};
 
 const HEADER: usize = 13;
 const UNKNOWN: u64 = u64::MAX;
 
-/// A `.lzma` stream that declares its size and stops there, with no marker.
 fn sized(data: &[u8]) -> Vec<u8> {
     let stream = lzma::alone::compress(data, 16).unwrap();
     assert_eq!(u64::from_le_bytes(stream[5..HEADER].try_into().unwrap()), data.len() as u64, "the one shot writes the size it compressed");
     stream
 }
 
-/// A `.lzma` stream that leaves its size open and closes with an end marker.
 fn marked(data: &[u8]) -> Vec<u8> {
     let mut writer = lzma::alone::Writer::new(Vec::new(), 16, Level::Default).unwrap();
     writer.push(data).unwrap();

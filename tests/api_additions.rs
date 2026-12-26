@@ -212,16 +212,16 @@ fn extraction_reports_every_volume_it_read() {
 
 #[test]
 fn extract_names_its_directory_after_the_archive_without_its_format_suffix() {
-    let dir = common::TempDir::new("api-default-dest");
+    let dir = TempDir::new("api-default-dest");
     dir.write("src/a.txt", b"alpha");
 
-    for (archive, kind, expected) in [("photos.tar.gz", ttarchive::ArchiveType::TarGz, "photos"), ("backup.tgz", ttarchive::ArchiveType::TarGz, "backup"), ("docs.zip", ttarchive::ArchiveType::Zip, "docs"), ("v1.2.7z", ttarchive::ArchiveType::SevenZ, "v1.2"), ("bundle", ttarchive::ArchiveType::Zip, "bundle.extracted")] {
-        ttarchive::Archive::new(dir.join(archive)).set_type(kind).create_from([dir.join("src")]).unwrap();
-        ttarchive::Archive::new(dir.join(archive)).extract().unwrap_or_else(|e| panic!("{archive}: {e}"));
+    for (archive, kind, expected) in [("photos.tar.gz", ArchiveType::TarGz, "photos"), ("backup.tgz", ArchiveType::TarGz, "backup"), ("docs.zip", ArchiveType::Zip, "docs"), ("v1.2.7z", ArchiveType::SevenZ, "v1.2"), ("bundle", ArchiveType::Zip, "bundle.extracted")] {
+        Archive::new(dir.join(archive)).set_type(kind).create_from([dir.join("src")]).unwrap();
+        Archive::new(dir.join(archive)).extract().unwrap_or_else(|e| panic!("{archive}: {e}"));
         assert_eq!(std::fs::read(dir.join(expected).join("src/a.txt")).unwrap(), b"alpha", "{archive} should unpack into {expected}/");
     }
 
-    ttarchive::Archive::new(dir.join("set.7z")).set_volume_size(64 * 1024).create_from([dir.join("src")]).unwrap();
-    ttarchive::Archive::new(dir.join("set.7z.001")).extract().unwrap();
+    Archive::new(dir.join("set.7z")).set_volume_size(64 * 1024).create_from([dir.join("src")]).unwrap();
+    Archive::new(dir.join("set.7z.001")).extract().unwrap();
     assert!(dir.join("set/src/a.txt").exists(), "a volume's number is not part of the name either");
 }

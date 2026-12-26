@@ -42,9 +42,6 @@ impl Lzw {
             *slot = code as u8;
         }
 
-        // Block mode gives code 256 to "clear the dictionary", so its first
-        // entry is 257. Without it, as compress 2.0 wrote and `compress -C`
-        // still does, there is no such code and 256 is an entry like any other.
         let first_entry = if block_mode { FIRST_FREE } else { CLEAR };
         Ok(Lzw { prefix: vec![0u16; limit], suffix, stack: Vec::with_capacity(limit), next: first_entry as usize, width: INIT_BITS, max_bits, limit, block_mode, first_entry, previous: None })
     }
@@ -155,13 +152,6 @@ impl<R: Read> Reader<R> {
         Ok(())
     }
 
-    /// Close a run of codes of one width, at a clear code or when the
-    /// width grows.
-    ///
-    /// compress writes codes eight at a time and pads the last group of a
-    /// run, so the next run starts on a group boundary. The groups count
-    /// from where the run began, not from the start of the stream: the two
-    /// only agree while every run so far has been a whole number of groups.
     fn end_run(&mut self, width: usize) {
         let absolute = self.dropped_bits + self.bit_pos;
         let next = self.run_start + skip_to_group(absolute - self.run_start, width as u32);

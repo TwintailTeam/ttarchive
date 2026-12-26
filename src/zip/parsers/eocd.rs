@@ -2,8 +2,8 @@ use std::io::{Read, Seek, SeekFrom};
 
 use crate::utils::bytes::{Cursor, rfind};
 use crate::utils::error::{Error, Result};
-use crate::zip::volumes::{Scheme, VolumeLayout};
 use crate::zip::spec::{EOCD_LEN, EOCD_SIG, MAX_COMMENT_LEN, U16_MAX, U32_MAX, ZIP64_EOCD_SIG, ZIP64_LOCATOR_LEN, ZIP64_LOCATOR_SIG};
+use crate::zip::volumes::{Scheme, VolumeLayout};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Directory {
@@ -13,8 +13,6 @@ pub(crate) struct Directory {
     pub comment: Vec<u8>,
     pub zip64: bool,
     pub eocd_offset: u64,
-    /// Where the record that follows the directory was found: the Zip64 end
-    /// record when there is one, otherwise the end record itself.
     pub directory_end: u64,
     pub this_disk: u32,
     pub directory_disk: u32,
@@ -61,10 +59,6 @@ pub(crate) fn find<R: Read + Seek>(reader: &mut R, layout: &VolumeLayout) -> Res
 fn locate_eocd(tail: &[u8], tail_base: u64, file_len: u64) -> Result<(Eocd, u64)> {
     let sig = EOCD_SIG.to_le_bytes();
 
-    // A record whose comment ends exactly at the end of the file is the
-    // normal case and wins outright. Failing that, take the last record that
-    // fits and whose directory lies before it: the archive has bytes after
-    // it (padding, a signature block), which every other reader shrugs off.
     for exact in [true, false] {
         let mut search = tail;
 
@@ -121,16 +115,11 @@ fn read_zip64<R: Read + Seek>(reader: &mut R, eocd_offset: u64, comment: Vec<u8>
     let zip64_eocd_offset = c.u64("zip64 eocd offset")?;
     let total_disks = c.u32("total disks")?;
 
-    // In a split archive the offset counts from the start of the volume the
-    // locator names, not from the start of the set.
     let zip64_eocd_offset = if layout.scheme() == Scheme::Split { layout.global_offset(locator_disk, zip64_eocd_offset)? } else { zip64_eocd_offset };
     if zip64_eocd_offset >= file_len {
         return Err(Error::malformed_at("zip64 end of central directory offset points past end of file", locator_offset));
     }
 
-    // With data prepended to the archive every recorded offset is short by
-    // its length, this one included. The record normally sits right before
-    // its locator, so look there before giving up.
     let mut buf = [0u8; ZIP64_EOCD_LEN];
     let mut record_at = zip64_eocd_offset;
     reader.seek(SeekFrom::Start(record_at))?;

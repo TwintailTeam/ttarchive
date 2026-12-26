@@ -31,15 +31,7 @@ fn sparse_files_round_trip_whatever_their_holes_look_like() {
     let dir = TempDir::new("sparse-shapes");
     let mib = 1 << 20;
 
-    let shapes: Vec<(&str, Vec<u8>)> = vec![
-        ("hole-at-each-end", holey(4 * mib, &[(mib, 70_000)])),
-        ("data-at-each-end", holey(4 * mib, &[(0, 5000), (4 * mib - 3000, 3000)])),
-        ("all-zeros", vec![0u8; 2 * mib]),
-        ("many-islands", holey(8 * mib, &(0..60).map(|i| (i * 130_000 + 777, 900 + i * 13)).collect::<Vec<_>>())),
-        ("gaps-shorter-than-a-block", holey(2 * mib, &[(100, 300), (600, 300), (mib, 10), (mib + 400, 10)])),
-        ("one-byte-at-the-very-end", holey(3 * mib, &[(3 * mib - 1, 1)])),
-        ("an-island-across-the-copy-buffer", holey(6 * mib, &[(mib - 5, 3 * mib)])),
-    ];
+    let shapes: Vec<(&str, Vec<u8>)> = vec![("hole-at-each-end", holey(4 * mib, &[(mib, 70_000)])), ("data-at-each-end", holey(4 * mib, &[(0, 5000), (4 * mib - 3000, 3000)])), ("all-zeros", vec![0u8; 2 * mib]), ("many-islands", holey(8 * mib, &(0..60).map(|i| (i * 130_000 + 777, 900 + i * 13)).collect::<Vec<_>>())), ("gaps-shorter-than-a-block", holey(2 * mib, &[(100, 300), (600, 300), (mib, 10), (mib + 400, 10)])), ("one-byte-at-the-very-end", holey(3 * mib, &[(3 * mib - 1, 1)])), ("an-island-across-the-copy-buffer", holey(6 * mib, &[(mib - 5, 3 * mib)]))];
     for (name, data) in &shapes {
         dir.write(format!("src/{name}.bin"), data);
     }

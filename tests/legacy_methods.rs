@@ -6,7 +6,6 @@ use common::TempDir;
 use ttarchive::codecs::{Method, legacy};
 use ttarchive::{Archive, Error};
 
-/// Bits in the order the PKZIP 1 methods read them: lowest bit of each byte first.
 #[derive(Default)]
 struct Bits(Vec<bool>);
 
@@ -54,12 +53,9 @@ fn extracted(tag: &str, method: u16, packed: &[u8], plain: &[u8]) -> ttarchive::
     let dir = TempDir::new(tag);
     let archive = dir.write("a.zip", zip_of(method, packed, plain.len() as u32, ttarchive::utils::crc32::checksum(plain)));
     Archive::new(&archive).extract_to(dir.join("out"))?;
-    Ok(std::fs::read(dir.join("out/f")).unwrap())
+    Ok(std::fs::read(dir.join("out/f"))?)
 }
 
-/// Four `a`s in Reduce: every byte but `a` has no followers, `a` is followed
-/// only by `a`, so after the first literal each further `a` is two bits. That
-/// leaves the last byte two bits of padding, which decode as one more.
 fn reduced_run_of_a() -> Vec<u8> {
     let mut bits = Bits::default();
     for byte in (0..=255u32).rev() {
@@ -87,8 +83,6 @@ fn a_reduced_entry_ends_at_its_recorded_size_not_where_its_padding_bits_do() {
     assert!(legacy::decompress(Method::Reduce(1), &packed, 0, 0).unwrap().len() > 4, "with no size to stop at, the padding decodes too");
 }
 
-/// Implode with the small dictionary and no literal tree. Both trees give
-/// every one of their 64 symbols six bits.
 fn imploded(build: impl FnOnce(&mut dyn FnMut(u8), &mut dyn FnMut(u32, u32))) -> Vec<u8> {
     let bits = std::cell::RefCell::new(Bits::default());
     let symbol = |bits: &mut Bits, value: u32| bits.high_first(63 - value, 6);
@@ -130,8 +124,6 @@ fn an_imploded_match_reaching_back_past_the_first_byte_copies_zeros() {
 
 #[test]
 fn a_legacy_entry_stops_at_its_recorded_size_however_much_its_stream_would_unpack_to() {
-    // One literal, then a 64 byte match over and over: 19 KiB of stream for
-    // half a megabyte of output.
     let packed = imploded(|literal, copy| {
         literal(b'x');
         for _ in 0..8000 {
@@ -147,8 +139,6 @@ fn a_legacy_entry_stops_at_its_recorded_size_however_much_its_stream_would_unpac
 
 #[test]
 fn a_legacy_entry_far_larger_than_the_memory_limit_is_unpacked_all_the_same() {
-    // These decoders hold their tables and a few kilobytes of what they last
-    // wrote, whatever the entry's size, so the limit has nothing to refuse.
     let dir = TempDir::new("legacy-limit");
     let packed = imploded(|literal, copy| {
         literal(b'x');
@@ -173,7 +163,6 @@ fn a_legacy_entry_claiming_gigabytes_it_does_not_hold_fails_on_its_size() {
     assert!(!dir.join("out/f").exists(), "the five bytes it did hold are not left behind");
 }
 
-/// Shrink codes, each written in the width given beside it.
 fn shrunk(codes: &[(u32, u32)]) -> Vec<u8> {
     let mut bits = Bits::default();
     for &(code, width) in codes {
@@ -182,8 +171,6 @@ fn shrunk(codes: &[(u32, u32)]) -> Vec<u8> {
     bits.bytes()
 }
 
-/// `abc`, then codes for strings the three letters built, the last of them a
-/// code the decoder has not finished adding when it meets it.
 fn shrunk_abc() -> (Vec<u8>, &'static [u8]) { (shrunk(&[(97, 9), (98, 9), (99, 9), (257, 9), (259, 9), (260, 9), (262, 9)]), b"abcabcaabcabca") }
 
 #[test]
@@ -226,8 +213,6 @@ fn a_legacy_reader_gives_the_same_bytes_however_little_is_asked_of_it_at_a_time(
     }
 }
 
-/// A source that fails once, with `kind`, at the first read made once `at`
-/// bytes have gone out.
 struct Faulty<'a> {
     data: &'a [u8],
     pos: usize,
@@ -274,8 +259,6 @@ fn a_read_that_fails_under_a_legacy_decoder_is_reported_and_not_taken_for_the_en
             let error = reader.read_to_end(&mut Vec::new()).expect_err("the failure is the caller's to see");
             assert_eq!(error.kind(), ErrorKind::BrokenPipe, "{method:?}, failing at {at}");
 
-            // The decoder stopped part of the way through a code, so it does
-            // not go on from there as if nothing had happened.
             assert!(reader.read(&mut [0u8; 16]).is_err(), "{method:?}: a reader that has failed stays failed");
         }
     }
@@ -283,18 +266,9 @@ fn a_read_that_fails_under_a_legacy_decoder_is_reported_and_not_taken_for_the_en
 
 #[test]
 fn a_shrink_stream_that_fills_its_table_and_never_clears_goes_on_with_the_strings_it_has() {
-    // 7,936 literals give the table its last free code; the writer clears
-    // nothing and carries on. APPNOTE lets a writer clear "at any time" and
-    // says nothing of having to, so the strings in the table stay as they are
-    // and no more are added. unzip and 7-Zip call the first code after that a
-    // data error instead. Going on cannot produce bytes a writer did not
-    // mean: one that stopped adding strings meant exactly these, and for any
-    // other the entry's CRC decides.
     let letters: Vec<u8> = (0..7940u32).map(|i| b'a' + (i % 7) as u8).collect();
     let mut codes: Vec<(u32, u32)> = letters.iter().map(|&letter| (u32::from(letter), 9)).collect();
 
-    // Code 257 is the first pair of letters and 8191 the last pair the table
-    // had room for.
     codes.push((257, 9));
     codes.extend([(256, 9), (1, 9), (256, 10), (1, 10), (256, 11), (1, 11), (256, 12), (1, 12)]);
     codes.push((8191, 13));
@@ -310,9 +284,6 @@ fn a_shrink_stream_that_fills_its_table_and_never_clears_goes_on_with_the_string
 
 #[test]
 fn a_legacy_entry_that_ends_before_its_packed_bytes_do_still_has_them_all_read() {
-    // An encrypted entry checks its authentication code when the last of its
-    // packed bytes has been read, so a decoder that stopped reading at the
-    // entry's size would leave what it had decoded unchecked.
     let (shrunk, _) = shrunk_abc();
     let imploded = imploded(|literal, copy| {
         literal(b'A');

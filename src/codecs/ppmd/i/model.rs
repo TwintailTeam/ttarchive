@@ -1,5 +1,5 @@
-use crate::codecs::ppmd::i::range::RangeDecoder;
-use std::io::Read;
+use crate::codecs::ppmd::i::range::{RangeDecoder, RangeEncoder};
+use std::io::{Read, Write};
 
 const UNIT_SIZE: u32 = 12;
 const INDEXES: usize = 4 + 4 + 4 + (128 + 3 - 4 - 8 - 12) / 4;
@@ -51,8 +51,8 @@ impl See {
     }
 }
 
-pub(crate) struct Ppmd8<R> {
-    rc: RangeDecoder<R>,
+pub(crate) struct Ppmd8<C> {
+    rc: C,
 
     base: Vec<u8>,
     size: u32,
@@ -89,8 +89,8 @@ pub(crate) struct Ppmd8<R> {
     bin_summ: [[u16; 64]; 25],
 }
 
-impl<R: Read> Ppmd8<R> {
-    pub(crate) fn new(inner: R, mem_size: u32, max_order: u32, restore_method: u32) -> crate::Result<Self> {
+impl<C> Ppmd8<C> {
+    pub(crate) fn build(rc: C, mem_size: u32, max_order: u32, restore_method: u32) -> crate::Result<Self> {
         let align_offset = (4u32.wrapping_sub(mem_size)) & 3;
 
         let mut indx2units = [0u8; INDEXES];
@@ -126,7 +126,7 @@ impl<R: Read> Ppmd8<R> {
             }
         }
 
-        let mut model = Ppmd8 { rc: RangeDecoder::new(inner)?, base: crate::utils::limits::zeroed((align_offset + mem_size) as usize + UNIT_SIZE as usize)?, size: mem_size, align_offset, min_context: 0, max_context: 0, found_state: 0, order_fall: 0, init_esc: 0, prev_success: 0, max_order, restore_method, run_length: 0, init_rl: 0, glue_count: 0, lo_unit: 0, hi_unit: 0, text: 0, units_start: 0, indx2units, units2indx, free_list: [0; INDEXES], stamps: [0; INDEXES], ns2bs_indx, ns2indx, dummy_see: See::default(), see: [[See::default(); 32]; 24], bin_summ: [[0u16; 64]; 25] };
+        let mut model = Ppmd8 { rc, base: crate::utils::limits::zeroed((align_offset + mem_size) as usize + UNIT_SIZE as usize)?, size: mem_size, align_offset, min_context: 0, max_context: 0, found_state: 0, order_fall: 0, init_esc: 0, prev_success: 0, max_order, restore_method, run_length: 0, init_rl: 0, glue_count: 0, lo_unit: 0, hi_unit: 0, text: 0, units_start: 0, indx2units, units2indx, free_list: [0; INDEXES], stamps: [0; INDEXES], ns2bs_indx, ns2indx, dummy_see: See::default(), see: [[See::default(); 32]; 24], bin_summ: [[0u16; 64]; 25] };
 
         model.restart();
         Ok(model)
@@ -1158,6 +1158,10 @@ impl<R: Read> Ppmd8<R> {
         let column = self.prev_success as usize + ((self.run_length >> 26) & 0x20) as usize + self.ns2bs_indx[self.num_stats(self.suffix(self.min_context)) as usize] as usize + self.flags(self.min_context) as usize;
         (row, column)
     }
+}
+
+impl<R: Read> Ppmd8<RangeDecoder<R>> {
+    pub(crate) fn new(inner: R, mem_size: u32, max_order: u32, restore_method: u32) -> crate::Result<Self> { Self::build(RangeDecoder::new(inner)?, mem_size, max_order, restore_method) }
 
     pub(crate) fn take_failure(&mut self) -> Option<std::io::Error> { self.rc.take_failure() }
 
@@ -1168,9 +1172,6 @@ impl<R: Read> Ppmd8<R> {
     pub(crate) fn at_end(&mut self) -> std::io::Result<bool> { self.rc.at_end() }
 
     pub(crate) fn decode_symbol(&mut self) -> i32 {
-        // Which symbols have not been ruled out yet, 0xFF for each that has
-        // not. Only a symbol the context could not code needs it, so it is
-        // not set up until then.
         let mut char_mask;
 
         let mc = self.min_context;
@@ -1184,8 +1185,6 @@ impl<R: Read> Ppmd8<R> {
             let count = self.rc.threshold(summ_freq);
             let hi_cnt = count;
 
-            // One slice over the context's states, so the search below is
-            // checked against the arena once and not once a field.
             let len = (more as usize + 1) * 6;
             let states = &self.base[stats as usize..stats as usize + len];
 
@@ -1326,9 +1325,6 @@ impl<R: Read> Ppmd8<R> {
     }
 }
 
-/// The summed frequency of the states whose symbols are still open. Two
-/// states a turn: this loop is most of the work of decoding a symbol its
-/// context did not expect.
 #[inline]
 fn open_states(states: &[u8], char_mask: &[u8; 256]) -> u32 {
     let mut hi_cnt = 0u32;
@@ -1358,3 +1354,155 @@ fn hi_bits_flag_4(sym: u8) -> u8 { (((sym as u32 + 0xC0) >> 4) & (1 << 4)) as u8
 
 #[inline]
 fn mean(summ: u32) -> u32 { (summ + (1 << (PERIOD_BITS - 2))) >> PERIOD_BITS }
+
+impl<W: Write> Ppmd8<RangeEncoder<W>> {
+    pub(crate) fn new(inner: W, mem_size: u32, max_order: u32, restore_method: u32) -> crate::Result<Self> { Self::build(RangeEncoder::new(inner), mem_size, max_order, restore_method) }
+
+    pub(crate) fn finish(&mut self) -> std::io::Result<()> {
+        self.encode_symbol(-1)?;
+        self.rc.finish()
+    }
+
+    pub(crate) fn into_inner(self) -> W { self.rc.into_inner() }
+
+    pub(crate) fn encode_symbol(&mut self, sym: i32) -> std::io::Result<()> {
+        let mut char_mask;
+
+        let mc = self.min_context;
+        let more = self.num_stats(mc);
+
+        if more != 0 {
+            let stats = self.stats(mc);
+            let len = (more as usize + 1) * 6;
+            let mut summ_freq = self.summ_freq(mc);
+            self.rc.correct_sum_range(&mut summ_freq);
+            self.rc.divide(summ_freq);
+
+            let first_sym = self.base[stats as usize];
+            let first_freq = self.base[stats as usize + 1] as u32;
+            if sym >= 0 && i32::from(first_sym) == sym {
+                self.rc.encode(0, first_freq);
+                self.rc.normalize()?;
+                self.found_state = stats;
+                self.update1_0();
+                return Ok(());
+            }
+
+            self.prev_success = 0;
+
+            let mut acc = first_freq;
+            let mut found = None;
+            for (index, state) in self.base[stats as usize..stats as usize + len].chunks_exact(6).enumerate().skip(1) {
+                if sym >= 0 && i32::from(state[0]) == sym {
+                    found = Some((index as u32, acc, state[1] as u32));
+                    break;
+                }
+                acc += state[1] as u32;
+            }
+
+            if let Some((index, start, freq)) = found {
+                self.rc.encode(start, freq);
+                self.rc.normalize()?;
+                self.found_state = stats + index * 6;
+                self.update1();
+                return Ok(());
+            }
+
+            self.rc.encode(acc, summ_freq - acc);
+
+            char_mask = [0xFFu8; 256];
+            for state in self.base[stats as usize..stats as usize + len].chunks_exact(6) {
+                char_mask[state[0] as usize] = 0;
+            }
+        } else {
+            let s = self.one_state(self.min_context);
+            let one_sym = self.sym(s);
+            let (row, column) = self.bin_summ_index();
+            let pr = self.bin_summ[row][column] as u32;
+            let size0 = (self.rc.range() >> 14) * pr;
+            let pr_updated = pr - mean(pr);
+
+            if sym >= 0 && i32::from(one_sym) == sym {
+                self.bin_summ[row][column] = (pr_updated + (1 << INT_BITS)) as u16;
+                self.rc.set_range(size0);
+                self.rc.normalize()?;
+
+                let freq = self.freq(s);
+                let c = self.successor(s);
+                self.found_state = s;
+                self.prev_success = 1;
+                self.run_length += 1;
+                self.set_freq(s, freq + u32::from(freq < 196));
+                if self.order_fall == 0 && c >= self.units_start {
+                    self.min_context = c;
+                    self.max_context = c;
+                } else {
+                    self.update_model();
+                }
+                return Ok(());
+            }
+
+            self.bin_summ[row][column] = pr_updated as u16;
+            self.init_esc = EXP_ESCAPE[(pr_updated >> 10) as usize] as u32;
+            self.rc.encode_bit1(size0);
+
+            char_mask = [0xFFu8; 256];
+            char_mask[one_sym as usize] = 0;
+            self.prev_success = 0;
+        }
+
+        loop {
+            self.rc.normalize()?;
+            let mut mc = self.min_context;
+            let num_masked = self.num_stats(mc);
+
+            loop {
+                self.order_fall += 1;
+                if self.suffix(mc) == 0 {
+                    return Ok(());
+                }
+                mc = self.suffix(mc);
+                if self.num_stats(mc) != num_masked {
+                    break;
+                }
+            }
+
+            self.min_context = mc;
+            let stats = self.stats(mc) as usize;
+            let len = (self.num_stats(mc) as usize + 1) * 6;
+            let hi_cnt = open_states(&self.base[stats..stats + len], &char_mask);
+
+            let (row, column, esc) = self.make_esc_freq(num_masked);
+            let freq_sum = esc + hi_cnt;
+            let mut freq_sum2 = freq_sum;
+            self.rc.correct_sum_range(&mut freq_sum2);
+            self.rc.divide(freq_sum2);
+
+            let mut acc = 0u32;
+            let mut picked = None;
+            for (index, state) in self.base[stats..stats + len].chunks_exact(6).enumerate() {
+                if sym >= 0 && i32::from(state[0]) == sym && char_mask[state[0] as usize] != 0 {
+                    picked = Some((index as u32, acc, state[1] as u32));
+                    break;
+                }
+                acc += state[1] as u32 & char_mask[state[0] as usize] as u32;
+            }
+
+            if let Some((index, start, freq)) = picked {
+                self.rc.encode(start, freq);
+                self.rc.normalize()?;
+                self.see_update(row, column);
+                self.found_state = stats as u32 + index * 6;
+                self.update2();
+                return Ok(());
+            }
+
+            self.rc.encode(hi_cnt, freq_sum2 - hi_cnt);
+            self.see_add(row, column, freq_sum);
+
+            for state in self.base[stats..stats + len].chunks_exact(6) {
+                char_mask[state[0] as usize] = 0;
+            }
+        }
+    }
+}

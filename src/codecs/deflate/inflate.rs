@@ -9,13 +9,10 @@ const WINDOW64: usize = 65_536;
 const OUT_CHUNK: usize = 65_536;
 const IN_CHUNK: usize = 32_768;
 
-/// How wide the first level of each decoding table may be.
 const LITERAL_ROOT: u32 = 10;
 const DISTANCE_ROOT: u32 = 8;
 const CODE_LENGTH_ROOT: u32 = 7;
 
-/// The fast loop reads input eight bytes at a time, up to twice a symbol, and
-/// leaves the last of each buffer to the careful path.
 const FAST_INPUT: usize = 16;
 
 pub const LENGTH_BASE: [u16; 29] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
@@ -56,7 +53,6 @@ impl Variant {
         }
     }
 
-    /// The table entry for a literal/length symbol.
     fn literal_entry(self, symbol: usize) -> u32 {
         match (symbol, self) {
             (0..=255, _) => huffman::literal(symbol as u8),
@@ -67,7 +63,6 @@ impl Variant {
         }
     }
 
-    /// The table entry for a distance symbol.
     fn distance_entry(self, symbol: usize) -> u32 {
         match self {
             _ if symbol >= self.distance_codes() => huffman::unusable(symbol),
@@ -76,7 +71,6 @@ impl Variant {
         }
     }
 
-    /// The tables for a block coded with the fixed code, built once.
     fn fixed_tables(self) -> &'static (Table, Table) {
         static TABLES: [OnceLock<(Table, Table)>; 2] = [OnceLock::new(), OnceLock::new()];
 
@@ -94,7 +88,6 @@ pub const CODE_LENGTH_ORDER: [usize; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11
 #[cold]
 fn reaches_back(distance: usize, held: usize) -> Error { Error::malformed(format!("back-reference distance {distance} exceeds {held} bytes of history")) }
 
-/// What went wrong with a literal/length entry that decodes to nothing.
 #[cold]
 fn bad_literal(entry: u32) -> Error {
     if huffman::was_assigned(entry) {
@@ -103,7 +96,6 @@ fn bad_literal(entry: u32) -> Error {
     Error::malformed("invalid huffman code")
 }
 
-/// What went wrong with a distance entry that decodes to nothing.
 #[cold]
 fn bad_distance(entry: u32) -> Error {
     if huffman::was_assigned(entry) {
@@ -112,16 +104,12 @@ fn bad_distance(entry: u32) -> Error {
     Error::malformed("invalid huffman code")
 }
 
-/// Where the decoding of a block's symbols has got to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Progress {
-    /// The block ended.
     EndOfBlock,
 
-    /// The output buffer is full, perhaps in the middle of a match.
     OutputFull,
 
-    /// There is more to decode, by whichever path the input left allows.
     More,
 }
 
@@ -155,13 +143,10 @@ pub struct InflateReader<R> {
     state: State,
     final_block: bool,
 
-    /// The tables of the current block when it brought its own, and their
-    /// storage between blocks.
     literal: Table,
     distance: Table,
     code_lengths: Table,
 
-    /// The current block uses the fixed code instead.
     fixed: bool,
 
     pending_copy: Option<(usize, usize)>,
@@ -264,12 +249,6 @@ impl<R: Read> InflateReader<R> {
         Ok(())
     }
 
-    /// Consume `n` bits that `need` made available.
-    ///
-    /// Past the end of the input `need` pads the buffer with zero bits, so
-    /// that a symbol near the end can be looked up at full width. Those bits
-    /// sit above the real ones and may be looked at but never used: a stream
-    /// that needs them is truncated, however well the zeros happen to decode.
     #[inline]
     fn drop_bits(&mut self, n: u32) -> Result<()> {
         self.bit_buf >>= n;
@@ -366,8 +345,6 @@ impl<R: Read> InflateReader<R> {
         Ok(())
     }
 
-    /// Read the `total` code lengths of a dynamic block, which are themselves
-    /// Huffman coded and run-length packed.
     fn read_code_lengths(&mut self, decoder: &Table, total: usize) -> Result<[u8; 320]> {
         let mut lengths = [0u8; 320];
         let mut i = 0;
@@ -505,12 +482,6 @@ impl<R: Read> InflateReader<R> {
         }
     }
 
-    /// Decode symbols for as long as there is input to read ahead in.
-    ///
-    /// With sixteen bytes buffered, the bits a symbol needs can be taken eight
-    /// bytes at a time with no thought for where the input ends, which is
-    /// what `need` and `drop_bits` have to keep asking. The state lives in
-    /// locals for the length of the loop and is put back when it stops.
     fn decode_quickly(&mut self, literal: &Table, distance: &Table) -> Result<Progress> {
         debug_assert_eq!(self.padding, 0, "input is still buffered, so none of it has been made up");
 
@@ -523,8 +494,11 @@ impl<R: Read> InflateReader<R> {
                 if bit_count < 56 {
                     let ahead = u64::from_le_bytes(in_buf[in_pos..in_pos + 8].try_into().unwrap_or([0; 8]));
                     bit_buf |= ahead << bit_count;
-                    in_pos += ((63 - bit_count) >> 3) as usize;
+                    let taken = ((63 - bit_count) >> 3) as usize;
                     bit_count |= 56;
+                    taken
+                } else {
+                    0
                 }
             };
         }
@@ -537,7 +511,7 @@ impl<R: Read> InflateReader<R> {
                 break Ok(Progress::OutputFull);
             }
 
-            refill!();
+            in_pos += refill!();
             let (entry, used) = literal.lookup(bit_buf);
             if entry & LITERAL != 0 {
                 bit_buf >>= used;
@@ -562,10 +536,8 @@ impl<R: Read> InflateReader<R> {
             bit_buf >>= extra;
             bit_count -= extra;
 
-            // A length code and its extra bits can use up 31 of the 56 that
-            // a refill promises, and a distance may want 29 more.
             if bit_count < 32 {
-                refill!();
+                in_pos += refill!();
             }
             let (entry, used) = distance.lookup(bit_buf);
             if entry & BASE == 0 {
@@ -599,9 +571,6 @@ impl<R: Read> InflateReader<R> {
             }
         };
 
-        // A refill leaves bytes it read but did not count above the counted
-        // bits. They are the next bytes of input, so reading them again here
-        // was harmless; nothing else expects them.
         self.bit_buf = if bit_count < 64 { bit_buf & ((1u64 << bit_count) - 1) } else { bit_buf };
         self.bit_count = bit_count;
         self.in_pos = in_pos;
@@ -609,8 +578,6 @@ impl<R: Read> InflateReader<R> {
         outcome
     }
 
-    /// Decode one symbol, a match's distance included, where the input may
-    /// run out at any bit.
     fn decode_carefully(&mut self, literal: &Table, distance: &Table) -> Result<Progress> {
         if self.out_len == self.out.len() {
             return Ok(Progress::OutputFull);
@@ -649,10 +616,6 @@ impl<R: Read> InflateReader<R> {
         Ok(Progress::More)
     }
 
-    /// Make room in a full output buffer by keeping only the window.
-    ///
-    /// Not before it is full: a stream of small blocks comes through here
-    /// once a block, and would move the whole window each time.
     fn compact(&mut self) {
         debug_assert_eq!(self.out_read, self.out_len);
 

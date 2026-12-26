@@ -1,9 +1,10 @@
 use std::io::Write;
 
+use crate::codecs::bcj;
 use crate::codecs::lzma::decode::Properties;
 use crate::codecs::lzma::lzma2;
 use crate::utils::crc64::Crc64;
-use crate::utils::error::Result;
+use crate::utils::error::{Error, Result, Unsupported};
 
 pub const MAGIC: [u8; 6] = [0xfd, b'7', b'z', b'X', b'Z', 0x00];
 const FOOTER_MAGIC: [u8; 2] = *b"YZ";
@@ -12,6 +13,61 @@ const CHECK_CRC64: u8 = 0x04;
 const CHECK_LEN: usize = 8;
 
 const FILTER_LZMA2: u64 = 0x21;
+
+/// A filter that can be applied to a block before compression.
+///
+/// Each one rewrites the data so that it compresses better, and the decoder
+/// undoes it after decompressing. The branch filters rewrite jump targets for
+/// one instruction set, so they help only on code built for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Filter {
+    /// Subtract each byte from the one this many positions earlier, 1 to 256.
+    Delta(u16),
+    /// x86 branch targets.
+    X86,
+    /// PowerPC branch targets.
+    PowerPc,
+    /// IA-64 branch targets.
+    Ia64,
+    /// ARM branch targets.
+    Arm,
+    /// ARM Thumb branch targets.
+    ArmThumb,
+    /// SPARC branch targets.
+    Sparc,
+    /// ARM64 branch targets.
+    Arm64,
+    /// RISC-V branch targets.
+    RiscV,
+}
+
+impl Filter {
+    fn id(self) -> u64 {
+        match self {
+            Filter::Delta(_) => bcj::DELTA,
+            Filter::X86 => bcj::X86,
+            Filter::PowerPc => bcj::POWERPC,
+            Filter::Ia64 => bcj::IA64,
+            Filter::Arm => bcj::ARM,
+            Filter::ArmThumb => bcj::ARM_THUMB,
+            Filter::Sparc => bcj::SPARC,
+            Filter::Arm64 => bcj::ARM64,
+            Filter::RiscV => bcj::RISCV,
+        }
+    }
+
+    fn properties(self) -> Result<Vec<u8>> {
+        match self {
+            Filter::Delta(distance) => {
+                if !(1..=256).contains(&distance) {
+                    return Err(Error::Unsupported(Unsupported::Other("a delta filter whose distance is not between 1 and 256, which is all the filter can record")));
+                }
+                Ok(vec![(distance - 1) as u8])
+            }
+            _ => Ok(Vec::new()),
+        }
+    }
+}
 
 fn put_varint(out: &mut Vec<u8>, mut value: u64) {
     while value >= 0x80 {
@@ -38,9 +94,14 @@ fn write_stream_header(out: &mut Vec<u8>) {
     out.extend_from_slice(&crc32_of(&flags));
 }
 
-fn block_header(dict_code: u8) -> Vec<u8> {
+fn block_header(dict_code: u8, filter: Option<(u64, Vec<u8>)>) -> Vec<u8> {
     let mut body = Vec::new();
-    body.push(0x00);
+    body.push(if filter.is_some() { 0x01 } else { 0x00 });
+    if let Some((id, props)) = filter {
+        put_varint(&mut body, id);
+        put_varint(&mut body, props.len() as u64);
+        body.extend_from_slice(&props);
+    }
     put_varint(&mut body, FILTER_LZMA2);
     put_varint(&mut body, 1);
     body.push(dict_code);
@@ -61,18 +122,33 @@ fn block_header(dict_code: u8) -> Vec<u8> {
 
 pub fn compress(data: &[u8], props: Properties, depth: usize) -> Result<Vec<u8>> { compress_unless(data, props, depth, &NEVER) }
 
-/// A flag nobody raises, for the callers that have none.
+/// Compress to the xz format, applying `filter` before compression.
+pub fn compress_with(data: &[u8], props: Properties, depth: usize, filter: Filter) -> Result<Vec<u8>> { compress_filtered_unless(data, props, depth, Some(filter), &NEVER) }
+
 static NEVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// [`compress`], given up within a chunk or so once `stop` is raised.
-pub(crate) fn compress_unless(data: &[u8], props: Properties, depth: usize, stop: &std::sync::atomic::AtomicBool) -> Result<Vec<u8>> {
-    let payload = lzma2::compress_unless(data, props, depth, stop)?;
+pub(crate) fn compress_unless(data: &[u8], props: Properties, depth: usize, stop: &std::sync::atomic::AtomicBool) -> Result<Vec<u8>> { compress_filtered_unless(data, props, depth, None, stop) }
+
+pub(crate) fn compress_filtered_unless(data: &[u8], props: Properties, depth: usize, filter: Option<Filter>, stop: &std::sync::atomic::AtomicBool) -> Result<Vec<u8>> {
+    let declared = match filter {
+        Some(filter) => Some((filter.id(), filter.properties()?)),
+        None => None,
+    };
+
+    let payload = match &declared {
+        Some((id, props_bytes)) => {
+            let mut filtered = data.to_vec();
+            bcj::encode(*id, props_bytes, &mut filtered)?;
+            lzma2::compress_unless(&filtered, props, depth, stop)?
+        }
+        None => lzma2::compress_unless(data, props, depth, stop)?,
+    };
     let dict_code = lzma2::dictionary_code(props.dict_size);
 
     let mut out = Vec::with_capacity(payload.len() + 128);
     write_stream_header(&mut out);
 
-    let header = block_header(dict_code);
+    let header = block_header(dict_code, declared);
     let header_len = header.len();
     out.extend_from_slice(&header);
 
@@ -140,7 +216,7 @@ impl<W: Write> Writer<W> {
 
         let mut head = Vec::with_capacity(64);
         write_stream_header(&mut head);
-        let header = block_header(lzma2::dictionary_code(dict));
+        let header = block_header(lzma2::dictionary_code(dict), None);
         let header_len = header.len();
         head.extend_from_slice(&header);
         out.write_all(&head)?;
@@ -202,7 +278,6 @@ pub fn compress_default(data: &[u8], depth: usize) -> Result<Vec<u8>> { compress
 
 pub fn compress_at(data: &[u8], depth: usize, level: crate::codecs::Level) -> Result<Vec<u8>> { compress_at_unless(data, depth, level, &NEVER) }
 
-/// [`compress_at`], given up within a chunk or so once `stop` is raised.
 pub(crate) fn compress_at_unless(data: &[u8], depth: usize, level: crate::codecs::Level, stop: &std::sync::atomic::AtomicBool) -> Result<Vec<u8>> {
     let dict = crate::codecs::lzma::encode::dictionary_at(data.len(), level);
     let props = Properties { lc: 3, lp: 0, pb: 2, dict_size: dict };

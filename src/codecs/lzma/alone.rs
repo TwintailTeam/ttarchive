@@ -65,19 +65,11 @@ impl<W: Write> Writer<W> {
         Ok(Writer { coder: encode::RangeEncoder::new(out), encoder: encode::Encoder::new(props), finder: encode::Finder::new(usize::MAX, window, depth), window: encode::Sliding::new(window + encode::MATCH_MAX_LEN as usize), props, at: 0, threads: 1 })
     }
 
-    /// Use up to `threads` threads, this one included.
-    ///
-    /// A raw LZMA stream cannot be cut into pieces, so the threads share
-    /// the search for matches instead and the stream is coded here, with
-    /// what they find; see [`encode::Encoder::encode_span_on`]. The stream
-    /// is the same bytes for any number of them.
     pub fn on_threads(mut self, threads: usize) -> Self {
         self.threads = threads.max(1);
         self
     }
 
-    /// Give up, with [`Error::Cancelled`](crate::utils::error::Error::Cancelled),
-    /// once `flag` is raised.
     pub(crate) fn stopping_on(mut self, flag: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
         self.encoder.stop_on(flag);
         self
@@ -96,8 +88,6 @@ impl<W: Write> Writer<W> {
     }
 
     fn drain(&mut self, last: bool) -> Result<()> {
-        // A match cannot run on past the end of a span, so the spans are
-        // long: each end costs a match cut in two.
         const CHUNK: usize = 1 << 20;
         let reserve = if last { 0 } else { encode::MATCH_MAX_LEN as usize + 1 };
 
@@ -120,11 +110,8 @@ impl<W: Write> Writer<W> {
 
 pub fn compress_at(data: &[u8], depth: usize, level: crate::codecs::Level) -> Result<Vec<u8>> { compress_on(data, depth, level, 1) }
 
-/// [`compress_at`] on up to `threads` threads, which share the search for
-/// matches. The stream is the same bytes for any number of them.
 pub fn compress_on(data: &[u8], depth: usize, level: crate::codecs::Level, threads: usize) -> Result<Vec<u8>> { compress_unless(data, depth, level, threads, None) }
 
-/// [`compress_on`], given up once `stop` is raised.
 pub(crate) fn compress_unless(data: &[u8], depth: usize, level: crate::codecs::Level, threads: usize, stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>) -> Result<Vec<u8>> {
     let dict = encode::dictionary_at(data.len(), level);
     let properties = Properties::from_byte(encode::properties_byte(DEFAULT_PROPS), dict)?;

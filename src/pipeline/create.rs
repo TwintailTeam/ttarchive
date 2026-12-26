@@ -18,11 +18,6 @@ const STREAM_THRESHOLD: u64 = 8 * 1024 * 1024;
 
 const PARALLEL_CHUNK: u64 = 2 * 1024 * 1024;
 
-/// How many small files each worker is handed per round of threads.
-///
-/// Workers are started afresh for every round, so a round of one file per
-/// worker starts a thread for every file in the archive. The round is still
-/// cut short by the memory budget, which is what bounds it for larger files.
 const WAVE_PER_THREAD: usize = 256;
 
 pub(crate) struct Source {
@@ -85,9 +80,13 @@ pub(crate) fn create<I: IntoIterator<Item = P>, P: AsRef<Path>>(archive: &Path, 
             configure(&mut writer, options);
             write_entries(&mut writer, &sources, &mut compressed, &mut summary, reporter, &large, &stopper)?;
 
-            let file = writer.finish()?.0.into_inner().map_err(|e| Error::Io(e.into_error()))?;
+            let mut file = writer.finish()?.0.into_inner().map_err(|e| Error::Io(e.into_error()))?;
+            let end = file.stream_position()?;
+            if file.metadata()?.len() > end {
+                file.set_len(end)?;
+            }
             summary.volumes = 1;
-            summary.archive_size = file.metadata()?.len();
+            summary.archive_size = end;
             drop(file);
             landing.settle()?;
         }
@@ -97,22 +96,17 @@ pub(crate) fn create<I: IntoIterator<Item = P>, P: AsRef<Path>>(archive: &Path, 
     Ok(summary)
 }
 
-/// One piece of a large entry, compressed on its own thread.
 struct Chunk {
     packed: Vec<u8>,
     crc: u32,
     len: u64,
 
-    /// The checksum of the bytes before the piece that it was compressed
-    /// against, and of the bytes at its own end that the next piece will be.
-    /// The two are read from the file separately and have to agree.
     behind: u32,
     tail: u32,
 }
 
 type Slot = std::sync::Mutex<Option<Chunk>>;
 
-/// How far back a deflate match can reach.
 const WINDOW: usize = 32 * 1024;
 
 fn chosen_method(options: &CreateOptions) -> Method {
@@ -126,6 +120,7 @@ fn chosen_method(options: &CreateOptions) -> Method {
 fn configure<S: Sink>(writer: &mut ZipWriter<S>, options: &CreateOptions) {
     writer.set_level(options.level);
     writer.set_method(options.method);
+    writer.set_threads(thread_count(options.threads, usize::MAX));
     if !options.comment.is_empty() {
         writer.set_comment(options.comment.clone());
     }
@@ -206,9 +201,6 @@ fn write_large_entry<S: Sink>(writer: &mut ZipWriter<S>, source: &Source, large:
                 let offset = index as u64 * PARALLEL_CHUNK;
                 let len = PARALLEL_CHUNK.min(total - offset) as usize;
 
-                // Each piece is read with the end of the one before it in
-                // front, so that its matches can reach back there as they
-                // would if the file were compressed in one go.
                 let history = if method == Method::Store { 0 } else { offset.min(WINDOW as u64) as usize };
                 file.seek(SeekFrom::Start(offset - history as u64))?;
                 file.read_exact(&mut buffer[..history + len])?;
@@ -230,10 +222,6 @@ fn write_large_entry<S: Sink>(writer: &mut ZipWriter<S>, source: &Source, large:
             for slot in slots {
                 let Chunk { packed, crc, len, behind, tail } = slot.into_inner().unwrap_or_else(|p| p.into_inner()).ok_or_else(|| Error::malformed("internal: chunk was not compressed"))?;
 
-                // The piece before and the history of this one are the same
-                // bytes of the file read twice. Were the file written to in
-                // between, this piece would refer to bytes the reader of the
-                // archive never sees.
                 if behind != tail_before {
                     return Err(Error::Io(std::io::Error::other(format!("{} changed while it was being compressed", path.display()))));
                 }
@@ -340,6 +328,11 @@ fn compress_best(data: &[u8], method: Method, level: Level) -> Result<(Method, V
 
     let packed = match method {
         Method::Bzip2 => crate::codecs::bzip2::compress(data, level.bzip2_block_size())?,
+        Method::Ppmd => {
+            let (order, memory_mb, restore) = level.ppmd_zip_model();
+            let memory_mb = crate::codecs::ppmd::fit_model(memory_mb << 20, 1 << 20, data.len() as u64) >> 20;
+            crate::codecs::ppmd::i::compress(data, order, memory_mb, restore)?
+        }
         _ => crate::codecs::deflate::compress(data, level),
     };
 
@@ -413,7 +406,6 @@ fn walk(path: &Path, name: String, out: &mut Vec<Source>, options: &CreateOption
 
             Ok(())
         }
-        // The archive being made is not one of its own entries.
         EntryKind::File if own.is(path, &md) => Ok(()),
         EntryKind::File => {
             out.push(Source { path: path.to_path_buf(), name, meta, size: md.len(), identity: sys::identity(&md) });

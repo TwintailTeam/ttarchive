@@ -13,8 +13,6 @@ pub const ARM64: u64 = 0x0A;
 pub const RISCV: u64 = 0x0B;
 pub const LZMA2: u64 = 0x21;
 
-/// 7z's byte-order filters, which xz does not have. Their numbers here have
-/// the top bit set, which no filter id an xz block can spell out has.
 pub const SWAP2: u64 = (1 << 63) | 2;
 pub const SWAP4: u64 = (1 << 63) | 4;
 
@@ -226,9 +224,6 @@ fn convert(id: u64, props: &[u8], data: &mut [u8], way: Way) -> Result<()> {
     }
 }
 
-/// Reverse the bytes of every whole `width`-byte word, and say how many
-/// bytes that covered. Undoing it is doing it again. What is left over at
-/// the very end of the data, short of a word, is stored as it is.
 fn swap(data: &mut [u8], width: usize) -> usize {
     let whole = data.len() / width * width;
     for word in data[..whole].chunks_exact_mut(width) {

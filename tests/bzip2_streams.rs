@@ -10,8 +10,6 @@ fn fixture(name: &str) -> Vec<u8> { std::fs::read(std::path::Path::new(env!("CAR
 
 #[test]
 fn a_block_with_the_randomised_bit_of_bzip2_0_9_0_is_decoded() {
-    // One block with the flag set, built by mk_randomised.py beside it
-    // and checked there against `bzip2 -dc`.
     let plain = bzip2::decompress(&fixture("randomised.bz2"), 0).unwrap();
     assert_eq!(plain.len(), 34_488);
     assert_eq!(ttarchive::utils::crc32::checksum(&plain), 0xd15e_95b4);
@@ -72,5 +70,133 @@ fn a_block_that_fails_its_checksum_is_never_handed_out_however_often_the_reader_
     let mut more = [0u8; 4096];
     for attempt in 0..3 {
         assert!(reader.read(&mut more).is_err(), "read {attempt} after the failure returned data");
+    }
+}
+
+fn packed_with(body: &[u8], threads: usize) -> Vec<u8> {
+    use std::io::Write;
+    use ttarchive::codecs::Encoder;
+
+    let mut sink = Vec::new();
+    {
+        let mut encoder = Box::new(bzip2::Bzip2Encoder::with_threads(&mut sink, 9, threads));
+        encoder.write_all(body).unwrap();
+        Encoder::finish(encoder).unwrap();
+    }
+    sink
+}
+
+#[test]
+fn packing_bzip2_across_threads_writes_the_very_bytes_one_thread_writes() {
+    let block = 9 * 100_000 - 19;
+    let bodies: [(&str, Vec<u8>); 6] = [
+        ("empty", Vec::new()),
+        ("one byte", vec![7]),
+        ("exactly one block", vec![b'x'; block]),
+        ("a run across a block boundary", {
+            let mut body = vec![b'a'; block - 6];
+            body.extend(std::iter::repeat_n(b'z', 600));
+            body
+        }),
+        ("several blocks", compressible(5 * block)),
+        ("incompressible", common::incompressible(3 * block, 11)),
+    ];
+
+    for (label, body) in bodies {
+        let one = packed_with(&body, 1);
+
+        for threads in [2usize, 3, 8, 16] {
+            assert_eq!(packed_with(&body, threads), one, "{label}: {threads} threads disagreed with one");
+        }
+
+        let mut read_back = Vec::new();
+        Bzip2Reader::new(&one[..]).read_to_end(&mut read_back).unwrap_or_else(|e| panic!("{label}: {e}"));
+        assert_eq!(read_back, body, "{label}");
+    }
+}
+
+fn packed_at(body: &[u8], level: u8, threads: usize) -> Vec<u8> {
+    use std::io::Write;
+    use ttarchive::codecs::Encoder;
+
+    let mut sink = Vec::new();
+    {
+        let mut encoder = Box::new(bzip2::Bzip2Encoder::with_threads(&mut sink, level, threads));
+        encoder.write_all(body).unwrap();
+        Encoder::finish(encoder).unwrap();
+    }
+    sink
+}
+
+fn read_on(packed: &[u8], threads: usize) -> (Vec<u8>, Option<String>) {
+    let mut reader = Bzip2Reader::with_threads(packed, threads);
+    let mut out = Vec::new();
+    let mut chunk = vec![0u8; 7919];
+
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => return (out, None),
+            Ok(n) => out.extend_from_slice(&chunk[..n]),
+            Err(error) => return (out, Some(error.to_string())),
+        }
+    }
+}
+
+#[test]
+fn unpacking_bzip2_across_threads_gives_the_very_bytes_one_thread_gives() {
+    let bodies: Vec<(&str, Vec<u8>)> = vec![("empty", Vec::new()), ("one byte", vec![b'q']), ("many blocks", compressible(900_000)), ("a run across blocks", std::iter::repeat_n(b'r', 400_000).collect()), ("incompressible", common::incompressible(700_000, 0x51f3))];
+
+    for (label, body) in &bodies {
+        for level in [1u8, 5, 9] {
+            let one = packed_at(body, level, 1);
+            let two = [one.clone(), one.clone(), one.clone()].concat();
+
+            for (shape, packed) in [("one stream", &one), ("three streams", &two)] {
+                let (want, error) = read_on(packed, 1);
+                assert!(error.is_none(), "{label}/{level}/{shape}: one thread failed: {error:?}");
+                let expected = if shape == "one stream" { body.clone() } else { [body.clone(), body.clone(), body.clone()].concat() };
+                assert_eq!(want, expected, "{label}/{level}/{shape}: one thread gave the wrong bytes");
+
+                for threads in [2usize, 3, 8, 16] {
+                    let (found, error) = read_on(packed, threads);
+                    assert!(error.is_none(), "{label}/{level}/{shape}/{threads}: {error:?}");
+                    assert_eq!(found, want, "{label}/{level}/{shape}: {threads} threads disagree with one");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_damaged_bzip2_stream_fails_the_same_way_however_many_threads_decode() {
+    let body = compressible(900_000);
+    let whole = packed_at(&body, 1, 1);
+
+    let mut cases: Vec<(String, Vec<u8>)> = Vec::new();
+
+    for cut in [whole.len() / 3, whole.len() / 2, whole.len() - 1] {
+        cases.push((format!("truncated to {cut}"), whole[..cut].to_vec()));
+    }
+
+    for spot in [whole.len() / 4, whole.len() / 2, whole.len() * 3 / 4] {
+        let mut hurt = whole.clone();
+        hurt[spot] ^= 0x40;
+        cases.push((format!("byte {spot} flipped"), hurt));
+    }
+
+    let mut footer = whole.clone();
+    let end = footer.len();
+    footer[end - 5] ^= 0x10;
+    cases.push(("stream checksum changed".into(), footer));
+
+    for (label, packed) in &cases {
+        let (want, error) = read_on(packed, 1);
+
+        for threads in [2usize, 3, 8] {
+            let (found, found_error) = read_on(packed, threads);
+            assert_eq!(found_error.is_some(), error.is_some(), "{label}: {threads} threads disagree on whether it fails");
+            assert_eq!(found, want, "{label}: {threads} threads handed out different bytes before the end");
+            assert_eq!(found_error, error, "{label}: {threads} threads gave a different error");
+        }
     }
 }

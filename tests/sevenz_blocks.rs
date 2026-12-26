@@ -12,8 +12,6 @@ use ttarchive::sevenz::spec::Branch;
 use ttarchive::sevenz::writer::{Filter, Item, Options, SevenZWriter};
 use ttarchive::{Archive, ArchiveType};
 
-/// The dictionary the writer gives a folder at [`Level::Fast`], and so the
-/// block its data is cut into.
 const DICTIONARY: u32 = 1 << 20;
 
 fn item(name: &str) -> Item { Item { name: name.into(), mtime: Some(1_700_000_000), mtime_nanos: 0, attributes: Some(0x20) } }
@@ -33,8 +31,6 @@ fn read_all(path: &Path, password: Option<&str>) -> Vec<(String, Vec<u8>)> {
         .collect()
 }
 
-/// Prose with a stretch of noise in it, so that some chunks pack and some
-/// are stored.
 fn mixed(len: usize, seed: u32) -> Vec<u8> {
     let mut data = common::compressible(len);
     let noise = common::pseudo_random(len / 6, seed);
@@ -66,9 +62,6 @@ fn an_archive_is_the_same_bytes_on_any_number_of_threads() {
     let dir = TempDir::new("sz-blocks-same");
     let block = lzma2::block_size(DICTIONARY);
 
-    // One file to a folder, so that each length meets the block's edge on
-    // its own; then the same files sharing folders, so that the edges fall
-    // inside files and folders end partway through a block.
     let lengths = [block - 1, block, block + 1, 2 * block, 0, 2 * block + 4_321, 17];
     let files: Vec<(String, Vec<u8>)> = lengths.iter().enumerate().map(|(index, len)| (format!("file-{index}.bin"), mixed(*len, index as u32 + 1))).collect();
 

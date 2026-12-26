@@ -51,7 +51,7 @@ fn combine_matches_sequential_checksum() {
 
     for split in [0usize, 1, 2, 15, 16, 17, 1000, 4096, 25_000, 49_999, 50_000] {
         let (a, b) = data.split_at(split);
-        let combined = ttarchive::utils::crc32::combine(checksum(a), checksum(b), b.len() as u64);
+        let combined = crc32::combine(checksum(a), checksum(b), b.len() as u64);
         assert_eq!(combined, whole, "split at {split}");
     }
 }
@@ -70,7 +70,7 @@ fn combine_across_many_chunks() {
                 first = false;
                 c
             } else {
-                ttarchive::utils::crc32::combine(acc, c, piece.len() as u64)
+                crc32::combine(acc, c, piece.len() as u64)
             };
         }
         assert_eq!(acc, whole, "chunk size {chunk}");
@@ -147,8 +147,6 @@ fn the_field_arithmetic_behaves_like_the_table() {
 
 #[test]
 fn short_and_unaligned_inputs_agree_with_the_definition_from_any_starting_value() {
-    // The definition, a bit at a time, sharing nothing with the tables or
-    // the instructions it is checking.
     fn bitwise(mut crc: u32, data: &[u8]) -> u32 {
         for &byte in data {
             crc ^= byte as u32;
@@ -164,7 +162,7 @@ fn short_and_unaligned_inputs_agree_with_the_definition_from_any_starting_value(
         for start in [0usize, 1, 5, 13] {
             let slice = &data[start..start + len.min(800 - start)];
             for seed in [u32::MAX, 0, 0x1234_5678] {
-                let mut running = ttarchive::utils::crc32::Crc32::resume(!seed);
+                let mut running = Crc32::resume(!seed);
                 running.update(slice);
                 assert_eq!(!running.finish(), bitwise(seed, slice), "{len} bytes from offset {start}, starting at {seed:#x}");
             }

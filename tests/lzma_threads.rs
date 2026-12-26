@@ -9,8 +9,6 @@ use ttarchive::codecs::lzma::encode::{Encoder, Feed, Finder, RangeEncoder};
 use ttarchive::codecs::lzma::{Properties, alone};
 use ttarchive::{Archive, ArchiveType};
 
-/// Machine code, prose and noise: data with matches of every length and
-/// distance, and stretches with none.
 fn varied(len: usize) -> Vec<u8> {
     let mut data = common::machine_code();
     data.extend_from_slice(&common::compressible(300_000));
@@ -24,8 +22,6 @@ fn varied(len: usize) -> Vec<u8> {
     data
 }
 
-/// Code `data` in spans of `span` bytes, with the matches found on
-/// `threads` threads.
 fn in_spans(data: &[u8], props: Properties, finder: Finder, span: usize, threads: usize) -> Vec<u8> {
     let mut encoder = Encoder::new(props);
     let mut finder = finder;
@@ -44,8 +40,6 @@ fn in_spans(data: &[u8], props: Properties, finder: Finder, span: usize, threads
 
 #[test]
 fn matches_found_on_other_threads_give_the_stream_one_thread_writes() {
-    // A dictionary far shorter than the data, so that the window turns over
-    // many times and matches reach right back to its edge.
     let props = Properties { lc: 3, lp: 0, pb: 2, dict_size: 1 << 17 };
     let data = varied(1_300_000);
 
@@ -90,9 +84,6 @@ fn helpers_carry_on_across_the_point_where_positions_are_renumbered() {
     let depth = Level::Default.search_depth();
     let data = varied(1_000_000);
 
-    // The finder's own count of positions wraps 400,000 bytes in. One
-    // thread moves everything down at that very position, helpers before
-    // the span that would cross it, and it must make no difference.
     let finder = || Finder::new(data.len(), props.dict_size as usize, depth).nearing_wrap(400_000);
 
     let alone = in_spans(&data, props, finder(), 150_000, 1);

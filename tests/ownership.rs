@@ -145,7 +145,7 @@ fn permissions_and_timestamps_are_switched_separately() {
     }
 }
 
-fn make_writable(path: &std::path::Path) {
+fn make_writable(path: &Path) {
     let mut permissions = std::fs::metadata(path).unwrap().permissions();
     #[cfg(unix)]
     {

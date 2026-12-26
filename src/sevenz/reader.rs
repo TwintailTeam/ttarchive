@@ -16,16 +16,8 @@ const MAX_HEADER_LEN: u64 = 1 << 31;
 
 const MAX_HEADER_WRAPPINGS: usize = 4;
 
-/// How far into a file an archive may begin and still be found.
-///
-/// A self-extracting archive is a program with the archive after it. 7-Zip's
-/// own modules are a few hundred kilobytes, but installers built on other
-/// programs run to megabytes, and 7-Zip looks through the first eight
-/// mebibytes of a file for where the archive starts. So does this.
 pub const MAX_STUB: u64 = 1 << 23;
 
-/// How much of a file is held at a time while it is searched for the start
-/// of an archive.
 const SEARCH_PIECE: u64 = 1 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,7 +54,6 @@ impl<S: Source> SevenZReader<S> {
 
     pub fn with_password(source: S, password: Option<Password>) -> Result<Self> { SevenZReader::within(source, password, MemoryLimit::default()) }
 
-    /// Open an archive whose header may make the reader hold at most `limit`.
     pub fn within(source: S, password: Option<Password>, limit: MemoryLimit) -> Result<Self> {
         let (base, signature) = locate(&source)?;
         let keys = password.map(Keys::new);
@@ -77,18 +68,12 @@ impl<S: Source> SevenZReader<S> {
         let mut at = signature.header_at()?.saturating_add(base);
         let mut wrappings = 0usize;
 
-        // An encoded header is a small header saying where the real one is
-        // packed, and what it unpacks to may be an encoded header again.
-        // 7-Zip's reader is written as a loop over such layers, though 7zz
-        // 26.06 refuses the second; here they are unwrapped until a plain
-        // header is reached. Every layer is charged to the same budget, and
-        // the depth is bounded so a header cannot be made to unwrap for ever.
         let header = loop {
             match header::read_within(&bytes, at, &mut budget)? {
                 RawHeader::Plain(header) => break *header,
                 RawHeader::Encoded(_) if wrappings == MAX_HEADER_WRAPPINGS => return Err(Error::malformed(format!("7z header is wrapped in more than {MAX_HEADER_WRAPPINGS} encoded headers"))),
                 RawHeader::Encoded(streams) => {
-                    bytes = decode_header(&source, &streams, &chain::Context { password: keys.as_ref().map(Keys::password), limit, keys: keys.as_ref() }, base, &mut budget).map_err(|error| match streams.folders.first() {
+                    bytes = decode_header(&source, &streams, &chain::Context { password: keys.as_ref().map(Keys::password), limit, keys: keys.as_ref(), threads: 1 }, base, &mut budget).map_err(|error| match streams.folders.first() {
                         Some(folder) => folder.explain(error),
                         None => error,
                     })?;
@@ -108,13 +93,13 @@ impl<S: Source> SevenZReader<S> {
 
     pub fn source(&self) -> &S { &self.source }
 
-    /// Where the archive begins in its file: zero, unless a self-extractor's
-    /// program comes first.
     pub fn base(&self) -> u64 { self.base }
 
     pub fn packed_stream_at(&self, index: usize) -> Result<u64> { packed_offset(&self.header.streams, Some(&self.pack_starts), index, self.base) }
 
-    pub fn folder_reader(&self, index: usize) -> Result<Stream<'_>> { open_folder(&self.source, &self.header.streams, index, &chain::Context { password: self.keys.as_ref().map(Keys::password), limit: self.limit, keys: self.keys.as_ref() }, self.base, Some(&self.pack_starts)) }
+    pub fn folder_reader(&self, index: usize) -> Result<Stream<'_>> { self.folder_reader_on(index, 1) }
+
+    pub(crate) fn folder_reader_on(&self, index: usize, threads: usize) -> Result<Stream<'_>> { open_folder(&self.source, &self.header.streams, index, &chain::Context { password: self.keys.as_ref().map(Keys::password), limit: self.limit, keys: self.keys.as_ref(), threads }, self.base, Some(&self.pack_starts)) }
 
     pub fn locations(&self) -> Result<Vec<Location>> {
         let streams = &self.header.streams;
@@ -163,12 +148,6 @@ impl<S> std::fmt::Debug for SevenZReader<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.debug_struct("SevenZReader").field("folders", &self.header.streams.folders.len()).field("files", &self.header.files.len()).field("version", &self.signature.version).finish() }
 }
 
-/// Find where the archive starts: at the head of the file, or behind the
-/// program of a self-extractor.
-///
-/// The signature alone proves little in the middle of a program, which may
-/// well contain those six bytes. What follows it has to be a start header
-/// whose checksum holds and whose header lies inside the file.
 fn locate<S: Source>(source: &S) -> Result<(u64, SignatureHeader)> {
     let head = source.read_at(0, (spec::SIGNATURE_HEADER_LEN as u64).min(source.size()))?;
     let at_the_start = SignatureHeader::read(&head);
@@ -178,10 +157,6 @@ fn locate<S: Source>(source: &S) -> Result<(u64, SignatureHeader)> {
 
     let not_found = || at_the_start.err().unwrap_or_else(|| Error::malformed("file does not start with the 7z signature"));
 
-    // The furthest a start header can begin: within the distance searched,
-    // and with room for all of it before the file ends. The file is read a
-    // piece at a time, each running on far enough to hold a signature that
-    // starts in its last bytes.
     let Some(last) = source.size().checked_sub(spec::SIGNATURE_HEADER_LEN as u64).map(|room| room.min(MAX_STUB)) else { return Err(not_found()) };
     let overlap = spec::SIGNATURE.len() as u64 - 1;
     let mut start = 1u64;
@@ -206,15 +181,8 @@ fn locate<S: Source>(source: &S) -> Result<(u64, SignatureHeader)> {
     Err(not_found())
 }
 
-/// Whether `path` holds a 7z archive behind something else, as a
-/// self-extracting archive does behind its program.
 pub fn starts_late(path: &Path) -> bool { crate::sevenz::source::FileSource::new(path).ok().and_then(|source| locate(&source).ok()).is_some_and(|(base, _)| base > 0) }
 
-/// Where each packed stream starts, counted once.
-///
-/// Packed streams lie end to end, so a stream's place is the sum of the sizes
-/// before it. Adding those up afresh for every folder makes opening them all
-/// take time that grows with the square of their number.
 fn starts_of(pack: &header::PackInfo) -> Result<Vec<u64>> {
     let mut starts = Vec::with_capacity(pack.sizes.len());
     let mut at = pack.pos;

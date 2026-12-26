@@ -6,10 +6,11 @@ use std::sync::{Arc, Mutex};
 use crate::codecs::bcj;
 use crate::codecs::bzip2::Bzip2Encoder;
 use crate::codecs::deflate::DeflateEncoder;
-use crate::codecs::{Encoder, Level};
 use crate::codecs::lzma::Properties;
 use crate::codecs::lzma::encode::dictionary_at;
 use crate::codecs::lzma::lzma2::{self, dictionary_code};
+use crate::codecs::ppmd;
+use crate::codecs::{Encoder, Level};
 use crate::crypto::Password;
 use crate::crypto::aes::BLOCK_SIZE;
 use crate::crypto::sevenz_aes;
@@ -32,8 +33,6 @@ const AES_ID: &[u8] = &[0x06, 0xF1, 0x07, 0x01];
 pub struct Item {
     pub name: String,
     pub mtime: Option<i64>,
-    /// The part of `mtime` below a second, in nanoseconds. 7z keeps it to
-    /// the nearest 100.
     pub mtime_nanos: u32,
     pub attributes: Option<u32>,
 }
@@ -47,6 +46,8 @@ pub struct Options {
     pub filter: Option<Filter>,
 
     pub block_size: Option<u64>,
+
+    pub content_hint: Option<u64>,
     pub compress_header: bool,
 
     pub password: Option<Password>,
@@ -57,7 +58,7 @@ pub struct Options {
 type Sealed = (Vec<u8>, Option<(Vec<u8>, u64)>);
 
 impl Default for Options {
-    fn default() -> Self { Options { level: Level::default(), packing: Packing::default(), filter: None, block_size: Some(DEFAULT_BLOCK_SIZE), compress_header: true, password: None, encrypt_header: false } }
+    fn default() -> Self { Options { level: Level::default(), packing: Packing::default(), filter: None, block_size: Some(DEFAULT_BLOCK_SIZE), content_hint: None, compress_header: true, password: None, encrypt_header: false } }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -67,6 +68,7 @@ pub enum Packing {
     Lzma2,
     Deflate,
     Bzip2,
+    Ppmd,
 }
 
 impl Packing {
@@ -76,6 +78,7 @@ impl Packing {
             Packing::Lzma2 => &[0x21],
             Packing::Deflate => &[0x04, 0x01, 0x08],
             Packing::Bzip2 => &[0x04, 0x02, 0x02],
+            Packing::Ppmd => &[0x03, 0x04, 0x01],
         }
     }
 }
@@ -84,9 +87,7 @@ impl Packing {
 pub enum Filter {
     Delta(u16),
     Branch(spec::Branch),
-    /// Reverse the bytes of every 16-bit word, for 16-bit samples and text.
     Swap2,
-    /// Reverse the bytes of every 32-bit word.
     Swap4,
 }
 
@@ -109,7 +110,7 @@ impl Filter {
 
     fn properties(self) -> Vec<u8> {
         match self {
-            Filter::Delta(distance) => vec![(distance.saturating_sub(1)) as u8],
+            Filter::Delta(distance) => vec![distance.saturating_sub(1) as u8],
             Filter::Branch(_) | Filter::Swap2 | Filter::Swap4 => Vec::new(),
         }
     }
@@ -136,13 +137,6 @@ struct CoderSpec {
     properties: Vec<u8>,
 }
 
-/// Where a folder's coders leave what they have packed until the writer
-/// collects it.
-///
-/// An encoder owns the thing it writes to, and the archive belongs to the
-/// writer, so the two meet here: the encoder fills it during a push and the
-/// writer empties it straight after. It never holds more than one push
-/// produced.
 #[derive(Clone, Default)]
 struct Tap(Arc<Mutex<Vec<u8>>>);
 
@@ -165,6 +159,7 @@ enum Stage {
     Blocks(Cutter),
     Deflate(Box<DeflateEncoder<Tap>>),
     Bzip2(Box<Bzip2Encoder<Tap>>),
+    Ppmd(Box<ppmd::h::Writer<Tap>>),
     Finished,
 }
 
@@ -176,6 +171,7 @@ impl Stage {
             Stage::Blocks(cutter) => cutter.push(bytes),
             Stage::Deflate(encoder) => encoder.write_all(bytes)?,
             Stage::Bzip2(encoder) => encoder.write_all(bytes)?,
+            Stage::Ppmd(writer) => writer.write_all(bytes)?,
             Stage::Finished => return Err(Error::malformed("internal: the folder was already finished")),
         }
         Ok(())
@@ -185,22 +181,22 @@ impl Stage {
         match self {
             Stage::Copy(_) | Stage::Blocks(_) | Stage::Finished => {}
             Stage::Lzma2(writer) => drop(writer.finish()?),
-            Stage::Deflate(encoder) => drop(Encoder::finish(encoder)?),
-            Stage::Bzip2(encoder) => drop(Encoder::finish(encoder)?),
+            Stage::Deflate(encoder) => {
+                Encoder::finish(encoder)?;
+            }
+            Stage::Bzip2(encoder) => {
+                Encoder::finish(encoder)?;
+            }
+            Stage::Ppmd(writer) => {
+                Encoder::finish(writer)?;
+            }
         }
         Ok(())
     }
 }
 
-/// One block of a folder's data and how to pack it: the encoder's
-/// properties, its search depth, and the length its tables are sized for.
 type BlockJob = (Vec<u8>, Properties, usize, usize);
 
-/// A folder's data gathered into the blocks that LZMA2 packs side by side.
-///
-/// A block is given up only once there is data to follow it, so the last
-/// one, whatever its length, is still here when the folder is closed and
-/// can be marked as the last.
 struct Cutter {
     block: usize,
     filling: Vec<u8>,
@@ -226,24 +222,13 @@ impl Cutter {
     fn job(&self, block: Vec<u8>) -> BlockJob { (block, self.props, self.depth, self.expected) }
 }
 
-/// The threads that pack blocks, shared by every folder of the archive,
-/// and the folders whose blocks they still hold.
-///
-/// A folder is closed, as far as its data goes, when its last block is
-/// handed over, and the next folder's blocks follow straight on, so the
-/// threads stay at work across the join. What they pack comes back in the
-/// order it went in. Each piece belongs to the oldest folder that is not
-/// yet whole, and the piece marked as a folder's last completes it.
 struct Shared {
     crew: lzma2::Crew<BlockJob>,
-    /// For each block that is out, whether it is the last of its folder.
     routes: VecDeque<bool>,
     closing: VecDeque<OpenFolder>,
     done: Vec<Vec<u8>>,
 }
 
-/// How much is gathered before a filter is run over it. A filter converts
-/// whole instructions, so it is handed enough at a time to find them.
 const FILTER_CHUNK: usize = 64 * 1024;
 
 struct Filtering {
@@ -251,10 +236,6 @@ struct Filtering {
     pending: Vec<u8>,
 }
 
-/// A folder's coders, fed as the data arrives.
-///
-/// Nothing here grows with the folder: the filter keeps one chunk, the
-/// encoder its dictionary, and the tap what one push packed to.
 struct Packer {
     stage: Stage,
     filter: Option<Filtering>,
@@ -274,8 +255,6 @@ impl Packer {
         Ok(())
     }
 
-    /// Close the coders. Where the folder is packed in blocks, the cutter
-    /// that holds what is left of it is handed back.
     fn finish(&mut self) -> Result<Option<Cutter>> {
         if let Some(mut filtering) = self.filter.take() {
             let done = filtering.converter.convert(&mut filtering.pending, true)?;
@@ -289,7 +268,6 @@ impl Packer {
     }
 }
 
-/// The encryption of a folder as it is written.
 struct Sealing {
     cipher: sevenz_aes::CbcEncrypt,
     carry: Vec<u8>,
@@ -299,11 +277,6 @@ struct Sealing {
 impl OpenFolder {
     fn writer_output(&self) -> Vec<u8> { self.writer.tap.take() }
 
-    /// Write `packed`, which the folder's coders produced, to the archive.
-    ///
-    /// An encrypted folder is written in whole cipher blocks; what does not
-    /// fill one waits for more, and at the end is padded with zeros, which
-    /// is how 7z ends an encrypted stream.
     fn store<W: Write>(&mut self, mut packed: Vec<u8>, last: bool, out: &mut W, position: &mut u64) -> Result<()> {
         self.packed += packed.len() as u64;
 
@@ -327,7 +300,6 @@ impl OpenFolder {
         Ok(())
     }
 
-    /// The folder as the header records it, once all of it is written.
     fn record(self) -> FolderRecord {
         let mut coders = self.coders;
         let mut sizes = vec![self.unpack_size; coders.len()];
@@ -380,13 +352,6 @@ pub struct SevenZWriter<W: Write + Seek> {
     cancel: Option<Arc<AtomicBool>>,
 }
 
-/// What a writer's folders are packed with, to pack more of them elsewhere.
-///
-/// Folders do not depend on one another, so several can be packed at once
-/// on other threads, each by a writer of its own that keeps its output in
-/// memory, and added to the archive in order afterwards. Those writers have
-/// to share the archive's settings and its one key, which is what this
-/// carries.
 #[derive(Clone)]
 pub struct Seed {
     options: Options,
@@ -395,15 +360,11 @@ pub struct Seed {
 }
 
 impl Seed {
-    /// A writer that packs into memory, for [`SevenZWriter::absorb`].
     pub fn writer(&self) -> SevenZWriter<std::io::Cursor<Vec<u8>>> { self.writer_on(1) }
 
-    /// The same, packing each folder on up to `threads` threads; see
-    /// [`SevenZWriter::set_threads`].
     pub fn writer_on(&self, threads: usize) -> SevenZWriter<std::io::Cursor<Vec<u8>>> { SevenZWriter { out: std::io::Cursor::new(Vec::new()), options: self.options.clone(), position: 0, folders: Vec::new(), files: Vec::new(), open: None, keys: self.keys.clone(), threads: threads.max(1), shared: None, cancel: self.cancel.clone() } }
 }
 
-/// Folders packed apart from the archive they are for, and their entries.
 pub struct Fragment {
     packed: Vec<u8>,
     folders: Vec<FolderRecord>,
@@ -411,7 +372,6 @@ pub struct Fragment {
 }
 
 impl SevenZWriter<std::io::Cursor<Vec<u8>>> {
-    /// Close what was packed in memory, ready to be added to an archive.
     pub fn into_fragment(mut self) -> Result<Fragment> {
         self.close_folder()?;
         self.settle(true)?;
@@ -420,11 +380,8 @@ impl SevenZWriter<std::io::Cursor<Vec<u8>>> {
 }
 
 impl<W: Write + Seek> SevenZWriter<W> {
-    /// What other writers need to pack folders for this archive.
     pub fn seed(&self) -> Seed { Seed { options: self.options.clone(), keys: self.keys.clone(), cancel: self.cancel.clone() } }
 
-    /// Add folders that were packed elsewhere, after everything written so
-    /// far. The folder being written, if any, is closed first.
     pub fn absorb(&mut self, fragment: Fragment) -> Result<()> {
         self.close_folder()?;
         self.settle(true)?;
@@ -443,8 +400,6 @@ impl<W: Write + Seek> SevenZWriter<W> {
             return Err(Error::Unsupported(Unsupported::Other("a delta filter whose distance is not between 1 and 256, which is all the coder can record")));
         }
 
-        // One salt, and so one key, for the whole archive, as 7-Zip writes.
-        // Each folder still gets an IV of its own.
         let keys = match options.password.clone() {
             None => None,
             Some(password) => {
@@ -458,26 +413,8 @@ impl<W: Write + Seek> SevenZWriter<W> {
         Ok(SevenZWriter { out, options, position: 0, folders: Vec::new(), files: Vec::new(), open: None, keys, threads: 1, shared: None, cancel: None })
     }
 
-    /// Have the threads that pack blocks give up once `flag` is raised.
-    /// Set this before anything is added.
-    ///
-    /// A block can be hundreds of megabytes, and the thread packing one
-    /// would otherwise finish it before anything it was asked to do next.
-    /// With the flag raised each stops within a chunk and the call that is
-    /// waiting for them returns [`Error::Cancelled`]. The writer does not
-    /// look at the flag itself: its caller stops handing it data.
     pub fn set_cancel(&mut self, flag: Arc<AtomicBool>) { self.cancel = Some(flag); }
 
-    /// Pack with up to `threads` threads. Set this before anything is
-    /// added.
-    ///
-    /// Only LZMA2 has a use for them. Its data is cut into blocks of
-    /// [`lzma2::block_size`], each of which starts afresh, and the blocks
-    /// are packed side by side: those of one large file as much as those of
-    /// many folders. The archive is the same bytes whatever is asked for
-    /// here. Each thread at work holds a block, what it packs to and an
-    /// encoder, and as much again may be waiting to be written in order;
-    /// see [`lzma2::BlockWriter`].
     pub fn set_threads(&mut self, threads: usize) { self.threads = threads.max(1); }
 
     pub fn add_directory(&mut self, item: &Item) { self.files.push(FileRecord { name: item.name.clone(), has_stream: false, is_empty_file: false, is_anti: false, mtime: item.mtime, mtime_nanos: item.mtime_nanos, attributes: item.attributes }); }
@@ -561,7 +498,6 @@ impl<W: Write + Seek> SevenZWriter<W> {
         Ok(())
     }
 
-    /// Feed the open folder, and write out whatever its coders packed.
     fn push(&mut self, bytes: &[u8]) -> Result<()> {
         let folder = self.open.as_mut().ok_or_else(|| Error::malformed("internal: no folder to write into"))?;
         folder.writer.push(bytes)?;
@@ -578,9 +514,6 @@ impl<W: Write + Seek> SevenZWriter<W> {
         folder.store(packed, false, &mut self.out, &mut self.position)
     }
 
-    /// Write what the block threads have finished, in order, and record
-    /// each folder whose last block that completes. With `all`, wait until
-    /// nothing is left with them.
     fn settle(&mut self, all: bool) -> Result<()> {
         let Some(shared) = &mut self.shared else { return Ok(()) };
         if all {
@@ -612,7 +545,15 @@ impl<W: Write + Seek> SevenZWriter<W> {
         let (stage, properties) = match packing {
             Packing::Copy => (Stage::Copy(tap.clone()), Vec::new()),
             Packing::Deflate => (Stage::Deflate(Box::new(DeflateEncoder::new(tap.clone(), level))), Vec::new()),
-            Packing::Bzip2 => (Stage::Bzip2(Box::new(Bzip2Encoder::new(tap.clone(), level.bzip2_block_size()))), Vec::new()),
+            Packing::Bzip2 => (Stage::Bzip2(Box::new(Bzip2Encoder::with_threads(tap.clone(), level.bzip2_block_size(), self.threads))), Vec::new()),
+            Packing::Ppmd => {
+                let (order, mem_size) = level.ppmd_model();
+                let content = self.options.content_hint.map_or(hint as u64, |total| total.min(hint as u64));
+                let mem_size = ppmd::fit_model(mem_size, 1 << 16, content);
+                let mut properties = vec![order as u8];
+                properties.extend_from_slice(&mem_size.to_le_bytes());
+                (Stage::Ppmd(Box::new(ppmd::h::Writer::new(tap.clone(), order, mem_size)?)), properties)
+            }
             Packing::Lzma2 => {
                 let dictionary = dictionary_at(hint, level);
                 let props = Properties { lc: 3, lp: 0, pb: 2, dict_size: dictionary };
@@ -620,10 +561,12 @@ impl<W: Write + Seek> SevenZWriter<W> {
 
                 let stage = if self.threads > 1 {
                     let threads = self.threads;
+                    let content = self.options.content_hint.unwrap_or(hint as u64);
+                    let inner = (threads as u64 / content.div_ceil(block as u64).max(1)).max(1) as usize;
                     let cancel = self.cancel.clone();
                     let pack = move |(block, props, depth, expected): BlockJob, stop: &AtomicBool| match &cancel {
-                        Some(cancel) => lzma2::pack_block(&block, props, depth, expected, &[stop, cancel]),
-                        None => lzma2::pack_block(&block, props, depth, expected, &[stop]),
+                        Some(cancel) => lzma2::pack_block(&block, props, depth, expected, &[stop, cancel], inner),
+                        None => lzma2::pack_block(&block, props, depth, expected, &[stop], inner),
                     };
                     self.shared.get_or_insert_with(|| Shared { crew: lzma2::Crew::new(pack, threads), routes: VecDeque::new(), closing: VecDeque::new(), done: Vec::new() });
                     Stage::Blocks(Cutter { block, filling: Vec::new(), full: Vec::new(), props, depth: level.search_depth(), expected: hint })
@@ -651,9 +594,6 @@ impl<W: Write + Seek> SevenZWriter<W> {
         first.max(self.options.block_size.unwrap_or(0)).min(ceiling) as usize
     }
 
-    /// End the open folder. One that is packed in blocks is not written out
-    /// by this: its last block is handed over and the folder set aside
-    /// until [`SevenZWriter::settle`] has all of it.
     fn close_folder(&mut self) -> Result<()> {
         let Some(mut folder) = self.open.take().filter(|open| !open.substreams.is_empty()) else { return Ok(()) };
 

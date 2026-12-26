@@ -11,12 +11,6 @@ pub fn create(path: &std::path::Path) -> io::Result<std::fs::File> { named(std::
 
 pub fn named<T>(result: io::Result<T>, path: &std::path::Path) -> io::Result<T> { result.map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display()))) }
 
-/// The smaller of a buffer's length and a count of bytes left, as a length.
-///
-/// The count is 64 bits wide and a length is not on every target. Casting
-/// the count down first, as these readers once did, turns four gibibytes
-/// left into none left on a 32-bit machine and ends the read early; the
-/// comparison has to be made at the wider width.
 #[inline]
 pub(crate) fn at_most(len: usize, left: u64) -> usize { (len as u64).min(left) as usize }
 
@@ -130,6 +124,8 @@ impl<W: Write> CountingWriter<W> {
 
     pub fn offset(&self) -> u64 { self.offset }
 
+    pub fn rewind_to(&mut self, offset: u64) { self.offset = offset; }
+
     pub fn into_inner(self) -> W { self.inner }
 
     pub fn get_mut(&mut self) -> &mut W { &mut self.inner }
@@ -142,13 +138,13 @@ impl<W: Write> Write for CountingWriter<W> {
         Ok(n)
     }
 
+    fn flush(&mut self) -> io::Result<()> { self.inner.flush() }
+
     fn write_all(&mut self, buf: &[u8]) -> io::Result<()> {
         self.inner.write_all(buf)?;
         self.offset += buf.len() as u64;
         Ok(())
     }
-
-    fn flush(&mut self) -> io::Result<()> { self.inner.flush() }
 }
 
 #[derive(Debug)]

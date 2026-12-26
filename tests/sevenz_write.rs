@@ -269,8 +269,6 @@ fn a_filter_changes_what_is_stored_and_an_encrypted_one_still_does() {
     let plain = dir.join("plain.7z");
     let filtered = dir.join("filtered.7z");
     write_one(&plain, "code.bin", &code, Options::default());
-    // The code is this test's own program, so the filter that helps it is the
-    // one for the machine the test was built for.
     let native = if cfg!(target_arch = "aarch64") { Branch::Arm64 } else { Branch::X86 };
     write_one(&filtered, "code.bin", &code, Options { filter: Some(Filter::Branch(native)), ..Options::default() });
 
@@ -326,7 +324,6 @@ fn a_folder_the_cli_wrote_with_a_byte_swapping_filter_is_read() {
     }
 
     let dir = TempDir::new("sz-w-swap-cli");
-    // Odd lengths leave a tail shorter than a word, which is stored as it is.
     for (len, filter) in [(40_001usize, "Swap2"), (40_003, "Swap4"), (3, "Swap4"), (1, "Swap2")] {
         let name = format!("{filter}-{len}");
         let data: Vec<u8> = (0..len).map(|index| (index * 7 + index / 256) as u8).collect();

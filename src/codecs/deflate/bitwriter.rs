@@ -1,4 +1,3 @@
-/// Collects bits, least significant first, into bytes.
 #[derive(Debug, Default)]
 pub(crate) struct BitWriter {
     out: Vec<u8>,
@@ -9,10 +8,6 @@ pub(crate) struct BitWriter {
 impl BitWriter {
     pub(crate) fn with_capacity(capacity: usize) -> Self { BitWriter { out: Vec::with_capacity(capacity), acc: 0, count: 0 } }
 
-    /// Append the low `n` bits of `value`, `n` being at most 32.
-    ///
-    /// Fewer than 32 bits are ever left waiting, so 32 more always fit, and
-    /// they leave four bytes at a time rather than one.
     #[inline]
     pub(crate) fn write_bits(&mut self, value: u32, n: u32) {
         debug_assert!(n <= 32);

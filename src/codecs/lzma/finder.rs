@@ -1,8 +1,3 @@
-//! The match finders behind the LZMA encoder: a hash chain for the fast
-//! levels and a binary tree for the rest, both keyed on four bytes with
-//! two- and three-byte tables beside them for the short matches. They follow
-//! the HC4 and BT4 finders of the LZMA SDK and xz.
-
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 
@@ -16,16 +11,10 @@ const HASH_3_MASK: u32 = HASH_3_SIZE as u32 - 1;
 const FIX_3: usize = HASH_2_SIZE;
 const FIX_4: usize = HASH_2_SIZE + HASH_3_SIZE;
 
-/// The largest window the tables can describe: positions are kept as 32-bit
-/// offsets, and one past the window has to fit as well.
 const MAX_WINDOW: usize = 3 << 29;
 
-/// Below this search depth the encoder parses greedily over a hash chain;
-/// from it up, it weighs its choices over a binary tree.
 const NORMAL_FROM: usize = 16;
 
-/// From this search depth up, the search goes on for longer matches before
-/// it settles for one, and looks at more candidates on the way.
 const THOROUGH_FROM: usize = 128;
 
 const CRC: [u32; 256] = {
@@ -44,8 +33,6 @@ const CRC: [u32; 256] = {
     table
 };
 
-/// How far the bytes at `a` and at `b` agree, given that the first `len` do,
-/// looking no further than `limit`.
 #[inline(always)]
 pub(crate) fn memcmplen(data: &[u8], a: usize, b: usize, len: usize, limit: usize) -> usize {
     if len >= limit {
@@ -54,8 +41,6 @@ pub(crate) fn memcmplen(data: &[u8], a: usize, b: usize, len: usize, limit: usiz
     agreement(&data[a..a + limit], &data[b..b + limit], len)
 }
 
-/// The matches found at one position, shortest first, each longer than the
-/// one before and at the shortest distance that gives its length.
 #[derive(Clone)]
 pub(crate) struct Matches {
     pub(crate) len: [u32; MATCH_MAX_LEN as usize + 1],
@@ -77,21 +62,13 @@ impl Matches {
 }
 
 pub struct Finder {
-    /// The two-, three- and four-byte hash tables, one after another. Each
-    /// slot holds the last position that hashed there, or zero for none.
     hash: Vec<u32>,
     hash_mask: u32,
 
-    /// For the chain, the position before each one that shared its hash.
-    /// For the tree, each position's two children.
     son: Vec<u32>,
     cyclic_pos: u32,
     cyclic_size: u32,
 
-    /// How many positions `son` has room for: the window and a margin.
-    /// A position's entry is not written over until that many more have
-    /// been taken in, so helpers that search side by side, one of them the
-    /// margin ahead of another, never take an entry the other still reads.
     ring: u32,
 
     tree: bool,
@@ -99,22 +76,14 @@ pub struct Finder {
     nice_len: u32,
     depth: u32,
 
-    /// The position in the stream that the finder takes in next, and the
-    /// same position as the tables know it: offset so that zero can mean
-    /// "none" and everything within the window stays above it.
     next: usize,
     pos: u32,
     started: bool,
 
-    /// The copies of the two short tables that helpers searching ahead of
-    /// the parser keep, all but the first, which has the tables themselves.
     shorts: Vec<Vec<u32>>,
 }
 
 impl Finder {
-    /// A finder for `len` bytes of input, or `usize::MAX` when that is not
-    /// known, searched within `window`. `depth` sets how hard it looks, and
-    /// with that which finder this is and how the encoder parses with it.
     pub fn new(len: usize, window: usize, depth: usize) -> Self {
         let (cyclic_size, hash_mask) = Self::shape(len, window);
         let fast = depth < NORMAL_FROM;
@@ -132,7 +101,6 @@ impl Finder {
         Finder { hash: vec![0; FIX_4 + hash_mask as usize + 1], hash_mask, son: vec![0; sons], cyclic_pos: 0, cyclic_size, ring, tree: !fast, fast, nice_len, depth: cycles.min(u32::MAX as usize) as u32, next: 0, pos: cyclic_size, started: false, shorts: Vec::new() }
     }
 
-    /// How large the window's table and the four-byte hash table are.
     fn shape(len: usize, window: usize) -> (u32, u32) {
         let keep = len.min(window).clamp(1, MAX_WINDOW);
 
@@ -150,7 +118,6 @@ impl Finder {
         (keep as u32 + 1, hash)
     }
 
-    /// The bytes [`Finder::new`] sets aside for the same arguments.
     pub fn memory(len: usize, window: usize, depth: usize) -> usize {
         let (cyclic_size, hash_mask) = Self::shape(len, window);
         let ring = cyclic_size as usize + MARGIN;
@@ -162,10 +129,8 @@ impl Finder {
 
     pub(crate) fn nice_len(&self) -> usize { self.nice_len as usize }
 
-    /// The position the finder takes in next.
     pub(crate) fn position(&self) -> usize { self.next }
 
-    /// Begin, or begin again, at `at`, knowing nothing of what came before.
     pub(crate) fn start_at(&mut self, at: usize) {
         if self.started {
             self.hash.fill(0);
@@ -177,16 +142,12 @@ impl Finder {
         self.next = at;
     }
 
-    /// Make the internal positions start `room` short of where they wrap,
-    /// so that a test can reach the renumbering without four gigabytes of
-    /// input.
     #[doc(hidden)]
     pub fn nearing_wrap(mut self, room: u32) -> Self {
         self.pos = (u32::MAX - room).max(self.cyclic_size);
         self
     }
 
-    /// Take in the position `at` without looking for matches there.
     pub fn insert(&mut self, feed: &Feed, at: usize) {
         if !self.started || self.next != at {
             self.start_at(at);
@@ -206,12 +167,6 @@ impl Finder {
     #[inline(always)]
     fn walk(&self) -> Walk { Walk { cyclic_pos: self.cyclic_pos, cyclic_size: self.cyclic_size, ring: self.ring, depth: self.depth } }
 
-    /// The four-byte table and the tree are far larger than the cache, so
-    /// the slot a position hashes to is a miss, and so is the root of the
-    /// tree it leads to. Both are asked for ahead of time, while the tree
-    /// of the position in hand is walked: the slot of the position after
-    /// next, and, through the slot asked for last time, the root that the
-    /// next position will start from.
     #[inline(always)]
     fn look_ahead(&self, data: &[u8], cur: usize) {
         let Some(ahead) = data.get(cur + 1..cur + 6) else { return };
@@ -244,8 +199,6 @@ impl Finder {
         }
     }
 
-    /// Positions are 32-bit, so before they run out everything is moved
-    /// down. Whatever falls to zero or below was out of the window anyway.
     #[cold]
     fn renumber(&mut self) {
         let down = self.pos - self.cyclic_size;
@@ -255,10 +208,6 @@ impl Finder {
         self.pos -= down;
     }
 
-    /// Find the matches at the next position and take it in. Returns the
-    /// length of the longest, which may be more than the last entry says:
-    /// the search stops at its "nice" length and the match is then followed
-    /// as far as it goes.
     pub(crate) fn find(&mut self, data: &[u8], base: usize, matches: &mut Matches) -> u32 {
         matches.count = 0;
 
@@ -289,7 +238,6 @@ impl Finder {
         longest
     }
 
-    /// Take in `count` positions without reporting what matches there.
     pub(crate) fn skip(&mut self, data: &[u8], base: usize, count: usize) {
         for _ in 0..count {
             let cur = self.next - base;
@@ -321,28 +269,8 @@ impl Finder {
         }
     }
 
-    /// Whether [`Finder::ahead`] can take a span of `span` positions: the
-    /// helpers number the positions without stopping to move them down, so
-    /// the whole span has to fit in what 32 bits leave above the window.
     pub(crate) fn has_room_ahead(&self, span: usize) -> bool { (self.cyclic_size as u64 + span as u64) < u32::MAX as u64 }
 
-    /// Search from the next position up to `to` on `helpers` threads of
-    /// their own, and run `parse` here with what they find.
-    ///
-    /// What matches at a position, and what taking it in does to the
-    /// tables, does not depend on what the parser makes of it, so the
-    /// search can run ahead of the parser. And the chain or tree behind one
-    /// slot of the four-byte table has nothing to do with the one behind
-    /// another, so the slots can be shared out: each helper goes over every
-    /// position, keeps a copy of the two short tables, which every position
-    /// writes to, and searches where the four-byte hash falls to it. A
-    /// position's matches are then exactly those one finder would report,
-    /// and the tables end as it would leave them.
-    ///
-    /// `parse` has to take in every position up to `to`, as it would with
-    /// the finder itself, unless `stop` is raised: then the helpers leave
-    /// off, `parse` may too, and the call ends in [`Error::Cancelled`] with
-    /// the tables in no state to be used again.
     pub(crate) fn ahead<R>(&mut self, data: &[u8], base: usize, to: usize, helpers: usize, stop: Option<&AtomicBool>, parse: impl FnOnce(&mut Ahead) -> R) -> Result<R> {
         let from = self.next;
         let span = to - from;
@@ -383,8 +311,6 @@ impl Finder {
             let result = parse(&mut ahead);
             let (reached, lost) = (ahead.next, ahead.lost);
 
-            // With the parser gone no helper is kept waiting, and each
-            // goes on to the end of the span.
             drop(ahead);
             let panicked = workers.into_iter().map(|worker| worker.join().is_err()).fold(false, |any, one| any | one);
             (result, reached, lost || panicked)
@@ -407,17 +333,8 @@ impl Finder {
     }
 }
 
-/// The table of links as threads that each write only their own entries
-/// may share it.
-fn shared(son: &mut [u32]) -> &[AtomicU32] {
-    // SAFETY: an AtomicU32 has the size, alignment and bit patterns of a
-    // u32, and the exclusive borrow this is made from means nothing else
-    // reads or writes the table for as long as the shared one lives.
-    unsafe { &*(son as *mut [u32] as *const [AtomicU32]) }
-}
+fn shared(son: &mut [u32]) -> &[AtomicU32] { unsafe { &*(son as *mut [u32] as *const [AtomicU32]) } }
 
-/// What a finder is asked to do at each position, the same for all of
-/// them.
 #[derive(Clone, Copy)]
 struct Search {
     tree: bool,
@@ -427,9 +344,6 @@ struct Search {
     ring: u32,
 }
 
-/// Where the chain keeps each position's forerunner, or the tree its two
-/// children. One finder has the table to itself; several working ahead of
-/// the parser share it, each writing only the entries of its own trees.
 trait Sons {
     fn at(&self, index: usize) -> u32;
     fn put(&mut self, index: usize, value: u32);
@@ -453,8 +367,6 @@ impl Sons for SharedSons<'_> {
     fn put(&mut self, index: usize, value: u32) { self.0[index].store(value, Ordering::Relaxed); }
 }
 
-/// The three hashes of the four bytes at `cur`, each an index into its own
-/// table.
 #[inline(always)]
 fn hashes(hash_mask: u32, data: &[u8], cur: usize) -> (usize, usize, usize) {
     let quad = &data[cur..cur + 4];
@@ -465,11 +377,6 @@ fn hashes(hash_mask: u32, data: &[u8], cur: usize) -> (usize, usize, usize) {
     (two as usize, three as usize, four as usize)
 }
 
-/// The matches at `cur`, given what the three tables held for it: the
-/// distances `delta2` and `delta3` to the last position with the same two
-/// and three bytes, and `cur_match`, the last with the same four. The
-/// position is taken into the chain or the tree on the way. Returns the
-/// length of the longest match, followed past the search's "nice" length.
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
 fn matches_at<S: Sons + ?Sized>(search: Search, son: &mut S, cyclic_pos: u32, data: &[u8], cur: usize, avail: usize, len_limit: usize, pos: u32, mut delta2: u32, delta3: u32, cur_match: u32, matches: &mut Matches) -> u32 {
@@ -525,7 +432,6 @@ fn matches_at<S: Sons + ?Sized>(search: Search, son: &mut S, cyclic_pos: u32, da
     longest as u32
 }
 
-/// Where a walk down a chain or a tree starts from and how far it goes.
 #[derive(Clone, Copy)]
 struct Walk {
     cyclic_pos: u32,
@@ -565,9 +471,6 @@ fn chain_find<S: Sons + ?Sized>(son: &mut S, walk: Walk, data: &[u8], cur: usize
     }
 }
 
-/// Walk down the tree from its root, splitting it into what sorts below
-/// the bytes at `cur` and what sorts above, which become the new root's
-/// two children, and reporting every match longer than the last.
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 fn tree_find<S: Sons + ?Sized>(son: &mut S, walk: Walk, data: &[u8], cur: usize, len_limit: usize, mut cur_match: u32, pos: u32, matches: &mut Matches, mut len_best: usize) {
@@ -620,7 +523,6 @@ fn tree_find<S: Sons + ?Sized>(son: &mut S, walk: Walk, data: &[u8], cur: usize,
     }
 }
 
-/// [`tree_find`] without the reporting.
 fn tree_insert<S: Sons + ?Sized>(son: &mut S, walk: Walk, data: &[u8], cur: usize, len_limit: usize, mut cur_match: u32, pos: u32) {
     let Walk { cyclic_pos, cyclic_size, ring, mut depth } = walk;
     let ahead = &data[cur..cur + len_limit];
@@ -667,35 +569,17 @@ fn tree_insert<S: Sons + ?Sized>(son: &mut S, walk: Walk, data: &[u8], cur: usiz
     }
 }
 
-/// How many positions a helper searches before it hands the parser what it
-/// found. Long enough that the handing over costs nothing, short enough
-/// that the parser is never kept waiting for long.
 const BATCH: usize = 1 << 13;
 
-/// How many batches a helper may have waiting for the parser.
 const BATCHES_AHEAD: usize = 4;
 
-/// The most positions one helper can be ahead of another. The parser takes
-/// a batch from every helper before it reads any of it, so the slowest has
-/// finished the batch the parser is in, and the fastest has at most
-/// [`BATCHES_AHEAD`] waiting and one more in hand.
 const MARGIN: usize = (BATCHES_AHEAD + 2) * BATCH;
 
-/// Which helper has the four-byte table's slot `four`, and with it every
-/// position that hashes there and the tree or chain they form. The slots
-/// are shared out in runs, so that each helper has a stretch of the table
-/// to itself.
 #[inline(always)]
 fn owner(four: usize, helpers: usize, bits: u32) -> usize { ((four as u64 * helpers as u64) >> bits) as usize }
 
-/// The first slot of the four-byte table that helper `lane` has.
-fn first_slot(lane: usize, helpers: usize, bits: u32) -> usize { (((lane as u64) << bits).div_ceil(helpers as u64)) as usize }
+fn first_slot(lane: usize, helpers: usize, bits: u32) -> usize { ((lane as u64) << bits).div_ceil(helpers as u64) as usize }
 
-/// One helper: go over every position of the span, keep the short tables
-/// up to date, and search at the positions whose four-byte hash is this
-/// helper's. What it finds goes to the parser a batch at a time, one word
-/// for the count of matches and the longest length, then each match's
-/// length and distance.
 #[allow(clippy::too_many_arguments)]
 fn help(search: Search, lane: usize, helpers: usize, hash_mask: u32, data: &[u8], base: usize, span: std::ops::Range<usize>, mut pos: u32, mut cyclic_pos: u32, short: &mut [u32], main: &mut [u32], son: &[AtomicU32], found: mpsc::SyncSender<Vec<u32>>, spare: mpsc::Receiver<Vec<u32>>, stop: Option<&AtomicBool>) {
     let bits = (hash_mask + 1).trailing_zeros();
@@ -705,8 +589,6 @@ fn help(search: Search, lane: usize, helpers: usize, hash_mask: u32, data: &[u8]
     let mut at = span.start;
 
     while at < span.end {
-        // Called off, the tables are not going to be used again, so there
-        // is no end of the span to reach.
         if stop.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
             return;
         }
@@ -750,14 +632,11 @@ fn help(search: Search, lane: usize, helpers: usize, hash_mask: u32, data: &[u8]
             pos += 1;
         }
 
-        // The tables have to reach the end of the span whether or not
-        // anyone is still listening.
         let _ = found.send(batch);
         at = end;
     }
 }
 
-/// One helper's findings as the parser reads them.
 struct Lane {
     found: mpsc::Receiver<Vec<u32>>,
     spare: mpsc::Sender<Vec<u32>>,
@@ -765,11 +644,8 @@ struct Lane {
     at: usize,
 }
 
-/// The matches that helpers find ahead of the parser, read in the order
-/// of the positions.
 pub(crate) struct Ahead {
     lanes: Vec<Lane>,
-    /// Where the batch after the one in hand begins.
     boundary: usize,
     next: usize,
     hash_mask: u32,
@@ -779,8 +655,6 @@ pub(crate) struct Ahead {
 }
 
 impl Ahead {
-    /// Step over the next position, copying its matches into `matches` if
-    /// they are wanted. Returns the longest length.
     #[inline(always)]
     fn take(&mut self, data: &[u8], base: usize, matches: Option<&mut Matches>) -> u32 {
         let position = self.next;
@@ -814,9 +688,6 @@ impl Ahead {
 }
 
 impl Ahead {
-    /// Take the next batch from every helper, waiting for each to finish
-    /// it. No helper is then behind the batch the parser reads, which is
-    /// what [`MARGIN`] counts on.
     #[cold]
     fn next_batch(&mut self) {
         self.boundary += BATCH;
@@ -834,16 +705,11 @@ impl Ahead {
     }
 }
 
-/// Where the encoder gets its matches: a finder it drives itself, or
-/// helpers that have been over the same positions before it.
 pub(crate) trait Matcher {
-    /// The position taken in next.
     fn position(&self) -> usize;
 
-    /// Find the matches at the next position and take it in.
     fn find(&mut self, data: &[u8], base: usize, matches: &mut Matches) -> u32;
 
-    /// Take in `count` positions without reporting what matches there.
     fn skip(&mut self, data: &[u8], base: usize, count: usize);
 }
 
@@ -876,13 +742,9 @@ impl Matcher for Ahead {
     }
 }
 
-/// Ask for the memory around `slot` ahead of its use.
 #[inline(always)]
 fn prefetch<T>(slot: &T) {
     #[cfg(target_arch = "x86_64")]
-    // SAFETY: the instruction is part of SSE, which every x86_64 processor
-    // has, and it reads nothing: it only hints at an address, here that of
-    // a live reference.
     unsafe {
         core::arch::x86_64::_mm_prefetch::<{ core::arch::x86_64::_MM_HINT_T0 }>((slot as *const T).cast())
     };
@@ -890,13 +752,9 @@ fn prefetch<T>(slot: &T) {
     let _ = slot;
 }
 
-/// Where position `pos - delta` keeps its entry in `son`, which has room
-/// for `ring` positions.
 #[inline(always)]
-fn slot(cyclic_pos: u32, ring: u32, delta: u32) -> usize { (cyclic_pos.wrapping_sub(delta).wrapping_add(if delta > cyclic_pos { ring } else { 0 })) as usize }
+fn slot(cyclic_pos: u32, ring: u32, delta: u32) -> usize { cyclic_pos.wrapping_sub(delta).wrapping_add(if delta > cyclic_pos { ring } else { 0 }) as usize }
 
-/// How far two equally long stretches agree, given that the first `len`
-/// bytes do.
 #[inline(always)]
 fn agreement(left: &[u8], right: &[u8], mut len: usize) -> usize {
     let limit = left.len().min(right.len());

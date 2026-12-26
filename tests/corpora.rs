@@ -74,7 +74,7 @@ fn every_shape_survives_every_7z_coder_encryption_and_volumes() {
         let dir = TempDir::new(&format!("corpus-7z-{}", shape.name));
         let root = write_shape(&dir, "input", &shape);
 
-        let variants: [(&str, Option<Method>, bool, bool); 6] = [("lzma2", None, false, false), ("copy", Some(Method::Store), false, false), ("deflate", Some(Method::Deflate), false, false), ("bzip2", Some(Method::Bzip2), false, false), ("encrypted", None, true, false), ("volumes", None, false, true)];
+        let variants: [(&str, Option<Method>, bool, bool); 7] = [("lzma2", None, false, false), ("copy", Some(Method::Store), false, false), ("deflate", Some(Method::Deflate), false, false), ("bzip2", Some(Method::Bzip2), false, false), ("ppmd", Some(Method::Ppmd), false, false), ("encrypted", None, true, false), ("volumes", None, false, true)];
 
         for (variant, method, encrypted, volumes) in variants {
             let label = format!("{} as 7z {variant}", shape.name);
@@ -117,7 +117,7 @@ fn seven_zip_reads_every_shape_we_write() {
         let dir = TempDir::new(&format!("corpus-to-7z-{}", shape.name));
         let root = write_shape(&dir, "input", &shape);
 
-        for (variant, method) in [("lzma2", None), ("bzip2", Some(Method::Bzip2)), ("copy", Some(Method::Store))] {
+        for (variant, method) in [("lzma2", None), ("bzip2", Some(Method::Bzip2)), ("copy", Some(Method::Store)), ("ppmd", Some(Method::Ppmd))] {
             let name = format!("{variant}.7z");
             let mut writer = Archive::new(dir.join(&name));
             if let Some(method) = method {

@@ -1,10 +1,9 @@
-use std::io::Read;
+use std::io::{Read, Write};
 
 use crate::utils::error::{Error, Result};
 
 const TOP: u32 = 1 << 24;
 
-/// How many packed bytes are read at once.
 const HELD: usize = 16 * 1024;
 
 pub(crate) const BIN_SHIFT: u32 = 14;
@@ -35,15 +34,8 @@ impl<R: Read> RangeDecoder<R> {
 
     pub(crate) fn ran_dry(&self) -> bool { self.exhausted }
 
-    /// The read error that ended the input, if one did. Without this a
-    /// failing disk reads as a corrupt archive.
     pub(crate) fn take_failure(&mut self) -> Option<std::io::Error> { self.failure.take() }
 
-    /// Whether every byte of the input has been used.
-    ///
-    /// A coder that stops with packed bytes still unread was not given the
-    /// stream it was written for. Finding out takes one more read, so this
-    /// is for the end of decoding only.
     pub(crate) fn at_end(&mut self) -> std::io::Result<bool> {
         if self.next < self.held.len() {
             return Ok(false);
@@ -62,9 +54,6 @@ impl<R: Read> RangeDecoder<R> {
         }
     }
 
-    /// The next packed byte, or zero once there are no more. The coder is
-    /// fed a byte at a time, so the bytes are read a block at a time and
-    /// handed out from here.
     #[inline]
     fn byte(&mut self) -> u8 {
         if let Some(&byte) = self.held.get(self.next) {
@@ -139,4 +128,71 @@ impl<R: Read> RangeDecoder<R> {
         self.normalize();
         bit
     }
+}
+
+pub(crate) struct RangeEncoder<W> {
+    inner: W,
+    low: u64,
+    range: u32,
+    cache: u8,
+    cache_size: u64,
+}
+
+impl<W: Write> RangeEncoder<W> {
+    pub(crate) fn new(inner: W) -> Self { RangeEncoder { inner, low: 0, range: u32::MAX, cache: 0, cache_size: 1 } }
+
+    fn shift_low(&mut self) -> std::io::Result<()> {
+        if (self.low as u32) < 0xFF00_0000 || (self.low >> 32) != 0 {
+            let carry = (self.low >> 32) as u8;
+            let mut byte = self.cache;
+            loop {
+                self.inner.write_all(&[byte.wrapping_add(carry)])?;
+                byte = 0xFF;
+                self.cache_size -= 1;
+                if self.cache_size == 0 {
+                    break;
+                }
+            }
+            self.cache = (self.low >> 24) as u8;
+        }
+        self.cache_size += 1;
+        self.low = (self.low as u32).wrapping_shl(8) as u64;
+        Ok(())
+    }
+
+    fn normalize(&mut self) -> std::io::Result<()> {
+        while self.range < TOP {
+            self.range <<= 8;
+            self.shift_low()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn encode(&mut self, start: u32, size: u32, total: u32) -> std::io::Result<()> {
+        self.range /= total;
+        self.low += start as u64 * self.range as u64;
+        self.range = self.range.wrapping_mul(size);
+        self.normalize()
+    }
+
+    pub(crate) fn encode_bit_0(&mut self, size0: u32) -> std::io::Result<()> {
+        self.range = (self.range >> BIN_SHIFT).wrapping_mul(size0);
+        self.normalize()
+    }
+
+    pub(crate) fn encode_bit_1(&mut self, size0: u32) -> std::io::Result<()> {
+        let bound = (self.range >> BIN_SHIFT).wrapping_mul(size0);
+        self.low += bound as u64;
+        self.range -= bound;
+        self.normalize()
+    }
+
+    pub(crate) fn finish(&mut self) -> std::io::Result<()> {
+        for _ in 0..5 {
+            self.shift_low()?;
+        }
+        self.inner.flush()
+    }
+
+    pub(crate) fn into_inner(self) -> W { self.inner }
 }
