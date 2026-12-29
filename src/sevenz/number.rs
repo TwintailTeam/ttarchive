@@ -1,7 +1,7 @@
 use crate::utils::bytes::Cursor;
 use crate::utils::error::{Error, Result};
 
-pub const MAX_COUNT: u64 = 1 << 28;
+const MAX_COUNT: u64 = 1 << 28;
 
 pub fn number(cursor: &mut Cursor<'_>, what: &str) -> Result<u64> {
     let first = cursor.u8(what)?;

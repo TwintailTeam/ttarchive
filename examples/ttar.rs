@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use ttarchive::codecs::{Level, Method};
 use ttarchive::utils::datetime::civil_from_unix;
-use ttarchive::{Archive, ArchiveType, CreateOptions, EncryptionMethod, Entry, ExtractOptions, NamePolicy, Operation, Overwrite, Ownership, ProgressUpdate, UnsafeEntries};
+use ttarchive::{Archive, ArchiveType, CreateOptions, EncryptionMethod, Entry, ExtractOptions, Filter, NamePolicy, Operation, Overwrite, Ownership, ProgressUpdate, UnsafeEntries};
 
 const USAGE: &str = "\
 usage: ttar create  <archive> [inputs...] [options]
@@ -15,8 +15,8 @@ usage: ttar create  <archive> [inputs...] [options]
   extract with no dest unpacks into a directory named after the archive.
 
 any command:
-  --type <ext>              zip, tar, tar.gz, tar.bz2, tar.xz, tar.zst, tar.lzma,
-                            tar.Z, tar.lz or 7z; otherwise guessed from the name
+  --type <ext>              zip, tar, tar.gz, tar.bz2, tar.xz, tar.zst, tar.lz4,
+                            tar.lzma, tar.Z, tar.lz or 7z; otherwise guessed from the name
   --threads <n>             worker threads, every core by default
   --password <text>         password to encrypt with, or to decrypt
   --progress                report progress on stderr while working
@@ -25,7 +25,10 @@ any command:
 
 create:
   --level <level>            store, fast, default or best
-  --method <method>          store, deflate, bzip2 or ppmd (per entry; zip and 7z)
+  --method <method>          store, deflate, deflate64, bzip2, lzma or ppmd (zip and 7z),
+                             or xz or zstd (zip only)
+  --filter <filter>          x86, arm, armthumb, arm64, powerpc, ia64, sparc, riscv or
+                             delta:<distance>, applied before compressing (7z only)
   --encryption <scheme>      aes256, aes192, aes128 or zipcrypto
   --sparse                   store runs of zeros as holes (tar only)
   --volume-size <bytes>      split into volumes of at most this size
@@ -50,7 +53,7 @@ list:
   --long                     show permissions, owner, time and method
 ";
 
-const VALUED: &[&str] = &["--type", "--threads", "--password", "--level", "--method", "--encryption", "--volume-size", "--comment", "--overwrite", "--strip-components", "--select", "--name-policy", "--owner"];
+const VALUED: &[&str] = &["--type", "--threads", "--password", "--level", "--method", "--filter", "--encryption", "--volume-size", "--comment", "--overwrite", "--strip-components", "--select", "--name-policy", "--owner"];
 
 const SWITCHES: &[&str] = &["--sparse", "--no-recursive", "--follow-symlinks", "--skip-unsafe", "--strip-root", "--no-symlinks", "--no-permissions", "--no-timestamps", "--long", "--progress", "--quiet", "--help", "--version"];
 
@@ -191,7 +194,11 @@ fn create_options(args: &Args) -> Result<CreateOptions, Failure> {
     if let Some(level) = args.choice("--level", &[("store", Level::None), ("none", Level::None), ("fast", Level::Fast), ("default", Level::Default), ("best", Level::Best)])? {
         options.level = level;
     }
-    options.method = args.choice("--method", &[("store", Method::Store), ("deflate", Method::Deflate), ("bzip2", Method::Bzip2), ("bz2", Method::Bzip2), ("ppmd", Method::Ppmd)])?;
+    options.method = args.choice("--method", &[("store", Method::Store), ("deflate", Method::Deflate), ("bzip2", Method::Bzip2), ("bz2", Method::Bzip2), ("ppmd", Method::Ppmd), ("deflate64", Method::Deflate64), ("lzma", Method::Lzma), ("xz", Method::Xz), ("zstd", Method::Zstd)])?;
+    options.filter = match args.value("--filter").and_then(|text| text.strip_prefix("delta:")) {
+        Some(distance) => Some(Filter::Delta(distance.parse().map_err(|_| format!("--filter delta:<distance> expects a number, not {distance:?}"))?)),
+        None => args.choice("--filter", &[("x86", Filter::X86), ("arm", Filter::Arm), ("armthumb", Filter::ArmThumb), ("arm64", Filter::Arm64), ("powerpc", Filter::PowerPc), ("ia64", Filter::Ia64), ("sparc", Filter::Sparc), ("riscv", Filter::RiscV)])?,
+    };
     if let Some(scheme) = args.choice("--encryption", &[("aes256", EncryptionMethod::Aes256), ("aes192", EncryptionMethod::Aes192), ("aes128", EncryptionMethod::Aes128), ("zipcrypto", EncryptionMethod::ZipCrypto)])? {
         options.encryption = scheme;
     }

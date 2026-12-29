@@ -10,7 +10,7 @@ const LEN_TO_POS_STATES: usize = 4;
 const ALIGN_BITS: u32 = 4;
 const END_POS_MODEL_INDEX: u32 = 14;
 const FULL_DISTANCES: u32 = 1 << (END_POS_MODEL_INDEX >> 1);
-pub const MATCH_MIN_LEN: u32 = 2;
+pub(crate) const MATCH_MIN_LEN: u32 = 2;
 const END_MARKER: u32 = u32::MAX;
 
 const OUT_CHUNK: usize = 64 * 1024;
@@ -37,7 +37,7 @@ impl Properties {
         Ok(Properties { lc, lp, pb, dict_size: dict_size.max(1 << 12) })
     }
 
-    pub fn from_bytes(bytes: [u8; 5]) -> Result<Self> {
+    pub(crate) fn from_bytes(bytes: [u8; 5]) -> Result<Self> {
         let dict = u32::from_le_bytes([bytes[1], bytes[2], bytes[3], bytes[4]]);
         Properties::from_byte(bytes[0], dict)
     }
@@ -97,7 +97,7 @@ fn unclean_start() -> Error { Error::malformed("lzma stream does not open with t
 #[cold]
 fn past_dictionary(distance: u32, dictionary: u32) -> Error { Error::malformed(format!("lzma match distance {distance} exceeds the declared {dictionary} byte dictionary")) }
 
-pub struct LzmaCore {
+pub(crate) struct LzmaCore {
     props: Properties,
     model: Model,
     state: usize,

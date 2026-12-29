@@ -1,10 +1,13 @@
 use std::fs::{self, File};
 use std::io::{BufWriter, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
-use crate::codecs::{Level, Method};
+use crate::codecs::deflate::{self, Variant};
+use crate::codecs::{Level, Method, lzma, xz, zstd};
 use crate::pipeline::output::{Landing, Own};
-use crate::pipeline::{CreateOptions, CreateSummary, MEMORY_BUDGET, Stopper, pool, thread_count};
+use crate::pipeline::{CreateOptions, CreateSummary, MEMORY_BUDGET, Stopper, lzma2_workers, packing_workers, pool, thread_count};
 use crate::platform::{EntryKind, EntryMeta, policy, sys};
 use crate::utils::crc32::Crc32;
 use crate::utils::error::{Error, Result, Unsupported};
@@ -48,13 +51,18 @@ pub(crate) fn create<I: IntoIterator<Item = P>, P: AsRef<Path>>(archive: &Path, 
         return Err(Error::Unsupported(Unsupported::Other("storing holes in a ZIP entry, which the format has no way to record")));
     }
 
+    if options.filter.is_some() {
+        return Err(Error::Unsupported(Unsupported::Other("filtering a ZIP entry; only a 7z can record a filter")));
+    }
+
     let method = chosen_method(options);
     if !method.can_encode() {
         return Err(Error::Unsupported(Unsupported::CompressionMethod(method.code())));
     }
 
     let stopper = Stopper::of(options);
-    let batch_threads = thread_count(options.threads, file_indices.len());
+    let largest = file_indices.iter().map(|&index| sources[index].size).max().unwrap_or(0);
+    let batch_threads = packing_workers(thread_count(options.threads, file_indices.len()), entry_memory(method, options.level, largest as usize));
     let mut compressed = Batch::new(&sources, &file_indices, method, options.level, batch_threads, reporter, &stopper);
 
     let large = Streaming { method, level: options.level, threads: thread_count(options.threads, usize::MAX) };
@@ -107,7 +115,21 @@ struct Chunk {
 
 type Slot = std::sync::Mutex<Option<Chunk>>;
 
-const WINDOW: usize = 32 * 1024;
+fn variant_of(method: Method) -> Option<Variant> {
+    match method {
+        Method::Deflate => Some(Variant::Deflate),
+        Method::Deflate64 => Some(Variant::Deflate64),
+        _ => None,
+    }
+}
+
+fn entry_memory(method: Method, level: Level, largest: usize) -> u64 {
+    match method {
+        Method::Lzma | Method::Xz => (2 * largest + lzma::encode::encoder_memory(largest, level)) as u64,
+        Method::Zstd => 64 << 20,
+        _ => 0,
+    }
+}
 
 fn chosen_method(options: &CreateOptions) -> Method {
     match options.method {
@@ -121,6 +143,7 @@ fn configure<S: Sink>(writer: &mut ZipWriter<S>, options: &CreateOptions) {
     writer.set_level(options.level);
     writer.set_method(options.method);
     writer.set_threads(thread_count(options.threads, usize::MAX));
+    writer.set_cancel(options.cancel.clone());
     if !options.comment.is_empty() {
         writer.set_comment(options.comment.clone());
     }
@@ -156,10 +179,13 @@ fn write_entries<S: Sink>(writer: &mut ZipWriter<S>, sources: &[Source], compres
                     let prepared = compressed.take()?;
                     summary.bytes += prepared.uncompressed_size;
                     writer.add_prepared(prepared)?;
-                } else if matches!(method, Method::Store | Method::Deflate) {
+                } else if method == Method::Store || variant_of(method).is_some() {
                     write_large_entry(writer, source, large, reporter, stopper)?;
                     summary.bytes += source.size;
                 } else {
+                    if method == Method::Xz {
+                        writer.set_threads(lzma2_workers(large.threads, large.level, crate::utils::io::at_most(usize::MAX, source.size), source.size));
+                    }
                     let mut file = stopper.watch(File::open(&source.path)?);
                     writer.add_file(&source.name, &source.meta, &mut file, source.size)?;
                     reporter.add_bytes(source.size);
@@ -178,6 +204,8 @@ fn write_entries<S: Sink>(writer: &mut ZipWriter<S>, sources: &[Source], compres
 
 fn write_large_entry<S: Sink>(writer: &mut ZipWriter<S>, source: &Source, large: &Streaming, reporter: &Reporter, stopper: &Stopper) -> Result<()> {
     let Streaming { method, level, threads } = *large;
+    let variant = variant_of(method);
+    let window = variant.map_or(0, Variant::window);
     let path = source.path.clone();
     let total = source.size;
     let chunk_count = total.div_ceil(PARALLEL_CHUNK).max(1) as usize;
@@ -193,7 +221,7 @@ fn write_large_entry<S: Sink>(writer: &mut ZipWriter<S>, source: &Source, large:
             let wave = (chunk_count - next_chunk).min(workers);
             let slots: Vec<Slot> = (0..wave).map(|_| std::sync::Mutex::new(None)).collect();
 
-            let open = || Ok((File::open(&path)?, vec![0u8; WINDOW + PARALLEL_CHUNK as usize]));
+            let open = || Ok((File::open(&path)?, vec![0u8; window + PARALLEL_CHUNK as usize]));
 
             pool::for_each(wave, workers, open, |(file, buffer), slot| {
                 stopper.check()?;
@@ -201,18 +229,18 @@ fn write_large_entry<S: Sink>(writer: &mut ZipWriter<S>, source: &Source, large:
                 let offset = index as u64 * PARALLEL_CHUNK;
                 let len = PARALLEL_CHUNK.min(total - offset) as usize;
 
-                let history = if method == Method::Store { 0 } else { offset.min(WINDOW as u64) as usize };
+                let history = offset.min(window as u64) as usize;
                 file.seek(SeekFrom::Start(offset - history as u64))?;
                 file.read_exact(&mut buffer[..history + len])?;
                 let (behind, data) = buffer[..history + len].split_at(history);
 
                 let crc = crate::utils::crc32::checksum(data);
                 let is_final = index + 1 == chunk_count;
-                let packed = match method {
-                    Method::Store => data.to_vec(),
-                    _ => crate::codecs::deflate::compress_chunk_after(&buffer[..history + len], history, level, is_final),
+                let packed = match variant {
+                    None => data.to_vec(),
+                    Some(variant) => deflate::compress_chunk_variant(&buffer[..history + len], history, level, is_final, variant),
                 };
-                let tail = if method == Method::Store { &[][..] } else { &data[len.saturating_sub(WINDOW)..] };
+                let tail = &data[len.saturating_sub(window)..];
 
                 reporter.add_bytes(len as u64);
                 *slots[slot].lock().unwrap_or_else(|p| p.into_inner()) = Some(Chunk { packed, crc, len: len as u64, behind: crate::utils::crc32::checksum(behind), tail: crate::utils::crc32::checksum(tail) });
@@ -305,7 +333,7 @@ impl<'a> Batch<'a> {
                 c.finish()
             };
 
-            let (method, data) = compress_best(scratch, method, level)?;
+            let (method, data) = compress_best(scratch, method, level, stopper.flag())?;
 
             *slots[slot].lock().unwrap_or_else(|p| p.into_inner()) = Some(PreparedEntry { name: source.name.clone(), meta: source.meta.clone(), method, data, crc32: crc, uncompressed_size: scratch.len() as u64 });
             Ok(())
@@ -321,7 +349,7 @@ impl<'a> Batch<'a> {
     }
 }
 
-fn compress_best(data: &[u8], method: Method, level: Level) -> Result<(Method, Vec<u8>)> {
+fn compress_best(data: &[u8], method: Method, level: Level, cancel: Option<Arc<AtomicBool>>) -> Result<(Method, Vec<u8>)> {
     if method == Method::Store || data.is_empty() {
         return Ok((Method::Store, data.to_vec()));
     }
@@ -333,7 +361,16 @@ fn compress_best(data: &[u8], method: Method, level: Level) -> Result<(Method, V
             let memory_mb = crate::codecs::ppmd::fit_model(memory_mb << 20, 1 << 20, data.len() as u64) >> 20;
             crate::codecs::ppmd::i::compress(data, order, memory_mb, restore)?
         }
-        _ => crate::codecs::deflate::compress(data, level),
+        Method::Deflate => deflate::compress(data, level),
+        Method::Deflate64 => deflate::compress_variant(data, level, Variant::Deflate64),
+        Method::Xz => xz::encode::compress_at_unless(data, level.search_depth(), level, &cancel.unwrap_or_default())?,
+        Method::Zstd => zstd::encode::compress_at_unless(data, true, level.zstd_search_depth(), &cancel.unwrap_or_default())?,
+        Method::Lzma => {
+            let mut writer = lzma::writer(Vec::with_capacity(data.len() / 3 + 64), level, data.len(), 1, cancel)?;
+            writer.push(data)?;
+            writer.finish()?
+        }
+        Method::Store | Method::Shrink | Method::Reduce(_) | Method::Implode => return Err(Error::Unsupported(Unsupported::CompressionMethod(method.code()))),
     };
 
     if packed.len() < data.len() { Ok((method, packed)) } else { Ok((Method::Store, data.to_vec())) }

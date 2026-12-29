@@ -7,9 +7,9 @@ use std::process::Command;
 use common::{TempDir, compressible, have, pseudo_random, skip};
 use ttarchive::{Archive, ArchiveType};
 
-const WRITABLE: [(ArchiveType, &str); 7] = [(ArchiveType::Tar, "w.tar"), (ArchiveType::TarGz, "w.tar.gz"), (ArchiveType::TarBz2, "w.tar.bz2"), (ArchiveType::TarXz, "w.tar.xz"), (ArchiveType::TarZst, "w.tar.zst"), (ArchiveType::TarLzma, "w.tar.lzma"), (ArchiveType::TarLz, "w.tar.lz")];
+const WRITABLE: [(ArchiveType, &str); 8] = [(ArchiveType::Tar, "w.tar"), (ArchiveType::TarGz, "w.tar.gz"), (ArchiveType::TarBz2, "w.tar.bz2"), (ArchiveType::TarXz, "w.tar.xz"), (ArchiveType::TarZst, "w.tar.zst"), (ArchiveType::TarLz4, "w.tar.lz4"), (ArchiveType::TarLzma, "w.tar.lzma"), (ArchiveType::TarLz, "w.tar.lz")];
 
-fn without_lzip() -> impl Iterator<Item = (ArchiveType, &'static str)> { WRITABLE.into_iter().filter(|(kind, _)| *kind != ArchiveType::TarLz) }
+fn known_to_7zip() -> impl Iterator<Item = (ArchiveType, &'static str)> { WRITABLE.into_iter().filter(|(kind, _)| !matches!(kind, ArchiveType::TarLz | ArchiveType::TarLz4)) }
 
 fn run(dir: &Path, program: &str, args: &[&str]) -> (bool, String) {
     let output = Command::new(common::resolve(program)).args(args).current_dir(dir).output().unwrap_or_else(|e| panic!("failed to run {program}: {e}"));
@@ -110,15 +110,24 @@ fn gnu_tar_extracts_every_wrapper_we_write_byte_for_byte() {
     let expected = snapshot(&src);
 
     for (kind, name) in WRITABLE {
-        if kind == ArchiveType::TarLz && !have("lzip") {
-            skip("lzip");
+        let needed = match kind {
+            ArchiveType::TarLz => Some("lzip"),
+            ArchiveType::TarLz4 => Some("lz4"),
+            _ => None,
+        };
+        if let Some(tool) = needed.filter(|tool| !have(tool)) {
+            skip(tool);
             continue;
         }
         Archive::new(dir.join(name)).set_type(kind).create_from([&src]).unwrap_or_else(|e| panic!("{name}: {e}"));
 
         let dest = dir.join(format!("{name}-out"));
         std::fs::create_dir_all(&dest).unwrap();
-        must_run(dir.path(), "tar", &["-xf", name, "-C", dest.to_str().unwrap()]);
+        let mut args = vec!["-xf", name, "-C", dest.to_str().unwrap()];
+        if kind == ArchiveType::TarLz4 {
+            args.insert(0, "--use-compress-program=lz4");
+        }
+        must_run(dir.path(), "tar", &args);
 
         assert_eq!(snapshot(&dest.join("src")), expected, "{name}: GNU tar produced different contents");
     }
@@ -134,7 +143,7 @@ fn we_extract_every_wrapper_bsdtar_writes() {
     let src = source(&dir);
     let expected = snapshot(&src);
 
-    let matrix: [(ArchiveType, &str, &str); 7] = [(ArchiveType::Tar, "b.tar", ""), (ArchiveType::TarGz, "b.tar.gz", "--gzip"), (ArchiveType::TarBz2, "b.tar.bz2", "--bzip2"), (ArchiveType::TarXz, "b.tar.xz", "--xz"), (ArchiveType::TarZst, "b.tar.zst", "--zstd"), (ArchiveType::TarLzma, "b.tar.lzma", "--lzma"), (ArchiveType::TarLz, "b.tar.lz", "--lzip")];
+    let matrix: [(ArchiveType, &str, &str); 8] = [(ArchiveType::Tar, "b.tar", ""), (ArchiveType::TarGz, "b.tar.gz", "--gzip"), (ArchiveType::TarBz2, "b.tar.bz2", "--bzip2"), (ArchiveType::TarXz, "b.tar.xz", "--xz"), (ArchiveType::TarZst, "b.tar.zst", "--zstd"), (ArchiveType::TarLz4, "b.tar.lz4", "--lz4"), (ArchiveType::TarLzma, "b.tar.lzma", "--lzma"), (ArchiveType::TarLz, "b.tar.lz", "--lzip")];
 
     for (kind, name, flag) in matrix {
         let mut args = vec!["-cf", name];
@@ -238,7 +247,7 @@ fn p7zip_accepts_every_wrapper_we_write() {
     let dir = TempDir::new("ti-7z-test");
     let src = source(&dir);
 
-    for (kind, name) in without_lzip() {
+    for (kind, name) in known_to_7zip() {
         Archive::new(dir.join(name)).set_type(kind).create_from([&src]).unwrap_or_else(|e| panic!("{name}: {e}"));
 
         let out = must_run(dir.path(), "7z", &["t", name]);
@@ -256,7 +265,7 @@ fn p7zip_extracts_our_tarballs_in_two_passes() {
     let src = source(&dir);
     let expected = snapshot(&src);
 
-    for (kind, name) in without_lzip() {
+    for (kind, name) in known_to_7zip() {
         Archive::new(dir.join(name)).set_type(kind).create_from([&src]).unwrap_or_else(|e| panic!("{name}: {e}"));
 
         let tar = if kind == ArchiveType::Tar {
@@ -319,7 +328,7 @@ fn a_stream_the_tools_wrote_in_several_members_is_read_whole() {
     std::fs::write(dir.join("p1"), &whole[..split]).unwrap();
     std::fs::write(dir.join("p2"), &whole[split..]).unwrap();
 
-    for (kind, tool, ext) in [(ArchiveType::TarGz, "gzip", "gz"), (ArchiveType::TarBz2, "bzip2", "bz2"), (ArchiveType::TarXz, "xz", "xz"), (ArchiveType::TarZst, "zstd", "zst")] {
+    for (kind, tool, ext) in [(ArchiveType::TarGz, "gzip", "gz"), (ArchiveType::TarBz2, "bzip2", "bz2"), (ArchiveType::TarXz, "xz", "xz"), (ArchiveType::TarZst, "zstd", "zst"), (ArchiveType::TarLz4, "lz4", "lz4")] {
         if !have(tool) {
             skip(tool);
             continue;

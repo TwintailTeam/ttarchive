@@ -20,7 +20,7 @@ pub struct TarWriter<W: Write> {
 impl<W: Write> TarWriter<W> {
     pub fn new(inner: W) -> Self { TarWriter { inner, written: 0, format: Format::Pax, head: Header::default() } }
 
-    pub fn with_format(inner: W, format: Format) -> Self { TarWriter { inner, written: 0, format, head: Header::default() } }
+    pub(crate) fn with_format(inner: W, format: Format) -> Self { TarWriter { inner, written: 0, format, head: Header::default() } }
 
     fn emit(&mut self, bytes: &[u8]) -> Result<()> {
         self.inner.write_all(bytes)?;
@@ -44,7 +44,7 @@ impl<W: Write> TarWriter<W> {
         self.pad_to_block(payload.len() as u64)
     }
 
-    pub fn start_entry(&mut self, name: &str, meta: &EntryMeta, size: u64, linkname: &str) -> Result<()> {
+    pub(crate) fn start_entry(&mut self, name: &str, meta: &EntryMeta, size: u64, linkname: &str) -> Result<()> {
         let kind = match meta.kind {
             EntryKind::Directory => Kind::Directory,
             EntryKind::Symlink => Kind::Symlink,
@@ -121,15 +121,7 @@ impl<W: Write> TarWriter<W> {
         }
     }
 
-    pub fn add_sparse(&mut self, name: &str, meta: &EntryMeta, data: &[u8]) -> Result<bool> {
-        if self.add_sparse_from(name, meta, &mut std::io::Cursor::new(data), data.len() as u64)? {
-            return Ok(true);
-        }
-        self.add_entry(name, meta, data, "")?;
-        Ok(false)
-    }
-
-    pub fn add_sparse_from<F: Read + Seek>(&mut self, name: &str, meta: &EntryMeta, file: &mut F, size: u64) -> Result<bool> {
+    pub(crate) fn add_sparse_from<F: Read + Seek>(&mut self, name: &str, meta: &EntryMeta, file: &mut F, size: u64) -> Result<bool> {
         let mut buffer = vec![0u8; crate::utils::io::COPY_BUF];
 
         file.seek(SeekFrom::Start(0))?;
@@ -202,7 +194,7 @@ impl<W: Write> TarWriter<W> {
 
     pub fn write_data(&mut self, data: &[u8]) -> Result<()> { self.emit(data) }
 
-    pub fn finish_entry(&mut self, size: u64) -> Result<()> { self.pad_to_block(size) }
+    pub(crate) fn finish_entry(&mut self, size: u64) -> Result<()> { self.pad_to_block(size) }
 
     pub fn add_entry(&mut self, name: &str, meta: &EntryMeta, data: &[u8], linkname: &str) -> Result<()> {
         self.start_entry(name, meta, data.len() as u64, linkname)?;

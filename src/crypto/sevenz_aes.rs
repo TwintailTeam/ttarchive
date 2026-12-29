@@ -5,11 +5,11 @@ use crate::crypto::aes::{BLOCK_SIZE, CbcDecrypt};
 use crate::crypto::sha256::Sha256;
 use crate::utils::error::{Error, Result, Unsupported};
 
-pub const MAX_FIELD: usize = 16;
+const MAX_FIELD: usize = 16;
 
 const CYCLES_LITERAL: u8 = 0x3F;
 
-pub const MAX_CYCLES: u8 = 24;
+const MAX_CYCLES: u8 = 24;
 
 const CHUNK: usize = 64 * 1024;
 
@@ -85,14 +85,6 @@ fn derive_key_into(password: &Password, salt: &[u8], cycles: u8, key: &mut [u8; 
     digest.wipe();
 }
 
-/// The keys one password has been stretched into, kept for as long as an
-/// archive is being read or written.
-///
-/// Stretching a password takes 2^19 rounds of SHA-256 by default, a tenth
-/// of a second or more, and depends only on the password, the salt and the
-/// round count. 7-Zip writes one salt for a whole archive, so every folder
-/// and the header share a key; deriving it once per folder instead costs
-/// that tenth of a second hundreds of times over.
 pub struct Keys {
     password: Password,
     derived: std::sync::Mutex<Vec<std::sync::Arc<Derived>>>,
@@ -106,11 +98,6 @@ struct Derived {
 
 type Key = crate::crypto::Secret<[u8; 32]>;
 
-/// A key held by [`Keys`], lent out without being copied.
-///
-/// The key stays in the one allocation it was derived into, which is wiped
-/// when the last holder lets go. Reading it through this handle leaves no
-/// copy of it on the stack for nobody to wipe.
 #[derive(Clone)]
 pub struct KeptKey(std::sync::Arc<Derived>);
 
@@ -139,10 +126,6 @@ impl Keys {
 
     pub fn password(&self) -> &Password { &self.password }
 
-    /// The key for these properties, derived the first time it is asked for.
-    ///
-    /// Threads asking for the same key wait for the one deriving it. Threads
-    /// asking for different keys do not wait for each other.
     pub fn key(&self, properties: &Properties) -> KeptKey {
         let entry = {
             let mut derived = self.derived.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -175,21 +158,12 @@ impl std::fmt::Debug for Keys {
 fn utf16le(password: &Password) -> Vec<u8> { String::from_utf8_lossy(password.as_bytes()).encode_utf16().flat_map(u16::to_le_bytes).collect() }
 
 impl Properties {
-    /// Properties with a fresh salt and IV from the system's generator.
-    ///
-    /// Fails if that generator cannot be read: a salt that is not random
-    /// would defeat the point of having one.
     pub fn generate(cycles: u8) -> Result<Self> {
         let mut salt = vec![0u8; 8];
         crate::crypto::random::try_fill(&mut salt)?;
         Properties::with_salt(cycles, salt)
     }
 
-    /// Properties with a salt already chosen and a fresh IV.
-    ///
-    /// One salt for a whole archive means one key for it, which is what
-    /// lets a reader derive that key once. The IV is what must differ from
-    /// folder to folder, and does.
     pub fn with_salt(cycles: u8, salt: Vec<u8>) -> Result<Self> {
         let mut iv = [0u8; BLOCK_SIZE];
         crate::crypto::random::try_fill(&mut iv[..8])?;
@@ -223,11 +197,6 @@ pub fn cbc_encrypt(plain: &[u8], key: &[u8], iv: [u8; BLOCK_SIZE]) -> Result<Vec
     Ok(out)
 }
 
-/// Decrypt AES-CBC, returning every byte the blocks hold.
-///
-/// Nothing is stripped. 7z pads the last block with zeros and records the real
-/// size elsewhere, so the caller applies it. Use [`cbc_decrypt_pkcs7`] for data
-/// that carries PKCS#7 padding.
 pub fn cbc_decrypt(data: &[u8], key: &[u8], iv: [u8; BLOCK_SIZE]) -> Result<Vec<u8>> {
     if !data.len().is_multiple_of(BLOCK_SIZE) {
         return Err(Error::malformed(format!("AES-CBC was handed {} bytes, which is not whole blocks", data.len())));
@@ -239,10 +208,6 @@ pub fn cbc_decrypt(data: &[u8], key: &[u8], iv: [u8; BLOCK_SIZE]) -> Result<Vec<
     Ok(out)
 }
 
-/// Decrypt AES-CBC and remove the PKCS#7 padding its last block carries.
-///
-/// Fails when the padding byte is zero, longer than a block, or not repeated as
-/// many times as it claims, which is the usual sign of a wrong key.
 pub fn cbc_decrypt_pkcs7(data: &[u8], key: &[u8], iv: [u8; BLOCK_SIZE]) -> Result<Vec<u8>> {
     let mut plain = cbc_decrypt(data, key, iv)?;
 
@@ -258,10 +223,6 @@ pub fn cbc_decrypt_pkcs7(data: &[u8], key: &[u8], iv: [u8; BLOCK_SIZE]) -> Resul
     Ok(plain)
 }
 
-/// Encrypt AES-CBC with PKCS#7 padding, which [`cbc_decrypt_pkcs7`] undoes.
-///
-/// As the scheme requires, a whole block of padding is added when the input
-/// already fills its last block.
 pub fn cbc_encrypt_pkcs7(plain: &[u8], key: &[u8], iv: [u8; BLOCK_SIZE]) -> Result<Vec<u8>> {
     let padding = BLOCK_SIZE - (plain.len() % BLOCK_SIZE);
     let mut padded = Vec::with_capacity(plain.len() + padding);

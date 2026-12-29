@@ -22,21 +22,13 @@ const fn mul(a: u8, b: u8) -> u8 {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum KeySize {
+enum KeySize {
     Aes128,
     Aes192,
     Aes256,
 }
 
 impl KeySize {
-    pub fn key_len(self) -> usize {
-        match self {
-            KeySize::Aes128 => 16,
-            KeySize::Aes192 => 24,
-            KeySize::Aes256 => 32,
-        }
-    }
-
     pub fn rounds(self) -> usize {
         match self {
             KeySize::Aes128 => 10,
@@ -45,7 +37,7 @@ impl KeySize {
         }
     }
 
-    pub fn from_key_len(len: usize) -> Option<Self> {
+    fn from_key_len(len: usize) -> Option<Self> {
         match len {
             16 => Some(KeySize::Aes128),
             24 => Some(KeySize::Aes192),

@@ -1,6 +1,6 @@
 use crate::utils::crc32;
 
-pub const HEADER_LEN: usize = 12;
+pub(crate) const HEADER_LEN: usize = 12;
 
 #[derive(Clone)]
 pub struct ZipCrypto {
@@ -50,7 +50,7 @@ impl ZipCrypto {
         }
     }
 
-    pub fn decrypt_header(&mut self, header: &mut [u8; HEADER_LEN]) -> u8 {
+    pub(crate) fn decrypt_header(&mut self, header: &mut [u8; HEADER_LEN]) -> u8 {
         self.decrypt(header);
         header[HEADER_LEN - 1]
     }

@@ -6,7 +6,7 @@ use crate::codecs::zstd::matcher::{Matcher, Parsed};
 use crate::utils::error::{Error, Result};
 use crate::utils::xxhash::XxHash64;
 
-pub const MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
+pub(crate) const MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
 
 const BLOCK_MAX: usize = 128 * 1024;
 
@@ -19,7 +19,7 @@ pub const WINDOW_SIZE: usize = 1 << WINDOW_LOG;
 
 const HELD_MAX: usize = 2 * WINDOW_SIZE + 2 * BLOCK_MAX;
 
-pub const DEFAULT_DEPTH: usize = 32;
+pub(crate) const DEFAULT_DEPTH: usize = 32;
 
 fn write_frame_header(out: &mut Vec<u8>, len: Option<u64>, checksum: bool) {
     out.extend_from_slice(&MAGIC);

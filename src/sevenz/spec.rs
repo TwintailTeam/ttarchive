@@ -2,51 +2,44 @@ use crate::utils::error::{Error, Result, Unsupported};
 
 pub const SIGNATURE: [u8; 6] = [0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C];
 
-pub const SIGNATURE_HEADER_LEN: usize = 32;
+pub(crate) const SIGNATURE_HEADER_LEN: usize = 32;
 
-pub const START_HEADER_LEN: usize = 20;
-
-pub const VERSION_MAJOR: u8 = 0;
-
-pub const VERSION_MINOR: u8 = 4;
+pub(crate) const VERSION_MAJOR: u8 = 0;
 
 pub mod property {
-    pub const END: u8 = 0x00;
+    pub(crate) const END: u8 = 0x00;
     pub const HEADER: u8 = 0x01;
-    pub const ARCHIVE_PROPERTIES: u8 = 0x02;
-    pub const ADDITIONAL_STREAMS_INFO: u8 = 0x03;
-    pub const MAIN_STREAMS_INFO: u8 = 0x04;
-    pub const FILES_INFO: u8 = 0x05;
-    pub const PACK_INFO: u8 = 0x06;
-    pub const UNPACK_INFO: u8 = 0x07;
-    pub const SUB_STREAMS_INFO: u8 = 0x08;
+    pub(crate) const ARCHIVE_PROPERTIES: u8 = 0x02;
+    pub(crate) const ADDITIONAL_STREAMS_INFO: u8 = 0x03;
+    pub(crate) const MAIN_STREAMS_INFO: u8 = 0x04;
+    pub(crate) const FILES_INFO: u8 = 0x05;
+    pub(crate) const PACK_INFO: u8 = 0x06;
+    pub(crate) const UNPACK_INFO: u8 = 0x07;
+    pub(crate) const SUB_STREAMS_INFO: u8 = 0x08;
     pub const SIZE: u8 = 0x09;
     pub const CRC: u8 = 0x0A;
-    pub const FOLDER: u8 = 0x0B;
-    pub const CODERS_UNPACK_SIZE: u8 = 0x0C;
-    pub const NUM_UNPACK_STREAM: u8 = 0x0D;
-    pub const EMPTY_STREAM: u8 = 0x0E;
-    pub const EMPTY_FILE: u8 = 0x0F;
-    pub const ANTI: u8 = 0x10;
-    pub const NAME: u8 = 0x11;
-    pub const CTIME: u8 = 0x12;
-    pub const ATIME: u8 = 0x13;
+    pub(crate) const FOLDER: u8 = 0x0B;
+    pub(crate) const CODERS_UNPACK_SIZE: u8 = 0x0C;
+    pub(crate) const NUM_UNPACK_STREAM: u8 = 0x0D;
+    pub(crate) const EMPTY_STREAM: u8 = 0x0E;
+    pub(crate) const EMPTY_FILE: u8 = 0x0F;
+    pub(crate) const ANTI: u8 = 0x10;
+    pub(crate) const NAME: u8 = 0x11;
+    pub(crate) const CTIME: u8 = 0x12;
+    pub(crate) const ATIME: u8 = 0x13;
     pub const MTIME: u8 = 0x14;
-    pub const WIN_ATTRIBUTES: u8 = 0x15;
-    pub const COMMENT: u8 = 0x16;
-    pub const ENCODED_HEADER: u8 = 0x17;
-    pub const START_POS: u8 = 0x18;
-    pub const DUMMY: u8 = 0x19;
+    pub(crate) const WIN_ATTRIBUTES: u8 = 0x15;
+    pub(crate) const ENCODED_HEADER: u8 = 0x17;
 }
 
 pub mod coder_flags {
-    pub const ID_SIZE: u8 = 0x0F;
-    pub const COMPLEX: u8 = 0x10;
-    pub const HAS_ATTRIBUTES: u8 = 0x20;
+    pub(crate) const ID_SIZE: u8 = 0x0F;
+    pub(crate) const COMPLEX: u8 = 0x10;
+    pub(crate) const HAS_ATTRIBUTES: u8 = 0x20;
 }
 
 pub mod attribute {
-    pub const READONLY: u32 = 0x0000_0001;
+    pub(crate) const READONLY: u32 = 0x0000_0001;
     pub const DIRECTORY: u32 = 0x0000_0010;
     pub const REPARSE_POINT: u32 = 0x0000_0400;
 
@@ -94,7 +87,7 @@ pub enum Branch {
 }
 
 impl Branch {
-    pub fn xz_filter_id(self) -> u64 {
+    pub(crate) fn xz_filter_id(self) -> u64 {
         use crate::codecs::bcj;
         match self {
             Branch::X86 => bcj::X86,

@@ -20,10 +20,7 @@ pub struct ProgressUpdate<'a> {
     /// Uncompressed bytes handled so far, across every entry.
     pub processed_bytes: u64,
 
-    /// Uncompressed bytes expected in total.
-    ///
-    /// Zero while the total is unknown, as in a streamed archive that records
-    /// sizes after the data. [`ProgressUpdate::percent`] returns `None` then.
+    /// Uncompressed bytes expected in total, or zero while unknown.
     pub total_bytes: u64,
 
     /// Entries finished so far.
@@ -32,10 +29,7 @@ pub struct ProgressUpdate<'a> {
     /// Entries in total, or zero while unknown.
     pub total_entries: u64,
 
-    /// The name of an entry being worked on, if any.
-    ///
-    /// Workers handle several entries at once, so this is whichever started
-    /// most recently, not a position in the archive.
+    /// The name of the entry started most recently, if any.
     pub current_entry: Option<&'a str>,
 }
 
@@ -50,10 +44,7 @@ impl ProgressUpdate<'_> {
     }
 }
 
-/// A receiver for progress updates.
-///
-/// Implemented for every `Fn(&ProgressUpdate<'_>) + Send + Sync`, so a closure
-/// can be passed directly.
+/// A receiver for progress updates. Any suitable closure is one.
 pub trait ProgressCallback: Send + Sync {
     /// Called as the work progresses.
     fn on_progress(&self, update: &ProgressUpdate<'_>);
@@ -88,7 +79,7 @@ impl Reporter {
 
     pub fn new(callback: Arc<dyn ProgressCallback>, operation: Operation) -> Self { Reporter { inner: Some(Arc::new(Inner { callback, operation, processed_bytes: AtomicU64::new(0), total_bytes: AtomicU64::new(0), processed_entries: AtomicU64::new(0), total_entries: AtomicU64::new(0), last_emit_bytes: AtomicU64::new(0), last_emit_micros: AtomicU64::new(0), start: Instant::now() })) } }
 
-    pub fn set_totals(&self, total_bytes: u64, total_entries: u64) {
+    pub(crate) fn set_totals(&self, total_bytes: u64, total_entries: u64) {
         let Some(inner) = &self.inner else { return };
         inner.total_bytes.store(total_bytes, Ordering::Relaxed);
         inner.total_entries.store(total_entries, Ordering::Relaxed);
@@ -96,7 +87,7 @@ impl Reporter {
     }
 
     #[inline]
-    pub fn add_bytes(&self, delta: u64) {
+    pub(crate) fn add_bytes(&self, delta: u64) {
         let Some(inner) = &self.inner else { return };
         let processed = inner.processed_bytes.fetch_add(delta, Ordering::Relaxed) + delta;
 
@@ -105,12 +96,12 @@ impl Reporter {
         }
     }
 
-    pub fn start_entry(&self, name: &str) {
+    pub(crate) fn start_entry(&self, name: &str) {
         let Some(inner) = &self.inner else { return };
         inner.emit(Some(name));
     }
 
-    pub fn finish_entry(&self) {
+    pub(crate) fn finish_entry(&self) {
         let Some(inner) = &self.inner else { return };
         inner.processed_entries.fetch_add(1, Ordering::Relaxed);
     }

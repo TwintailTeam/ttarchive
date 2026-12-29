@@ -6,9 +6,6 @@ use crate::utils::error::PathRejection;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NamePolicy {
     /// Refuse on every platform what Windows refuses.
-    ///
-    /// Covers reserved device names such as `CON`, the characters `:` and `?`,
-    /// and names ending in a space or a dot.
     Strict,
 
     /// Refuse only what the running platform refuses. The default.
@@ -116,18 +113,8 @@ pub fn to_entry_name(path: &Path, is_dir: bool) -> Option<String> {
     Some(name)
 }
 
-/// The paths an extraction is about to turn into symbolic links.
 pub type PlannedLinks = std::collections::HashSet<PathBuf>;
 
-/// Whether a link at `link_path` pointing at `target` could resolve outside
-/// `root`.
-///
-/// Counting a target's steps up against the link's depth is not enough on
-/// its own: when `x/l` is a link to `root` itself, a target that goes through
-/// `x/l` and then up one folder counts as staying inside while it resolves to
-/// the parent of `root`. So a target is also refused when it
-/// passes through anything that is a link, whether one this extraction has
-/// planned or one already on disk.
 pub fn symlink_target_escapes(root: &Path, link_path: &Path, target: &str, planned: &PlannedLinks) -> bool {
     if is_rooted(target) || has_drive_prefix(target) {
         return true;
@@ -165,8 +152,6 @@ pub fn symlink_target_escapes(root: &Path, link_path: &Path, target: &str, plann
     false
 }
 
-/// Whether `relative`, joined to `root`, passes through a symbolic link
-/// before its last component.
 pub fn crosses_link(root: &Path, relative: &Path) -> bool {
     let mut at = root.to_path_buf();
     let mut components = relative.components().peekable();
@@ -181,14 +166,6 @@ pub fn crosses_link(root: &Path, relative: &Path) -> bool {
 
 fn is_link(path: &Path, planned: &PlannedLinks) -> bool { planned.contains(path) || std::fs::symlink_metadata(path).is_ok_and(|md| md.file_type().is_symlink()) }
 
-/// What an archive holds at each of its paths, for telling what a link in
-/// it leads to before either is on disk.
-///
-/// Windows has two kinds of symbolic link, to a file and to a directory,
-/// and one made as the wrong kind does not work. Looking at what stands
-/// where the link points is no answer while an archive is being extracted:
-/// the directory may be an entry further on. The archive itself knows, and
-/// this is what it knows.
 #[derive(Debug, Default)]
 pub struct Shapes {
     held: std::collections::HashMap<PathBuf, Shape>,
@@ -207,17 +184,12 @@ const LINK_HOPS: usize = 16;
 impl Shapes {
     pub fn new() -> Self { Self::default() }
 
-    /// Shapes that are kept only where the answer is needed: on Windows.
-    /// On other systems, nothing is recorded and nothing is known.
     pub fn where_links_have_kinds() -> Self { Shapes { held: std::collections::HashMap::new(), idle: !cfg!(windows) } }
 
-    /// The archive has a directory at `relative`.
     pub fn directory(&mut self, relative: &Path) { self.put(relative, Shape::Directory) }
 
-    /// The archive has a file at `relative`.
     pub fn file(&mut self, relative: &Path) { self.put(relative, Shape::File) }
 
-    /// The archive has a link at `relative`, pointing at `target`.
     pub fn link(&mut self, relative: &Path, target: &str) { self.put(relative, Shape::Link(target.to_owned())) }
 
     fn put(&mut self, relative: &Path, shape: Shape) {
@@ -237,10 +209,6 @@ impl Shapes {
         self.held.insert(relative.to_path_buf(), shape);
     }
 
-    /// Whether the link the archive stores at `link`, pointing at `target`,
-    /// leads to a directory: `Some` where the archive holds what it points
-    /// at, through however many of its own links, and `None` where it
-    /// points outside the archive or at nothing in it.
     pub fn leads_to_directory(&self, link: &Path, target: &str) -> Option<bool> {
         let mut at = self.follow(link, target)?;
 
@@ -257,13 +225,6 @@ impl Shapes {
         None
     }
 
-    /// What the archive knows of the link it stores at `link`, pointing at
-    /// `target` and described by `meta`: whether it is a link to a
-    /// directory, or nothing.
-    ///
-    /// What the archive holds where the link points comes first. Failing
-    /// that, what the link's own entry records: Windows archivers mark a
-    /// link to a directory with the directory attribute.
     pub fn knows(&self, link: &Path, target: &str, meta: &crate::platform::EntryMeta) -> Option<bool> { self.leads_to_directory(link, target).or_else(|| recorded_as_directory(meta)) }
 
     fn follow(&self, link: &Path, target: &str) -> Option<PathBuf> {
@@ -284,16 +245,6 @@ impl Shapes {
     }
 }
 
-/// What a link's entry records about what it points at: `Some(true)` where
-/// it carries the DOS directory attribute, and nothing otherwise, since an
-/// archiver that does not set the attribute for directories says nothing by
-/// leaving it off.
 pub fn recorded_as_directory(meta: &crate::platform::EntryMeta) -> Option<bool> { meta.dos_attrs.filter(|attributes| attributes & crate::platform::dos::DIRECTORY != 0).map(|_| true) }
 
-/// Whether a link is to be made as a link to a directory, on a system
-/// where that has to be said.
-///
-/// What the archive `knows` settles it: see [`Shapes::knows`]. Where it
-/// knows nothing, as of a link that points outside the archive, all there
-/// is to go by is whether a directory stands there on disk.
 pub fn directory_link(knows: Option<bool>, on_disk: bool) -> bool { knows.unwrap_or(on_disk) }

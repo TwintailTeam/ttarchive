@@ -25,11 +25,7 @@ pub fn create_hard_link(target: &Path, path: &Path) -> Result<()> {
 
 pub fn read_symlink_target(_path: &Path) -> Result<Vec<u8>> { Err(Error::Unsupported(Unsupported::Other("symlinks on this platform"))) }
 
-pub fn create_symlink_to(target: &str, path: &Path, _directory: Option<bool>) -> Result<()> { create_symlink(target, path) }
-
-pub fn create_symlink(_target: &str, _path: &Path) -> Result<()> { Err(Error::Unsupported(Unsupported::Other("symlinks on this platform"))) }
-
-pub fn apply_permissions(_path: &Path, _meta: &EntryMeta) -> Result<()> { Ok(()) }
+pub fn create_symlink_to(_target: &str, _path: &Path, _directory: Option<bool>) -> Result<()> { Err(Error::Unsupported(Unsupported::Other("symlinks on this platform"))) }
 
 pub fn apply_permissions_without(_path: &Path, _meta: &EntryMeta, _withheld: u32) -> Result<()> { Ok(()) }
 

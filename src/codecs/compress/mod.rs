@@ -2,7 +2,7 @@ use std::io::Read;
 
 use crate::utils::error::{Error, Result};
 
-pub const MAGIC: [u8; 2] = [0x1f, 0x9d];
+pub(crate) const MAGIC: [u8; 2] = [0x1f, 0x9d];
 
 const INIT_BITS: u32 = 9;
 const MAX_MAX_BITS: u32 = 16;

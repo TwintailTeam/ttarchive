@@ -1,7 +1,7 @@
 mod common;
 
 use common::{TempDir, compressible};
-use ttarchive::codecs::{Level, bzip2, gzip, lzip, lzma, xz, zstd};
+use ttarchive::codecs::{Level, bzip2, gzip, lz4, lzip, lzma, xz, zstd};
 use ttarchive::pipeline::entry::EntryDetail;
 use ttarchive::{Archive, Overwrite};
 
@@ -12,6 +12,7 @@ fn packed(suffix: &str, plain: &[u8]) -> Vec<u8> {
         "bz2" => bzip2::compress(plain, 9),
         "xz" => xz::encode::compress_at(plain, depth, Level::Default),
         "zst" => zstd::encode::compress_at(plain, true, depth),
+        "lz4" => lz4::encode::compress_at(plain, true, depth),
         "lz" => lzip::compress_at(plain, depth, Level::Default),
         "lzma" => lzma::alone::compress_at(plain, depth, Level::Default),
         other => panic!("no encoder for .{other}"),
@@ -24,7 +25,7 @@ fn a_compressed_file_that_holds_no_tar_reads_as_an_archive_of_that_one_file() {
     let dir = TempDir::new("bare-each");
     let plain = compressible(300_000);
 
-    for suffix in ["gz", "bz2", "xz", "zst", "lz", "lzma"] {
+    for suffix in ["gz", "bz2", "xz", "zst", "lz4", "lz", "lzma"] {
         let archive = dir.write(format!("notes.txt.{suffix}"), packed(suffix, &plain));
 
         let listed = Archive::new(&archive).entries().unwrap_or_else(|e| panic!(".{suffix}: {e}"));
@@ -45,7 +46,7 @@ fn a_bare_file_is_named_after_its_archive_without_the_compression_suffix() {
     let dir = TempDir::new("bare-names");
     let body = packed("gz", b"not a tar at all");
 
-    for (archive, expected) in [("report.csv.gz", "report.csv"), ("REPORT.CSV.GZ", "REPORT.CSV"), ("image.tgz", "image.tar"), ("mystery", "mystery.out"), ("dump.gzip", "dump")] {
+    for (archive, expected) in [("report.csv.gz", "report.csv"), ("REPORT.CSV.GZ", "REPORT.CSV"), ("image.tgz", "image.tar"), ("image.tlz4", "image.tar"), ("mystery", "mystery.out"), ("dump.gzip", "dump")] {
         let path = dir.write(archive, &body);
         let listed = Archive::new(&path).entries().unwrap_or_else(|e| panic!("{archive}: {e}"));
         assert_eq!(listed[0].name, expected, "{archive}");

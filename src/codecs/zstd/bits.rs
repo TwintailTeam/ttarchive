@@ -29,7 +29,7 @@ impl<'a> BackwardBits<'a> {
     }
 
     #[inline(always)]
-    pub fn refill(&mut self) {
+    pub(crate) fn refill(&mut self) {
         if self.consumed > 64 {
             return;
         }
@@ -42,15 +42,15 @@ impl<'a> BackwardBits<'a> {
         }
     }
 
-    pub fn is_exhausted(&self) -> bool { self.consumed > 64 }
+    pub(crate) fn is_exhausted(&self) -> bool { self.consumed > 64 }
 
-    pub fn is_finished(&self) -> bool { self.consumed == 64 && self.at == 0 }
+    pub(crate) fn is_finished(&self) -> bool { self.consumed == 64 && self.at == 0 }
 
     #[inline(always)]
     fn look(&self, count: u32) -> u64 { (self.container.wrapping_shl(self.consumed) >> 1) >> (63 - count) }
 
     #[inline]
-    pub fn peek(&mut self, count: u32) -> u64 {
+    pub(crate) fn peek(&mut self, count: u32) -> u64 {
         if self.consumed + count < 64 {
             return self.look(count);
         }

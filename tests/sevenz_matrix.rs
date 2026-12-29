@@ -55,7 +55,7 @@ fn every_reader_installed_accepts_what_we_write() {
     let dir = TempDir::new("mx-read-ours");
     let source = tree(&dir);
 
-    let cases = [(Level::Default, None, &READERS[..]), (Level::None, None, &READERS[..]), (Level::Best, None, &READERS[..]), (Level::Default, Some(Method::Bzip2), &LZMA_ONLY[..]), (Level::Default, Some(Method::Deflate), &LZMA_ONLY[..]), (Level::Default, Some(Method::Ppmd), &LZMA_ONLY[..])];
+    let cases = [(Level::Default, None, &READERS[..]), (Level::None, None, &READERS[..]), (Level::Best, None, &READERS[..]), (Level::Default, Some(Method::Bzip2), &LZMA_ONLY[..]), (Level::Default, Some(Method::Deflate), &LZMA_ONLY[..]), (Level::Default, Some(Method::Ppmd), &LZMA_ONLY[..]), (Level::Default, Some(Method::Lzma), &READERS[..]), (Level::Best, Some(Method::Lzma), &READERS[..]), (Level::Default, Some(Method::Deflate64), &LZMA_ONLY[..2])];
 
     for (level, method, readers) in cases {
         let name = format!("ours-{level:?}-{}.7z", method.map(|m| m.code()).unwrap_or(0));

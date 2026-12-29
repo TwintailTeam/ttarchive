@@ -54,7 +54,7 @@ fn every_coder_and_filter_gives_back_what_it_was_fed_in_pieces() {
     let prose = common::compressible(300_000);
     let small = b"three files share each folder".to_vec();
 
-    let packings = [Packing::Lzma2, Packing::Deflate, Packing::Bzip2, Packing::Ppmd, Packing::Copy];
+    let packings = [Packing::Lzma2, Packing::Lzma, Packing::Deflate, Packing::Deflate64, Packing::Bzip2, Packing::Ppmd, Packing::Copy];
     let filters = [None, Some(Filter::Branch(Branch::X86)), Some(Filter::Branch(Branch::Arm64)), Some(Filter::Delta(3)), Some(Filter::Swap4)];
 
     let mut index = 0;

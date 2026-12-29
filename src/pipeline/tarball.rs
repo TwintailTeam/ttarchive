@@ -3,9 +3,9 @@ use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::Path;
 
-use crate::codecs::{Level, bzip2, compress, gzip, lzip, lzma, xz, zstd};
+use crate::codecs::{Level, bzip2, compress, gzip, lz4, lzip, lzma, xz, zstd};
 use crate::pipeline::layout::{self, Claim, Claims, Rejected};
-use crate::pipeline::{CreateOptions, CreateSummary, ExtractOptions, ExtractSummary, MEMORY_BUDGET, Restore, Stopper, pool, thread_count};
+use crate::pipeline::{CreateOptions, CreateSummary, ExtractOptions, ExtractSummary, MEMORY_BUDGET, Restore, Stopper, packing_workers, pool, thread_count};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -17,6 +17,7 @@ use crate::utils::error::{Error, Result, Unsupported};
 use crate::utils::io::COPY_BUF;
 use crate::utils::limits::MemoryLimit;
 use crate::utils::progress::Reporter;
+use crate::utils::xxhash::XxHash32;
 
 /// What a tar is compressed with, if anything.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,6 +32,8 @@ pub enum Wrapper {
     Xz,
     /// Zstandard, as in `.tar.zst`.
     Zstd,
+    /// LZ4, as in `.tar.lz4`.
+    Lz4,
     /// Raw LZMA, as in `.tar.lzma`.
     Lzma,
     /// Unix compress, as in `.tar.Z`. Read only.
@@ -41,12 +44,12 @@ pub enum Wrapper {
 
 impl Wrapper {
     /// Every wrapper.
-    pub const ALL: [Wrapper; 8] = [Wrapper::None, Wrapper::Gzip, Wrapper::Bzip2, Wrapper::Xz, Wrapper::Zstd, Wrapper::Lzma, Wrapper::Compress, Wrapper::Lzip];
+    pub const ALL: [Wrapper; 9] = [Wrapper::None, Wrapper::Gzip, Wrapper::Bzip2, Wrapper::Xz, Wrapper::Zstd, Wrapper::Lz4, Wrapper::Lzma, Wrapper::Compress, Wrapper::Lzip];
 
     /// Whether this build can write this wrapper, not just read it.
     pub fn can_write(self) -> bool {
         match self {
-            Wrapper::None | Wrapper::Gzip | Wrapper::Bzip2 | Wrapper::Lzma | Wrapper::Xz | Wrapper::Zstd | Wrapper::Lzip => true,
+            Wrapper::None | Wrapper::Gzip | Wrapper::Bzip2 | Wrapper::Lzma | Wrapper::Xz | Wrapper::Zstd | Wrapper::Lz4 | Wrapper::Lzip => true,
             Wrapper::Compress => false,
         }
     }
@@ -82,6 +85,13 @@ impl Wrapper {
                     None => reader,
                 }))
             }
+            Wrapper::Lz4 => {
+                let reader = lz4::Reader::new(input, 0);
+                Ok(Box::new(match limit.bytes() {
+                    Some(bytes) => reader.limit_window(bytes),
+                    None => reader,
+                }))
+            }
             Wrapper::Lzip => {
                 let reader = lzip::Reader::new(input);
                 Ok(Box::new(match limit.bytes() {
@@ -95,7 +105,7 @@ impl Wrapper {
 
     fn splits(self) -> bool {
         match self {
-            Wrapper::Gzip | Wrapper::Bzip2 | Wrapper::Xz | Wrapper::Zstd | Wrapper::Lzip => true,
+            Wrapper::Gzip | Wrapper::Bzip2 | Wrapper::Xz | Wrapper::Zstd | Wrapper::Lz4 | Wrapper::Lzip => true,
             Wrapper::None | Wrapper::Lzma | Wrapper::Compress => false,
         }
     }
@@ -104,6 +114,7 @@ impl Wrapper {
         match self {
             Wrapper::Xz | Wrapper::Lzip => 3 * lzma::encode::dictionary_at(usize::MAX, level) as usize,
             Wrapper::Zstd => 2 * zstd::encode::WINDOW_SIZE,
+            Wrapper::Lz4 => lz4::BlockSize::default().bytes(),
             _ => 2 << 20,
         }
     }
@@ -113,6 +124,7 @@ impl Wrapper {
             Wrapper::Bzip2 => 24 * 100_000 * level.bzip2_block_size() as usize,
             Wrapper::Xz | Wrapper::Lzip => lzma::encode::encoder_memory(self.piece(level), level),
             Wrapper::Zstd => 64 << 20,
+            Wrapper::Lz4 => 11 * self.piece(level),
             _ => 3 << 20,
         }
     }
@@ -126,13 +138,18 @@ impl Wrapper {
             Wrapper::Bzip2 => bzip2::compress(piece, level.bzip2_block_size()),
             Wrapper::Xz => xz::encode::compress_at_unless(piece, level.search_depth(), level, stop),
             Wrapper::Zstd => zstd::encode::compress_at_unless(piece, true, level.zstd_search_depth(), stop),
+            Wrapper::Lz4 => {
+                let mut out = Vec::with_capacity(piece.len() / 2);
+                lz4::encode::pack_block(piece, 0, level.lz4_search_depth(), false, stop, &mut out)?;
+                Ok(out)
+            }
             Wrapper::Lzip => lzip::compress_at_unless(piece, level.search_depth(), level, stop),
             Wrapper::None | Wrapper::Lzma | Wrapper::Compress => Err(self.unsupported()),
         }
     }
 }
 
-const BARE_SUFFIXES: [(&str, &str); 20] = [(".tgz", ".tar"), (".taz", ".tar"), (".tbz2", ".tar"), (".tbz", ".tar"), (".tb2", ".tar"), (".txz", ".tar"), (".tzst", ".tar"), (".tlz", ".tar"), (".tarz", ".tar"), (".tz", ".tar"), (".gzip", ""), (".gz", ""), (".bz2", ""), (".bz", ""), (".xz", ""), (".zstd", ""), (".zst", ""), (".lzma", ""), (".lz", ""), (".z", "")];
+const BARE_SUFFIXES: [(&str, &str); 22] = [(".tgz", ".tar"), (".taz", ".tar"), (".tbz2", ".tar"), (".tbz", ".tar"), (".tb2", ".tar"), (".txz", ".tar"), (".tzst", ".tar"), (".tlz4", ".tar"), (".tlz", ".tar"), (".tarz", ".tar"), (".tz", ".tar"), (".gzip", ""), (".gz", ""), (".bz2", ""), (".bz", ""), (".xz", ""), (".zstd", ""), (".zst", ""), (".lz4", ""), (".lzma", ""), (".lz", ""), (".z", "")];
 
 const EMPTY_TAR_LIMIT: usize = 1 << 20;
 
@@ -435,21 +452,22 @@ struct Parallel {
     chunk: usize,
     threads: usize,
     stop: Option<Arc<AtomicBool>>,
+    digest: Option<XxHash32>,
 }
 
 impl Parallel {
-    const PER_THREAD: usize = 128 << 20;
-    const BUDGET_MAX: usize = 2 << 30;
-
-    fn new(out: BufWriter<File>, wrapper: Wrapper, level: Level, threads: Option<usize>, stop: Option<Arc<AtomicBool>>) -> Self {
+    fn new(mut out: BufWriter<File>, wrapper: Wrapper, level: Level, threads: Option<usize>, stop: Option<Arc<AtomicBool>>) -> Result<Self> {
         let wanted = thread_count(threads, usize::MAX);
         let chunk = wrapper.piece(level);
 
-        let budget = (wanted * Self::PER_THREAD).clamp(512 << 20, Self::BUDGET_MAX);
-        let each = chunk + chunk / 2 + wrapper.worker_memory(level);
-        let threads = (budget / each).max(1).min(wanted);
+        let threads = packing_workers(wanted, (chunk + chunk / 2 + wrapper.worker_memory(level)) as u64);
 
-        Parallel { out, wrapper, level, filling: Vec::new(), queued: Vec::new(), chunk, threads, stop }
+        let digest = (wrapper == Wrapper::Lz4).then(XxHash32::default);
+        if digest.is_some() {
+            out.write_all(&lz4::encode::Settings::default().header())?;
+        }
+
+        Ok(Parallel { out, wrapper, level, filling: Vec::new(), queued: Vec::new(), chunk, threads, stop, digest })
     }
 
     fn wave(&mut self) -> Result<()> {
@@ -487,6 +505,9 @@ impl Parallel {
             self.queued.push(piece);
         }
         self.wave()?;
+        if let Some(digest) = &self.digest {
+            self.out.write_all(&lz4::encode::footer(Some(digest)))?;
+        }
         self.out.flush()?;
         Ok(())
     }
@@ -495,6 +516,9 @@ impl Parallel {
 impl Write for Parallel {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         let mut rest = buf;
+        if let Some(digest) = &mut self.digest {
+            digest.update(buf);
+        }
 
         while !rest.is_empty() {
             let room = self.chunk - self.filling.len();
@@ -551,7 +575,7 @@ impl Sink {
 
         Ok(match wrapper {
             Wrapper::None => Sink::Plain(file),
-            w if w.splits() => Sink::Split(Box::new(Parallel::new(file, wrapper, level, threads, stop))),
+            w if w.splits() => Sink::Split(Box::new(Parallel::new(file, wrapper, level, threads, stop)?)),
             Wrapper::Lzma => Sink::Lzma(Box::new(Staged::new(file, level.search_depth(), level, thread_count(threads, usize::MAX), stop))),
             other => return Err(other.unsupported()),
         })
@@ -690,6 +714,9 @@ fn refuse_options_a_tarball_cannot_keep(options: &CreateOptions) -> Result<()> {
     }
     if options.method.is_some() {
         return Err(Error::Unsupported(Unsupported::Other("choosing a per-entry compression method for a tarball; the wrapper compresses the whole stream")));
+    }
+    if options.filter.is_some() {
+        return Err(Error::Unsupported(Unsupported::Other("filtering a tarball; only a 7z can record a filter")));
     }
     if !options.comment.is_empty() {
         return Err(Error::Unsupported(Unsupported::Other("an archive comment on a tarball; tar has nowhere to store one")));

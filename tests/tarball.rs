@@ -33,13 +33,33 @@ fn tree(root: &Path) -> Vec<String> {
 
 #[test]
 fn extensions_resolve_to_the_right_format() {
-    let cases = [("a.tar", ArchiveType::Tar), ("a.tar.gz", ArchiveType::TarGz), ("a.TAR.GZ", ArchiveType::TarGz), ("a.tgz", ArchiveType::TarGz), ("a.taz", ArchiveType::TarGz), ("a.tar.bz2", ArchiveType::TarBz2), ("a.tbz2", ArchiveType::TarBz2), ("a.tar.xz", ArchiveType::TarXz), ("a.txz", ArchiveType::TarXz), ("a.tar.zst", ArchiveType::TarZst), ("a.tzst", ArchiveType::TarZst), ("a.tar.lzma", ArchiveType::TarLzma), ("a.tar.lz", ArchiveType::TarLz), ("a.tar.Z", ArchiveType::TarZ), ("a.zip", ArchiveType::Zip), ("a.jar", ArchiveType::Zip), ("a.7z", ArchiveType::SevenZ)];
+    let cases = [
+        ("a.tar", ArchiveType::Tar),
+        ("a.tar.gz", ArchiveType::TarGz),
+        ("a.TAR.GZ", ArchiveType::TarGz),
+        ("a.tgz", ArchiveType::TarGz),
+        ("a.taz", ArchiveType::TarGz),
+        ("a.tar.bz2", ArchiveType::TarBz2),
+        ("a.tbz2", ArchiveType::TarBz2),
+        ("a.tar.xz", ArchiveType::TarXz),
+        ("a.txz", ArchiveType::TarXz),
+        ("a.tar.zst", ArchiveType::TarZst),
+        ("a.tzst", ArchiveType::TarZst),
+        ("a.tar.lz4", ArchiveType::TarLz4),
+        ("a.TLZ4", ArchiveType::TarLz4),
+        ("a.tar.lzma", ArchiveType::TarLzma),
+        ("a.tar.lz", ArchiveType::TarLz),
+        ("a.tar.Z", ArchiveType::TarZ),
+        ("a.zip", ArchiveType::Zip),
+        ("a.jar", ArchiveType::Zip),
+        ("a.7z", ArchiveType::SevenZ),
+    ];
 
     for (name, want) in cases {
         assert_eq!(ArchiveType::from_extension(Path::new(name)), Some(want), "{name}");
     }
 
-    for name in ["a.gz", "a.bz2", "a.xz", "a.zst", "a", ".tar", ".tgz"] {
+    for name in ["a.gz", "a.bz2", "a.xz", "a.zst", "a.lz4", "a", ".tar", ".tgz"] {
         assert_eq!(ArchiveType::from_extension(Path::new(name)), None, "{name} should not resolve");
     }
 }
@@ -277,6 +297,7 @@ fn a_format_we_cannot_write_yet_is_refused_clearly() {
     assert!(ArchiveType::TarLzma.can_write());
     assert!(ArchiveType::TarXz.can_write());
     assert!(ArchiveType::TarZst.can_write());
+    assert!(ArchiveType::TarLz4.can_write());
     assert!(ArchiveType::Zip.can_write());
 }
 

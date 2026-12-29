@@ -129,28 +129,14 @@ pub fn decompress(data: &[u8], size_hint: usize) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Decode `data`, refusing any frame that declares a window larger than
-/// `window`.
-///
-/// The same as [`decompress`] otherwise. See [`Reader::limit_window`] for what
-/// the limit covers.
 pub fn decompress_within(data: &[u8], size_hint: usize, window: u64) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(crate::utils::limits::prealloc(size_hint as u64));
     Reader::new(data, size_hint as u64).limit_window(window).read_to_end(&mut out)?;
     Ok(out)
 }
 
-/// Decode `input` into `output`, returning how many bytes were written.
-///
-/// Every frame in the stream is decoded. Memory use is bounded by the window
-/// the frames declare, which [`Reader::limit_window`] caps.
 pub fn decompress_to<R: Read, W: std::io::Write>(input: R, output: &mut W) -> Result<u64> { Reader::new(input, 0).drain_to(output) }
 
-/// Decode the whole stream into `output`, refusing any frame that declares a
-/// window larger than `window`.
-///
-/// The same as [`decompress_to`] otherwise. Use a [`Reader`] with
-/// [`Reader::drain_to`] to set anything beyond the limit.
 pub fn decompress_to_within<R: Read, W: std::io::Write>(input: R, output: &mut W, window: u64) -> Result<u64> { Reader::new(input, 0).limit_window(window).drain_to(output) }
 
 struct Open {
@@ -181,23 +167,13 @@ impl<R: Read> Reader<R> {
         Reader { inner, window, open: None, finished: false, allowed_window: MAX_WINDOW, scratch: Vec::new(), produced: 0 }
     }
 
-    /// Refuse any frame that declares a window larger than `bytes`.
-    ///
-    /// A frame header declares the window its matches reach back over, and the
-    /// decoder has to hold that much. The default ceiling is the 2 GiB the
-    /// format permits.
     pub fn limit_window(mut self, bytes: u64) -> Self {
         self.allowed_window = bytes.min(MAX_WINDOW);
         self
     }
 
-    /// How many bytes this reader has produced so far.
     pub fn produced(&self) -> u64 { self.produced }
 
-    /// Decode the rest of the stream into `output`, returning how many bytes
-    /// were written.
-    ///
-    /// A window limit set by [`Reader::limit_window`] still applies.
     pub fn drain_to<W: std::io::Write>(&mut self, output: &mut W) -> Result<u64> {
         let mut buffer = vec![0u8; crate::utils::io::COPY_BUF];
         let start = self.produced;
@@ -246,7 +222,9 @@ impl<R: Read> Reader<R> {
                 return Err(Error::malformed("zstd skippable frame has no length"));
             }
             let size = u32::from_le_bytes(size) as u64;
-            std::io::copy(&mut (&mut self.inner).take(size), &mut std::io::sink())?;
+            if std::io::copy(&mut (&mut self.inner).take(size), &mut std::io::sink())? < size {
+                return Err(Error::malformed("zstd stream ends inside a skippable frame"));
+            }
             return Ok(());
         }
 

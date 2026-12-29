@@ -16,6 +16,7 @@ pub(crate) const MAX_COMMENT_LEN: usize = 0xFFFF;
 
 pub(crate) mod flags {
     pub(crate) const ENCRYPTED: u16 = 1 << 0;
+    pub(crate) const LZMA_END_MARKER: u16 = 1 << 1;
     pub(crate) const DATA_DESCRIPTOR: u16 = 1 << 3;
     pub(crate) const STRONG_ENCRYPTION: u16 = 1 << 6;
     pub(crate) const UTF8: u16 = 1 << 11;

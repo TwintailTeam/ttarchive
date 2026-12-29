@@ -2,7 +2,7 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use ttarchive::codecs::{Level, bzip2, compress, deflate, gzip, lzip, lzma, xz, zstd};
+use ttarchive::codecs::{Level, bzip2, compress, deflate, gzip, lz4, lzip, lzma, xz, zstd};
 
 const PATIENCE: Duration = Duration::from_secs(20);
 
@@ -133,6 +133,21 @@ fn no_mutation_of_a_compressed_stream_panics_or_runs_away() {
         let _ = zstd::decompress(b, 0);
     });
 
+    let framed = lz4::encode::compress(&data, true).unwrap();
+    sweep("lz4", &framed, 400, |b| {
+        let _ = lz4::decompress(b, 0);
+    });
+    let unchecked = lz4::encode::Settings { block_size: lz4::BlockSize::Max64KiB, linked: true, content_checksum: false, ..Default::default() };
+    sweep("lz4 without checksums", &lz4::encode::compress_with(&data, unchecked).unwrap(), 400, |b| {
+        let _ = lz4::decompress(b, 0);
+    });
+    sweep("lz4 legacy", &lz4::encode::compress_legacy(&data, 8).unwrap(), 400, |b| {
+        let _ = lz4::decompress(b, 0);
+    });
+    sweep("lz4 block", &lz4::compress_block(&data, 8).unwrap(), 400, |b| {
+        let _ = lz4::decompress_block(b, data.len());
+    });
+
     let lz = lzip::compress_at(&data, 16, Level::Default).unwrap();
     sweep("lzip", &lz, 400, |b| {
         let _ = lzip::decompress(b, 0);
@@ -150,7 +165,7 @@ fn no_mutation_of_an_archive_panics_or_runs_away() {
     dir.write("src/nested/b.bin", common::pseudo_random(300, 3));
     dir.write("src/nested/deep/an-entry-name-long-enough-to-need-an-extended-header-of-its-own.txt", b"three");
 
-    for (name, kind) in [("plain.tar", ttarchive::ArchiveType::Tar), ("plain.zip", ttarchive::ArchiveType::Zip), ("plain.7z", ttarchive::ArchiveType::SevenZ), ("wrapped.tar.gz", ttarchive::ArchiveType::TarGz)] {
+    for (name, kind) in [("plain.tar", ttarchive::ArchiveType::Tar), ("plain.zip", ttarchive::ArchiveType::Zip), ("plain.7z", ttarchive::ArchiveType::SevenZ), ("wrapped.tar.gz", ttarchive::ArchiveType::TarGz), ("wrapped.tar.lz4", ttarchive::ArchiveType::TarLz4)] {
         let archive = dir.join(name);
         ttarchive::Archive::new(&archive).set_type(kind).create_from([dir.join("src")]).unwrap();
         let bytes = std::fs::read(&archive).unwrap();
@@ -309,5 +324,18 @@ fn a_mutated_tar_whose_checksums_still_match_is_parsed_without_panicking() {
         let _ = std::fs::remove_dir_all(&into);
         let _ = ttarchive::Archive::new(&mutant).extract_to(&into);
         assert!(each.elapsed() < PATIENCE, "tar mutant {what} took {:?}", each.elapsed());
+    }
+}
+
+#[test]
+fn a_zstd_skippable_frame_cut_short_is_refused() {
+    let packed = zstd::encode::compress(&payload(), true).unwrap();
+    let skippable = [&0x184D_2A53u32.to_le_bytes()[..], &6u32.to_le_bytes(), b"passed"].concat();
+
+    assert_eq!(zstd::decompress(&[&skippable[..], &packed].concat(), 0).unwrap(), payload());
+    assert_eq!(zstd::decompress(&[&packed[..], &skippable].concat(), 0).unwrap(), payload());
+    for len in 1..skippable.len() {
+        zstd::decompress(&skippable[..len], 0).expect_err("a skippable frame was cut short");
+        zstd::decompress(&[&packed[..], &skippable[..len]].concat(), 0).expect_err("a skippable frame after another was cut short");
     }
 }

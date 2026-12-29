@@ -1,4 +1,6 @@
 use std::io::{SeekFrom, Write};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use crate::codecs::{Level, Method};
 use crate::crypto::stream::{EncryptWriter, encrypt_buffer};
@@ -38,7 +40,7 @@ struct CentralRecord {
 }
 
 #[derive(Debug)]
-pub struct PreparedEntry {
+pub(crate) struct PreparedEntry {
     pub name: String,
     pub meta: EntryMeta,
     pub method: Method,
@@ -55,6 +57,7 @@ pub struct ZipWriter<S: Sink> {
     method: Option<Method>,
     encryption: Option<(Password, Encryption)>,
     threads: usize,
+    cancel: Option<Arc<AtomicBool>>,
 }
 
 struct Directory {
@@ -69,7 +72,7 @@ struct Directory {
 impl<S: Sink> ZipWriter<S> {
     pub fn new(mut sink: S) -> Result<Self> {
         let start = sink.stream_position()?;
-        Ok(ZipWriter { sink: CountingWriter::new(sink, start), records: Vec::new(), comment: Vec::new(), level: Level::default(), method: None, encryption: None, threads: 1 })
+        Ok(ZipWriter { sink: CountingWriter::new(sink, start), records: Vec::new(), comment: Vec::new(), level: Level::default(), method: None, encryption: None, threads: 1, cancel: None })
     }
 
     pub fn set_level(&mut self, level: Level) { self.level = level; }
@@ -80,15 +83,13 @@ impl<S: Sink> ZipWriter<S> {
 
     pub fn set_encryption(&mut self, password: Password, encryption: Encryption) { self.encryption = Some((password, encryption)); }
 
-    pub fn set_comment(&mut self, comment: impl Into<Vec<u8>>) {
+    pub(crate) fn set_cancel(&mut self, flag: Option<Arc<AtomicBool>>) { self.cancel = flag; }
+
+    pub(crate) fn set_comment(&mut self, comment: impl Into<Vec<u8>>) {
         let mut c = comment.into();
         c.truncate(crate::zip::spec::MAX_COMMENT_LEN);
         self.comment = c;
     }
-
-    pub fn len(&self) -> usize { self.records.len() }
-
-    pub fn is_empty(&self) -> bool { self.records.is_empty() }
 
     pub fn add_directory(&mut self, name: &str, meta: &EntryMeta) -> Result<()> {
         let mut name = name.replace('\\', "/");
@@ -98,7 +99,7 @@ impl<S: Sink> ZipWriter<S> {
         self.write_entry(&name, meta, Method::Store, &[], 0, 0)
     }
 
-    pub fn add_symlink(&mut self, name: &str, target: &[u8], meta: &EntryMeta) -> Result<()> {
+    pub(crate) fn add_symlink(&mut self, name: &str, target: &[u8], meta: &EntryMeta) -> Result<()> {
         let crc = crate::utils::crc32::checksum(target);
         self.write_entry(name, meta, Method::Store, target, crc, target.len() as u64)
     }
@@ -125,7 +126,7 @@ impl<S: Sink> ZipWriter<S> {
 
         let aes = encrypt.as_ref().and_then(|(_, scheme)| scheme.strength().map(|strength| AesExtra { version: AE_VERSION, strength, actual_method: method.code() }));
 
-        let mut entry_flags = base_flags(utf8, self.level);
+        let mut entry_flags = base_flags(utf8, method, self.level);
         if encrypt.is_some() {
             entry_flags |= flags::ENCRYPTED;
             entry_flags |= flags::DATA_DESCRIPTOR;
@@ -150,14 +151,14 @@ impl<S: Sink> ZipWriter<S> {
 
         let produced = match &encrypt {
             None => {
-                let mut encoder = crate::codecs::encoder_sized(method, &mut self.sink, self.level, Some(expected_size), self.threads)?;
+                let mut encoder = crate::codecs::encoder_sized(method, &mut self.sink, self.level, Some(expected_size), self.threads, self.cancel.clone())?;
                 copy_compressing(source, &mut *encoder, &mut buf, &mut crc, &mut uncompressed)?;
                 encoder.finish()?
             }
             Some((password, scheme)) => {
                 let mut sealed = EncryptWriter::new(&mut self.sink, password, *scheme, check_byte)?;
                 let produced = {
-                    let mut encoder = crate::codecs::encoder_sized(method, &mut sealed, self.level, Some(expected_size), self.threads)?;
+                    let mut encoder = crate::codecs::encoder_sized(method, &mut sealed, self.level, Some(expected_size), self.threads, self.cancel.clone())?;
                     copy_compressing(source, &mut *encoder, &mut buf, &mut crc, &mut uncompressed)?;
                     encoder.finish()?
                 };
@@ -195,14 +196,14 @@ impl<S: Sink> ZipWriter<S> {
         Ok(true)
     }
 
-    pub fn add_produced(&mut self, name: &str, meta: &EntryMeta, method: Method, expected_size: u64, produce: impl FnOnce(&mut dyn Write) -> Result<(u32, u64)>) -> Result<()> {
+    pub(crate) fn add_produced(&mut self, name: &str, meta: &EntryMeta, method: Method, expected_size: u64, produce: impl FnOnce(&mut dyn Write) -> Result<(u32, u64)>) -> Result<()> {
         let (raw_name, utf8) = encode_name(name, false)?;
         let dos = datetime::to_dos(meta.mtime.unwrap_or(0));
         let encrypt = self.encryption.clone();
 
         let aes = encrypt.as_ref().and_then(|(_, scheme)| scheme.strength().map(|strength| AesExtra { version: AE_VERSION, strength, actual_method: method.code() }));
 
-        let mut entry_flags = base_flags(utf8, self.level);
+        let mut entry_flags = base_flags(utf8, method, self.level);
         if encrypt.is_some() {
             entry_flags |= flags::ENCRYPTED | flags::DATA_DESCRIPTOR;
         }
@@ -269,7 +270,7 @@ impl<S: Sink> ZipWriter<S> {
         Ok(())
     }
 
-    pub fn add_prepared(&mut self, prepared: PreparedEntry) -> Result<()> { self.write_entry(&prepared.name, &prepared.meta, prepared.method, &prepared.data, prepared.crc32, prepared.uncompressed_size) }
+    pub(crate) fn add_prepared(&mut self, prepared: PreparedEntry) -> Result<()> { self.write_entry(&prepared.name, &prepared.meta, prepared.method, &prepared.data, prepared.crc32, prepared.uncompressed_size) }
 
     fn write_entry(&mut self, name: &str, meta: &EntryMeta, method: Method, data: &[u8], crc32: u32, uncompressed_size: u64) -> Result<()> {
         let is_dir = meta.kind == EntryKind::Directory;
@@ -291,7 +292,7 @@ impl<S: Sink> ZipWriter<S> {
 
         let stored_method_code = if aes.is_some() { AES_METHOD_MARKER } else { method.code() };
 
-        let mut entry_flags = base_flags(utf8, self.level);
+        let mut entry_flags = base_flags(utf8, method, self.level);
         if encrypt.is_some() {
             entry_flags |= flags::ENCRYPTED;
         }
@@ -548,8 +549,12 @@ fn host_system() -> u8 {
     }
 }
 
-fn base_flags(utf8: bool, level: Level) -> u16 {
-    let mut f = level.gp_flag_bits();
+fn base_flags(utf8: bool, method: Method, level: Level) -> u16 {
+    let mut f = match method {
+        Method::Deflate | Method::Deflate64 => level.gp_flag_bits(),
+        Method::Lzma => flags::LZMA_END_MARKER,
+        _ => 0,
+    };
     if utf8 {
         f |= flags::UTF8;
     }

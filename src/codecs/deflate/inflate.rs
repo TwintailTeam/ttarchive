@@ -15,21 +15,21 @@ const CODE_LENGTH_ROOT: u32 = 7;
 
 const FAST_INPUT: usize = 16;
 
-pub const LENGTH_BASE: [u16; 29] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
+pub(crate) const LENGTH_BASE: [u16; 29] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
 
-pub const LENGTH_EXTRA: [u8; 29] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
+pub(crate) const LENGTH_EXTRA: [u8; 29] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
 
-pub const DIST_BASE: [u16; 30] = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12_289, 16_385, 24_577];
+const DIST_BASE: [u16; 30] = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12_289, 16_385, 24_577];
 
-pub const DIST_EXTRA: [u8; 30] = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
+const DIST_EXTRA: [u8; 30] = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
 
-const LENGTH_BASE64: [u16; 29] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 3];
+pub(crate) const LENGTH_BASE64: [u16; 29] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 3];
 
-const LENGTH_EXTRA64: [u8; 29] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 16];
+pub(crate) const LENGTH_EXTRA64: [u8; 29] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 16];
 
-const DIST_BASE64: [u32; 32] = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12_289, 16_385, 24_577, 32_769, 49_153];
+pub(crate) const DIST_BASE64: [u32; 32] = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12_289, 16_385, 24_577, 32_769, 49_153];
 
-const DIST_EXTRA64: [u8; 32] = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14, 14];
+pub(crate) const DIST_EXTRA64: [u8; 32] = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14, 14];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Variant {
@@ -39,7 +39,7 @@ pub enum Variant {
 }
 
 impl Variant {
-    const fn window(self) -> usize {
+    pub(crate) const fn window(self) -> usize {
         match self {
             Variant::Deflate => WINDOW,
             Variant::Deflate64 => WINDOW64,
@@ -83,7 +83,7 @@ impl Variant {
     }
 }
 
-pub const CODE_LENGTH_ORDER: [usize; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+pub(crate) const CODE_LENGTH_ORDER: [usize; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
 
 #[cold]
 fn reaches_back(distance: usize, held: usize) -> Error { Error::malformed(format!("back-reference distance {distance} exceeds {held} bytes of history")) }
@@ -157,12 +157,10 @@ impl<R: Read> InflateReader<R> {
 
     pub fn deflate64(inner: R) -> Self { Self::with_variant(inner, Variant::Deflate64) }
 
-    pub fn with_variant(inner: R, variant: Variant) -> Self {
+    fn with_variant(inner: R, variant: Variant) -> Self {
         let window = variant.window();
         InflateReader { inner, variant, window, in_buf: vec![0u8; IN_CHUNK].into_boxed_slice(), in_pos: 0, in_end: 0, in_total: 0, input_eof: false, padding: 0, bit_buf: 0, bit_count: 0, out: vec![0u8; window + OUT_CHUNK].into_boxed_slice(), out_len: 0, out_read: 0, state: State::BlockHeader, final_block: false, literal: Table::default(), distance: Table::default(), code_lengths: Table::default(), fixed: false, pending_copy: None }
     }
-
-    pub fn into_inner(self) -> R { self.inner }
 
     pub fn into_parts(mut self) -> (R, Vec<u8>) {
         self.bit_count -= self.padding;
@@ -181,8 +179,6 @@ impl<R: Read> InflateReader<R> {
 
         (self.inner, rest)
     }
-
-    pub fn is_finished(&self) -> bool { self.state == State::Done && self.out_read == self.out_len }
 
     pub fn consumed(&self) -> usize { self.in_total - (self.in_end - self.in_pos) - ((self.bit_count - self.padding) / 8) as usize }
 

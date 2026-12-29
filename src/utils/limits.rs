@@ -8,7 +8,7 @@ pub const MAX_CODEC_MEMORY: u32 = 1 << 30;
 pub struct MemoryLimit(Option<u64>);
 
 impl MemoryLimit {
-    pub const DEFAULT_BYTES: u64 = 1 << 30;
+    pub(crate) const DEFAULT_BYTES: u64 = 1 << 30;
 
     pub const UNLIMITED: MemoryLimit = MemoryLimit(None);
 
@@ -37,17 +37,17 @@ pub struct Budget {
 }
 
 impl Budget {
-    pub fn charge(&mut self, bytes: u64, what: &'static str) -> Result<()> {
+    pub(crate) fn charge(&mut self, bytes: u64, what: &'static str) -> Result<()> {
         self.used = self.used.saturating_add(bytes);
         self.limit.allow(self.used, what)
     }
 
-    pub fn charge_each(&mut self, count: usize, each: usize, what: &'static str) -> Result<()> { self.charge((count as u64).saturating_mul(each as u64), what) }
+    pub(crate) fn charge_each(&mut self, count: usize, each: usize, what: &'static str) -> Result<()> { self.charge((count as u64).saturating_mul(each as u64), what) }
 }
 
-pub const MAX_LINK_TARGET: u64 = 32 * 1024;
+const MAX_LINK_TARGET: u64 = 32 * 1024;
 
-pub fn link_target(declared: u64, name: &str) -> Result<()> {
+pub(crate) fn link_target(declared: u64, name: &str) -> Result<()> {
     if declared > MAX_LINK_TARGET {
         return Err(Error::malformed(format!("symbolic link {name:?} claims a {declared} byte target; {MAX_LINK_TARGET} is the most any system resolves")));
     }

@@ -76,7 +76,7 @@ fn sample(dir: &common::TempDir) -> std::path::PathBuf {
     dir.join("src")
 }
 
-const WRITABLE: [(&str, ArchiveType); 7] = [("p.zip", ArchiveType::Zip), ("p.tar", ArchiveType::Tar), ("p.tar.gz", ArchiveType::TarGz), ("p.tar.bz2", ArchiveType::TarBz2), ("p.tar.lzma", ArchiveType::TarLzma), ("p.tar.xz", ArchiveType::TarXz), ("p.tar.zst", ArchiveType::TarZst)];
+const WRITABLE: [(&str, ArchiveType); 8] = [("p.zip", ArchiveType::Zip), ("p.tar", ArchiveType::Tar), ("p.tar.gz", ArchiveType::TarGz), ("p.tar.bz2", ArchiveType::TarBz2), ("p.tar.lzma", ArchiveType::TarLzma), ("p.tar.xz", ArchiveType::TarXz), ("p.tar.zst", ArchiveType::TarZst), ("p.tar.lz4", ArchiveType::TarLz4)];
 
 #[test]
 fn create_reports_progress_to_completion_for_every_writable_format() {

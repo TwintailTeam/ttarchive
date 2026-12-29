@@ -48,13 +48,13 @@ impl<'a> Cursor<'a> {
 }
 
 #[inline]
-pub fn put_u16(out: &mut Vec<u8>, v: u16) { out.extend_from_slice(&v.to_le_bytes()); }
+pub(crate) fn put_u16(out: &mut Vec<u8>, v: u16) { out.extend_from_slice(&v.to_le_bytes()); }
 
 #[inline]
 pub fn put_u32(out: &mut Vec<u8>, v: u32) { out.extend_from_slice(&v.to_le_bytes()); }
 
 #[inline]
-pub fn put_u64(out: &mut Vec<u8>, v: u64) { out.extend_from_slice(&v.to_le_bytes()); }
+pub(crate) fn put_u64(out: &mut Vec<u8>, v: u64) { out.extend_from_slice(&v.to_le_bytes()); }
 
 pub fn rfind(haystack: &[u8], needle: &[u8; 4]) -> Option<usize> {
     if haystack.len() < 4 {

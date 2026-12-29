@@ -14,10 +14,10 @@ use crate::utils::error::{Error, Result, Unsupported};
 use crate::utils::io::Limited;
 use crate::utils::limits::MemoryLimit;
 
-pub type Stream<'a> = Box<dyn Read + Send + 'a>;
+pub(crate) type Stream<'a> = Box<dyn Read + Send + 'a>;
 
 #[derive(Clone, Copy, Default)]
-pub struct Context<'a> {
+pub(crate) struct Context<'a> {
     pub password: Option<&'a Password>,
 
     pub limit: MemoryLimit,
@@ -29,7 +29,7 @@ pub struct Context<'a> {
 
 pub fn decoder<'a>(folder: &Folder, packed: Vec<Stream<'a>>, password: Option<&Password>) -> Result<Stream<'a>> { decoder_within(folder, packed, &Context { password, ..Context::default() }) }
 
-pub fn decoder_within<'a>(folder: &Folder, packed: Vec<Stream<'a>>, context: &Context<'_>) -> Result<Stream<'a>> {
+pub(crate) fn decoder_within<'a>(folder: &Folder, packed: Vec<Stream<'a>>, context: &Context<'_>) -> Result<Stream<'a>> {
     if packed.len() != folder.packed_indices.len() {
         return Err(Error::malformed(format!("7z folder takes {} packed streams but {} were opened", folder.packed_indices.len(), packed.len())));
     }

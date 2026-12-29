@@ -2,7 +2,7 @@ use crate::crypto::Wipe;
 use crate::crypto::sha1::{self, BLOCK_LEN, DIGEST_LEN, Sha1};
 
 #[derive(Clone)]
-pub struct HmacSha1 {
+pub(crate) struct HmacSha1 {
     inner: Sha1,
     outer: Sha1,
 }

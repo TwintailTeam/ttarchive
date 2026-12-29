@@ -1,22 +1,4 @@
 #!/usr/bin/env bash
-# Benchmark every archive type ttarchive can write, against the system tools.
-#
-#   ./tests/benchmarks/formats.sh [work-dir]
-#   COMPLIANCE_ONLY=1 ./tests/benchmarks/formats.sh [work-dir]   # correctness tables only
-#
-# Seven tables. Three check correctness against the system tools: format and
-# method compliance, encryption, and volumes. Four measure cost: creation,
-# extraction, compression levels, and sparse files.
-#
-# Every archive type ttarchive knows is covered, and for zip and 7z every
-# method it can write as well, so a row exists for each thing the library can
-# produce. .tar.Z is read only, so its row checks only that we read the tool's.
-# Every row reports wall time, peak resident memory and the resulting size, so a
-# format that is fast because it barely compresses is visible as such.
-#
-# Peak memory is sampled from /proc while the child runs, so it needs no
-# external tools. Tools that are not installed are reported as such rather than
-# failing the run.
 
 set -u
 
@@ -65,15 +47,19 @@ human() { numfmt --to=iec --format='%.1f' "$1" 2>/dev/null || echo "$1"; }
 rate() { awk -v b="$1" -v s="$2" 'BEGIN{ if (s+0 == 0) printf "-"; else printf "%.0f", (b/1048576)/s }'; }
 pct() { awk -v a="$1" -v b="$2" 'BEGIN{ printf "%.1f", 100*a/b }'; }
 
-FORMATS=(tar tar.gz tar.bz2 tar.xz tar.zst tar.lzma tar.lz tar.Z zip zip+store zip+bzip2 zip+ppmd 7z 7z+store 7z+deflate 7z+bzip2 7z+ppmd)
+FORMATS=(tar tar.gz tar.bz2 tar.xz tar.zst tar.lz4 tar.lzma tar.lz tar.Z zip zip+store zip+bzip2 zip+deflate64 zip+lzma zip+xz zip+zstd zip+ppmd 7z 7z+store 7z+deflate 7z+deflate64 7z+bzip2 7z+lzma 7z+ppmd 7z+bcj 7z+delta)
 declare -A TOOL=(
     [tar]="tar:" [tar.gz]="tar:-z" [tar.bz2]="tar:-j" [tar.xz]="tar:-J" [tar.zst]="tar:--zstd"
+    [tar.lz4]="tar:--use-compress-program=lz4"
     [tar.lzma]="tar:--lzma" [tar.lz]="tar:--lzip" [tar.Z]="tar:-Z"
     [zip]="zip:" [zip+store]="zip:" [zip+bzip2]="zip:" [zip+ppmd]="7z:"
+    [zip+deflate64]="7z:" [zip+lzma]="7z:" [zip+xz]="7z:" [zip+zstd]="bsdtar:"
     [7z]="7z:" [7z+store]="7z:" [7z+deflate]="7z:" [7z+bzip2]="7z:" [7z+ppmd]="7z:"
+    [7z+deflate64]="7z:" [7z+lzma]="7z:" [7z+bcj]="7z:" [7z+delta]="7z:"
 )
-declare -A CONTAINER=( [zip+store]="zip" [zip+bzip2]="zip" [zip+ppmd]="zip" [7z+store]="7z" [7z+deflate]="7z" [7z+bzip2]="7z" [7z+ppmd]="7z" )
-declare -A METHOD=( [zip+store]="store" [zip+bzip2]="bzip2" [zip+ppmd]="ppmd" [7z+store]="store" [7z+deflate]="deflate" [7z+bzip2]="bzip2" [7z+ppmd]="ppmd" )
+declare -A CONTAINER=( [zip+store]="zip" [zip+bzip2]="zip" [zip+ppmd]="zip" [zip+deflate64]="zip" [zip+lzma]="zip" [zip+xz]="zip" [zip+zstd]="zip" [7z+deflate64]="7z" [7z+lzma]="7z" [7z+bcj]="7z" [7z+delta]="7z" [7z+store]="7z" [7z+deflate]="7z" [7z+bzip2]="7z" [7z+ppmd]="7z" )
+declare -A METHOD=( [zip+store]="store" [zip+bzip2]="bzip2" [zip+ppmd]="ppmd" [zip+deflate64]="deflate64" [zip+lzma]="lzma" [zip+xz]="xz" [zip+zstd]="zstd" [7z+deflate64]="deflate64" [7z+lzma]="lzma" [7z+store]="store" [7z+deflate]="deflate" [7z+bzip2]="bzip2" [7z+ppmd]="ppmd" )
+declare -A FILTER=( [7z+bcj]="x86" [7z+delta]="delta:4" )
 declare -A READONLY=( [tar.Z]="1" )
 
 arc() { echo "$WORK/$2-${1//+/_}.${CONTAINER[$1]:-$1}"; }
@@ -82,6 +68,8 @@ ours_create() {
     local fmt=$1 out=$2; shift 2
     if [ -n "${METHOD[$fmt]:-}" ]; then
         run "$TTAR" create "$out" "$CORPUS" --method "${METHOD[$fmt]}" "$@"
+    elif [ -n "${FILTER[$fmt]:-}" ]; then
+        run "$TTAR" create "$out" "$CORPUS" --filter "${FILTER[$fmt]}" "$@"
     else
         run "$TTAR" create "$out" "$CORPUS" "$@"
     fi
@@ -94,6 +82,14 @@ theirs_create() {
         zip+store)  run zip -q -r -y -Z store "$theirs" "$CORPUS" ;;
         zip+bzip2)  run zip -q -r -y -Z bzip2 "$theirs" "$CORPUS" ;;
         zip+ppmd)   run 7z a -tzip -mm=PPMd -bso0 -bsp0 -snl "$theirs" "$CORPUS" ;;
+        zip+deflate64) run 7z a -tzip -mm=Deflate64 -bso0 -bsp0 -snl "$theirs" "$CORPUS" ;;
+        zip+lzma)   run 7z a -tzip -mm=LZMA -bso0 -bsp0 -snl "$theirs" "$CORPUS" ;;
+        zip+xz)     run 7z a -tzip -mm=XZ -bso0 -bsp0 -snl "$theirs" "$CORPUS" ;;
+        zip+zstd)   run bsdtar --format zip --options zip:compression=zstd -cf "$theirs" -C "$CORPUS" . ;;
+        7z+deflate64) run 7z a -t7z -m0=Deflate64 -bso0 -bsp0 -snl "$theirs" "$CORPUS" ;;
+        7z+lzma)    run 7z a -t7z -m0=LZMA -bso0 -bsp0 -snl "$theirs" "$CORPUS" ;;
+        7z+bcj)     run 7z a -t7z -m0=BCJ -m1=LZMA2 -bso0 -bsp0 -snl "$theirs" "$CORPUS" ;;
+        7z+delta)   run 7z a -t7z -m0=Delta:4 -m1=LZMA2 -bso0 -bsp0 -snl "$theirs" "$CORPUS" ;;
         7z+store)   run 7z a -t7z -m0=Copy -bso0 -bsp0 -snl "$theirs" "$CORPUS" ;;
         7z+deflate) run 7z a -t7z -m0=Deflate -bso0 -bsp0 -snl "$theirs" "$CORPUS" ;;
         7z+bzip2)   run 7z a -t7z -m0=BZip2 -bso0 -bsp0 -snl "$theirs" "$CORPUS" ;;
@@ -112,7 +108,13 @@ tool_extract() {
     local fmt=$1 src=$2 dest=$3 entry tool
     entry="${TOOL[$fmt]}"; tool="${entry%%:*}"
     case "$tool" in
-        tar) run tar -xf "$src" -C "$dest" ;;
+        tar)
+            case "$fmt" in
+                tar.lz4) run tar --use-compress-program=lz4 -xf "$src" -C "$dest" ;;
+                *)       run tar -xf "$src" -C "$dest" ;;
+            esac
+            ;;
+        bsdtar) run bsdtar -xf "$src" -C "$dest" ;;
         zip) run unzip -qq -o "$src" -d "$dest" ;;
         7z)  run 7z x -y -bso0 -bsp0 -snl "$src" "-o$dest" ;;
     esac
@@ -121,7 +123,7 @@ tool_extract() {
 echo
 echo "corpus: $(human "$INPUT") in $FILES files, at $(nproc 2>/dev/null || echo '?') cores"
 echo "COMPLIANCE — each tool reads what we write, and we read what it writes"
-printf '%-11s | %-8s | %-18s | %-18s | %s\n' format tool "they read ours" "we read theirs" "verdict"
+printf '%-14s | %-8s | %-18s | %-18s | %s\n' format tool "they read ours" "we read theirs" "verdict"
 printf '%s\n' "--------------------------------------------------------------------------------------"
 
 COMPLIANCE_FAILURES=0
@@ -133,7 +135,7 @@ trees_match() {
 for fmt in "${FORMATS[@]}"; do
     entry="${TOOL[$fmt]}"; tool="${entry%%:*}"
     if ! have "$tool"; then
-        printf '%-11s | %-8s | %-18s | %-18s | %s\n' ".$fmt" "$tool" "-" "-" "tool not installed"
+        printf '%-14s | %-8s | %-18s | %-18s | %s\n' ".$fmt" "$tool" "-" "-" "tool not installed"
         continue
     fi
 
@@ -144,7 +146,7 @@ for fmt in "${FORMATS[@]}"; do
 
     theirs_create "$fmt" "$theirs"
     if [ ! -s "$theirs" ]; then
-        printf '%-11s | %-8s | %-18s | %-18s | %s\n' ".$fmt" "$tool" "-" "-" "$tool cannot create it here"
+        printf '%-14s | %-8s | %-18s | %-18s | %s\n' ".$fmt" "$tool" "-" "-" "$tool cannot create it here"
         rm -rf "$WORK/c-from-ours" "$WORK/c-from-theirs"; rm -f "$ours" "$theirs"
         continue
     fi
@@ -173,7 +175,7 @@ for fmt in "${FORMATS[@]}"; do
     verdict="PASS"
     case "$they_ok$we_ok" in *no*) verdict="FAIL"; COMPLIANCE_FAILURES=$((COMPLIANCE_FAILURES + 1)) ;; esac
 
-    printf '%-11s | %-8s | %-18s | %-18s | %s\n' ".$fmt" "$tool" "$they_ok" "$we_ok" "$verdict"
+    printf '%-14s | %-8s | %-18s | %-18s | %s\n' ".$fmt" "$tool" "$they_ok" "$we_ok" "$verdict"
     rm -rf "$WORK/c-from-ours" "$WORK/c-from-theirs"
     rm -f "$ours" "$theirs"
 done
@@ -182,13 +184,13 @@ printf '\n  %s\n' "compliance failures: $COMPLIANCE_FAILURES"
 
 echo
 echo "ENCRYPTION — 7-Zip reads what we encrypt, and we read what it encrypts"
-printf '%-11s | %-10s | %-18s | %-18s | %s\n' format scheme "7z reads ours" "we read theirs" "verdict"
+printf '%-14s | %-10s | %-18s | %-18s | %s\n' format scheme "7z reads ours" "we read theirs" "verdict"
 printf '%s\n' "--------------------------------------------------------------------------------------"
 
 for spec in "zip:aes256:-mem=AES256" "zip:aes192:-mem=AES192" "zip:aes128:-mem=AES128" "zip:zipcrypto:-mem=ZipCrypto" "7z:aes256:"; do
     container="${spec%%:*}"; rest="${spec#*:}"; scheme="${rest%%:*}"; tflag="${rest#*:}"
     if ! have 7z; then
-        printf '%-11s | %-10s | %-18s | %-18s | %s\n' ".$container" "$scheme" "-" "-" "7z not installed"
+        printf '%-14s | %-10s | %-18s | %-18s | %s\n' ".$container" "$scheme" "-" "-" "7z not installed"
         continue
     fi
 
@@ -218,13 +220,13 @@ for spec in "zip:aes256:-mem=AES256" "zip:aes192:-mem=AES192" "zip:aes128:-mem=A
 
     verdict="PASS"
     case "$they_ok$we_ok" in *no*) verdict="FAIL"; COMPLIANCE_FAILURES=$((COMPLIANCE_FAILURES + 1)) ;; esac
-    printf '%-11s | %-10s | %-18s | %-18s | %s\n' ".$container" "$scheme" "$they_ok" "$we_ok" "$verdict"
+    printf '%-14s | %-10s | %-18s | %-18s | %s\n' ".$container" "$scheme" "$they_ok" "$we_ok" "$verdict"
     rm -rf "$WORK/e-from-ours" "$WORK/e-from-theirs"; rm -f "$ours" "$theirs"
 done
 
 echo
 echo "VOLUMES — split archives, read back by us and by 7-Zip"
-printf '%-11s | %10s | %7s | %-18s | %s\n' format "piece" "pieces" "we read ours" "7z reads ours"
+printf '%-14s | %10s | %7s | %-18s | %s\n' format "piece" "pieces" "we read ours" "7z reads ours"
 printf '%s\n' "---------------------------------------------------------------------------"
 
 for container in zip 7z; do
@@ -253,7 +255,7 @@ for container in zip 7z; do
     fi
 
     case "$we_ok$they_ok" in *no*) COMPLIANCE_FAILURES=$((COMPLIANCE_FAILURES + 1)) ;; esac
-    printf '%-11s | %10s | %7s | %-18s | %s\n' ".$container" "4.0M" "$pieces" "$we_ok" "$they_ok"
+    printf '%-14s | %10s | %7s | %-18s | %s\n' ".$container" "4.0M" "$pieces" "$we_ok" "$they_ok"
     rm -rf "$WORK/v-out" "$vdir"
 done
 
@@ -265,7 +267,7 @@ fi
 
 echo
 echo "CREATION"
-printf '%-11s | %8s %8s %8s %7s | %8s %8s %8s\n' format time peak size ratio "tool" "time" "size"
+printf '%-14s | %8s %8s %8s %7s | %8s %8s %8s\n' format time peak size ratio "tool" "time" "size"
 printf '%s\n' "------------------------------------------------------------------------------------"
 
 for fmt in "${FORMATS[@]}"; do
@@ -287,7 +289,7 @@ for fmt in "${FORMATS[@]}"; do
         t_secs="-"; t_size=0
     fi
 
-    printf '%-11s | %7ss %6sMB %8s %6s%% | %8s %7ss %8s\n' \
+    printf '%-14s | %7ss %6sMB %8s %6s%% | %8s %7ss %8s\n' \
         ".$fmt" "$o_secs" "$o_peak" "$([ "$o_size" -gt 0 ] && human "$o_size" || echo '-')" \
         "$([ "$o_size" -gt 0 ] && pct "$o_size" "$INPUT" || echo '-')" \
         "$tool" "$t_secs" "$([ "$t_size" -gt 0 ] && human "$t_size" || echo '-')"
@@ -295,7 +297,7 @@ done
 
 echo
 echo "EXTRACTION"
-printf '%-11s | %8s %8s %9s | %8s %8s\n' format time peak "MB/s" "tool" "time"
+printf '%-14s | %8s %8s %9s | %8s %8s\n' format time peak "MB/s" "tool" "time"
 printf '%s\n' "----------------------------------------------------------------"
 
 for fmt in "${FORMATS[@]}"; do
@@ -318,19 +320,19 @@ for fmt in "${FORMATS[@]}"; do
         t_secs="-"
     fi
 
-    printf '%-11s | %7ss %6sMB %9s | %8s %7ss\n' ".$fmt" "$o_secs" "$o_peak" \
+    printf '%-14s | %7ss %6sMB %9s | %8s %7ss\n' ".$fmt" "$o_secs" "$o_peak" \
         "$([ "$o_secs" != "-" ] && rate "$INPUT" "$o_secs" || echo '-')" "$tool" "$t_secs"
 done
 
 echo
 echo "COMPRESSION LEVELS (ours)"
-printf '%-11s | %23s | %23s | %23s\n' format "fast" "default" "best"
+printf '%-14s | %23s | %23s | %23s\n' format "fast" "default" "best"
 printf '%s\n' "-------------------------------------------------------------------------------------------"
 
 for fmt in "${FORMATS[@]}"; do
     [ -n "${READONLY[$fmt]:-}" ] && continue
     [ "$fmt" = tar ] && continue
-    printf '%-11s |' ".$fmt"
+    printf '%-14s |' ".$fmt"
     for level in fast default best; do
         out=$(arc "$fmt" "lvl-$level"); rm -f "$out"
         ours_create "$fmt" "$out" --level "$level"

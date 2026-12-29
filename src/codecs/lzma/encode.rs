@@ -19,8 +19,8 @@ const START_POS_MODEL_INDEX: u32 = 4;
 const END_POS_MODEL_INDEX: u32 = 14;
 const FULL_DISTANCES: u32 = 1 << (END_POS_MODEL_INDEX >> 1);
 
-pub const MATCH_MIN_LEN: u32 = 2;
-pub const MATCH_MAX_LEN: u32 = 273;
+pub(crate) const MATCH_MIN_LEN: u32 = 2;
+pub(crate) const MATCH_MAX_LEN: u32 = 273;
 
 const LEN_SYMBOLS: usize = (MATCH_MAX_LEN - MATCH_MIN_LEN + 1) as usize;
 const POS_STATES: usize = 1 << MAX_POS_BITS;
@@ -1392,9 +1392,9 @@ const SPAN_WORTH_HELP: usize = 1 << 16;
 
 const PENDING: usize = 3 << 20;
 
-pub fn properties_byte(props: Properties) -> u8 { ((props.pb * 5 + props.lp) * 9 + props.lc) as u8 }
+pub(crate) fn properties_byte(props: Properties) -> u8 { ((props.pb * 5 + props.lp) * 9 + props.lc) as u8 }
 
-pub fn compress_raw(data: &[u8], props: Properties, depth: usize) -> Result<Vec<u8>> {
-    let mut encoder = Encoder::new(props);
-    encoder.encode(data, Vec::new(), depth)
+pub(crate) fn properties_bytes(props: Properties) -> [u8; 5] {
+    let [a, b, c, d] = props.dict_size.to_le_bytes();
+    [properties_byte(props), a, b, c, d]
 }

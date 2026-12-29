@@ -4,7 +4,7 @@ use crate::codecs::Encoder;
 use crate::utils::error::Result;
 
 #[derive(Debug)]
-pub struct StoreEncoder<W> {
+pub(crate) struct StoreEncoder<W> {
     inner: W,
     written: u64,
 }

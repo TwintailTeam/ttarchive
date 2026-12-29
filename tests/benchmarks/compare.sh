@@ -1,24 +1,8 @@
 #!/usr/bin/env bash
-# Benchmark ttarchive against other ZIP and 7z implementations on identical
-# inputs.
-#
-#   ./benchmarks/compare.sh [work-dir]
-#
-# Builds the `ttar` example first, generates three corpora, then times every
-# tool on every mode it supports. Tools that are not installed are skipped.
-#
-# Notes on fairness:
-#   * ttarchive is measured twice: `ttar` uses all cores, `ttar-1t` is pinned to
-#     one thread so it can be compared with the single-threaded tools.
-#   * Info-ZIP `zip` and CPython `zipfile` are single-threaded by design.
-#   * 7-Zip uses multiple threads where it can.
-#   * Compression levels are each tool's default unless a row says otherwise.
-#   * Caches are dropped between phases only insofar as `sync` allows without
-#     root, so treat small differences as noise.
 
 set -u
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 WORK="${1:-$ROOT/target/bench}"
 TTAR="$ROOT/target/release/examples/ttar"
 
@@ -47,14 +31,12 @@ echo "generating corpora in $WORK ..."
 
 if [ ! -d corpus-text ]; then
     mkdir -p corpus-text
-    # ~1 GiB of compressible text.
     yes "the quick brown fox jumps over the lazy dog and keeps on running" \
         | head -c $((1024 * 1024 * 1024)) > corpus-text/text.txt
 fi
 
 if [ ! -d corpus-noise ]; then
     mkdir -p corpus-noise
-    # 512 MiB of incompressible data.
     head -c $((512 * 1024 * 1024)) /dev/urandom > corpus-noise/noise.bin
 fi
 

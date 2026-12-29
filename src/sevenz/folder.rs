@@ -32,7 +32,7 @@ pub struct Folder {
 }
 
 impl Folder {
-    pub fn footprint(&self) -> usize { size_of::<Folder>() + self.coders.iter().map(|coder| size_of::<Coder>() + coder.properties.len()).sum::<usize>() + self.bind_pairs.len() * size_of::<BindPair>() + (self.packed_indices.len() + self.total_out_streams()) * size_of::<u64>() + 3 * size_of::<u64>() }
+    pub(crate) fn footprint(&self) -> usize { size_of::<Folder>() + self.coders.iter().map(|coder| size_of::<Coder>() + coder.properties.len()).sum::<usize>() + self.bind_pairs.len() * size_of::<BindPair>() + (self.packed_indices.len() + self.total_out_streams()) * size_of::<u64>() + 3 * size_of::<u64>() }
 
     pub fn read(cursor: &mut Cursor<'_>) -> Result<Self> {
         let num_coders = count(cursor, "coders in a folder")?;
@@ -111,9 +111,9 @@ impl Folder {
 
     pub fn total_out_streams(&self) -> usize { self.coders.iter().map(|coder| coder.out_streams).sum() }
 
-    pub fn first_in_stream_of(&self, coder: usize) -> usize { self.coders[..coder].iter().map(|c| c.in_streams).sum() }
+    pub(crate) fn first_in_stream_of(&self, coder: usize) -> usize { self.coders[..coder].iter().map(|c| c.in_streams).sum() }
 
-    pub fn coder_of_out_stream(&self, out_index: usize) -> Result<usize> {
+    pub(crate) fn coder_of_out_stream(&self, out_index: usize) -> Result<usize> {
         let mut seen = 0usize;
         for (index, coder) in self.coders.iter().enumerate() {
             seen += coder.out_streams;
@@ -124,7 +124,7 @@ impl Folder {
         Err(Error::malformed("7z folder references an output stream past its last coder"))
     }
 
-    pub fn bind_pair_for_in_stream(&self, in_index: usize) -> Option<&BindPair> { self.bind_pairs.iter().find(|pair| pair.in_index == in_index) }
+    pub(crate) fn bind_pair_for_in_stream(&self, in_index: usize) -> Option<&BindPair> { self.bind_pairs.iter().find(|pair| pair.in_index == in_index) }
 
     pub fn main_out_stream(&self) -> Result<usize> { (0..self.total_out_streams()).find(|&index| !self.bind_pairs.iter().any(|pair| pair.out_index == index)).ok_or_else(|| Error::malformed("7z folder binds every output stream, so it produces nothing")) }
 
@@ -133,13 +133,13 @@ impl Folder {
         self.unpack_sizes.get(main).copied().ok_or_else(|| Error::malformed("7z folder is missing the unpacked size of its output stream"))
     }
 
-    pub fn packed_stream_at(&self, in_index: usize) -> Option<usize> { self.packed_indices.iter().position(|&i| i == in_index) }
+    pub(crate) fn packed_stream_at(&self, in_index: usize) -> Option<usize> { self.packed_indices.iter().position(|&i| i == in_index) }
 
     pub fn unsupported(&self) -> Option<Error> { self.coders.iter().find(|coder| coder.codec == Codec::Foreign).and_then(|coder| Codec::from_id(coder.id).err()) }
 
     pub fn is_encrypted(&self) -> bool { self.coders.iter().any(|coder| coder.codec == Codec::Aes256Sha256) }
 
-    pub fn explain(&self, error: Error) -> Error {
+    pub(crate) fn explain(&self, error: Error) -> Error {
         match error {
             Error::Malformed { .. } | Error::ChecksumMismatch { .. } | Error::SizeMismatch { .. } if self.is_encrypted() => Error::WrongPassword,
             other => other,
@@ -149,7 +149,7 @@ impl Folder {
     pub fn is_linear(&self) -> bool { self.coders.iter().all(|coder| coder.in_streams == 1 && coder.out_streams == 1) }
 }
 
-pub fn read_unpack_sizes(cursor: &mut Cursor<'_>, folders: &mut [Folder]) -> Result<()> {
+pub(crate) fn read_unpack_sizes(cursor: &mut Cursor<'_>, folders: &mut [Folder]) -> Result<()> {
     for folder in folders {
         let outputs = folder.total_out_streams();
         folder.unpack_sizes = Vec::with_capacity(outputs);

@@ -181,7 +181,7 @@ fn every_writable_method_round_trips_through_the_public_api() {
     let dir = common::TempDir::new("api-methods");
     let source = sample(&dir);
 
-    for method in [Method::Store, Method::Deflate, Method::Bzip2, Method::Ppmd] {
+    for method in [Method::Store, Method::Deflate, Method::Deflate64, Method::Bzip2, Method::Lzma, Method::Zstd, Method::Xz, Method::Ppmd] {
         assert!(method.can_encode(), "{method:?} should be writable");
 
         let archive = dir.join(format!("m{}.zip", method.code()));
@@ -198,7 +198,7 @@ fn a_decode_only_method_is_refused_at_creation() {
     let dir = common::TempDir::new("api-decode-only");
     let source = sample(&dir);
 
-    for method in [Method::Lzma, Method::Xz, Method::Zstd, Method::Deflate64, Method::Shrink] {
+    for method in [Method::Shrink, Method::Reduce(1), Method::Reduce(4), Method::Implode] {
         assert!(!method.can_encode(), "{method:?} must be decode only");
         let archive = dir.join("x.zip");
         let result = Archive::new(&archive).set_method(method).create_from([&source]);

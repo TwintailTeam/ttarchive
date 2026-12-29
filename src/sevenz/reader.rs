@@ -16,7 +16,7 @@ const MAX_HEADER_LEN: u64 = 1 << 31;
 
 const MAX_HEADER_WRAPPINGS: usize = 4;
 
-pub const MAX_STUB: u64 = 1 << 23;
+const MAX_STUB: u64 = 1 << 23;
 
 const SEARCH_PIECE: u64 = 1 << 20;
 
@@ -52,7 +52,7 @@ impl SevenZReader<ArchiveSource> {
 impl<S: Source> SevenZReader<S> {
     pub fn new(source: S) -> Result<Self> { SevenZReader::with_password(source, None) }
 
-    pub fn with_password(source: S, password: Option<Password>) -> Result<Self> { SevenZReader::within(source, password, MemoryLimit::default()) }
+    fn with_password(source: S, password: Option<Password>) -> Result<Self> { SevenZReader::within(source, password, MemoryLimit::default()) }
 
     pub fn within(source: S, password: Option<Password>, limit: MemoryLimit) -> Result<Self> {
         let (base, signature) = locate(&source)?;
@@ -94,8 +94,6 @@ impl<S: Source> SevenZReader<S> {
     pub fn source(&self) -> &S { &self.source }
 
     pub fn base(&self) -> u64 { self.base }
-
-    pub fn packed_stream_at(&self, index: usize) -> Result<u64> { packed_offset(&self.header.streams, Some(&self.pack_starts), index, self.base) }
 
     pub fn folder_reader(&self, index: usize) -> Result<Stream<'_>> { self.folder_reader_on(index, 1) }
 
@@ -200,10 +198,6 @@ fn packed_offset(streams: &StreamsInfo, starts: Option<&[u64]>, index: usize, ba
     };
     within.checked_add(spec::SIGNATURE_HEADER_LEN as u64).and_then(|at| at.checked_add(base)).ok_or_else(|| Error::malformed("7z packed stream lies past the end of the file"))
 }
-
-pub fn folder_stream<'a, S: Source>(source: &'a S, streams: &StreamsInfo, index: usize, password: Option<&Password>) -> Result<Stream<'a>> { folder_stream_within(source, streams, index, &chain::Context { password, ..chain::Context::default() }) }
-
-pub fn folder_stream_within<'a, S: Source>(source: &'a S, streams: &StreamsInfo, index: usize, context: &chain::Context<'_>) -> Result<Stream<'a>> { open_folder(source, streams, index, context, 0, None) }
 
 fn open_folder<'a, S: Source>(source: &'a S, streams: &StreamsInfo, index: usize, context: &chain::Context<'_>, base: u64, starts: Option<&[u64]>) -> Result<Stream<'a>> {
     let folder = streams.folders.get(index).ok_or_else(|| Error::malformed(format!("7z archive has no folder {index}")))?;

@@ -112,3 +112,92 @@ fn round(lane: u64, value: u64) -> u64 { lane.wrapping_add(value.wrapping_mul(PR
 
 #[inline(always)]
 fn merge(hash: u64, lane: u64) -> u64 { (hash ^ round(0, lane)).wrapping_mul(PRIME1).wrapping_add(PRIME4) }
+
+const PRIME32_1: u32 = 0x9E37_79B1;
+const PRIME32_2: u32 = 0x85EB_CA77;
+const PRIME32_3: u32 = 0xC2B2_AE3D;
+const PRIME32_4: u32 = 0x27D4_EB2F;
+const PRIME32_5: u32 = 0x1656_67B1;
+
+pub struct XxHash32 {
+    lanes: [u32; 4],
+    buffer: [u8; 16],
+    buffered: usize,
+    total: u64,
+    seed: u32,
+}
+
+impl Default for XxHash32 {
+    fn default() -> Self { Self::new(0) }
+}
+
+impl XxHash32 {
+    pub fn new(seed: u32) -> Self { XxHash32 { lanes: [seed.wrapping_add(PRIME32_1).wrapping_add(PRIME32_2), seed.wrapping_add(PRIME32_2), seed, seed.wrapping_sub(PRIME32_1)], buffer: [0u8; 16], buffered: 0, total: 0, seed } }
+
+    pub fn hash(data: &[u8]) -> u32 {
+        let mut state = XxHash32::new(0);
+        state.update(data);
+        state.finish()
+    }
+
+    pub fn update(&mut self, mut data: &[u8]) {
+        self.total = self.total.wrapping_add(data.len() as u64);
+
+        if self.buffered > 0 {
+            let want = (16 - self.buffered).min(data.len());
+            self.buffer[self.buffered..self.buffered + want].copy_from_slice(&data[..want]);
+            self.buffered += want;
+            data = &data[want..];
+            if self.buffered < 16 {
+                return;
+            }
+            absorb32(&mut self.lanes, &self.buffer);
+            self.buffered = 0;
+        }
+
+        let mut lanes = self.lanes;
+        let (blocks, rest) = data.as_chunks::<16>();
+        for block in blocks {
+            absorb32(&mut lanes, block);
+        }
+        self.lanes = lanes;
+
+        self.buffer[..rest.len()].copy_from_slice(rest);
+        self.buffered = rest.len();
+    }
+
+    pub fn finish(&self) -> u32 {
+        let mut hash = if self.total >= 16 {
+            let [a, b, c, d] = self.lanes;
+            a.rotate_left(1).wrapping_add(b.rotate_left(7)).wrapping_add(c.rotate_left(12)).wrapping_add(d.rotate_left(18))
+        } else {
+            self.seed.wrapping_add(PRIME32_5)
+        };
+
+        hash = hash.wrapping_add(self.total as u32);
+
+        let (words, tail) = self.buffer[..self.buffered].as_chunks::<4>();
+        for word in words {
+            hash = hash.wrapping_add(u32::from_le_bytes(*word).wrapping_mul(PRIME32_3));
+            hash = hash.rotate_left(17).wrapping_mul(PRIME32_4);
+        }
+        for &byte in tail {
+            hash = hash.wrapping_add((byte as u32).wrapping_mul(PRIME32_5));
+            hash = hash.rotate_left(11).wrapping_mul(PRIME32_1);
+        }
+
+        hash ^= hash >> 15;
+        hash = hash.wrapping_mul(PRIME32_2);
+        hash ^= hash >> 13;
+        hash = hash.wrapping_mul(PRIME32_3);
+        hash ^= hash >> 16;
+        hash
+    }
+}
+
+#[inline(always)]
+fn absorb32(lanes: &mut [u32; 4], block: &[u8; 16]) {
+    for (lane, word) in lanes.iter_mut().zip(block.as_chunks::<4>().0) {
+        *lane = lane.wrapping_add(u32::from_le_bytes(*word).wrapping_mul(PRIME32_2)).rotate_left(13).wrapping_mul(PRIME32_1);
+    }
+}

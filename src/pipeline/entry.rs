@@ -28,8 +28,7 @@ pub enum EntryDetail {
     Tar(TarDetail),
     /// The entry came from a 7z.
     SevenZ(SevenZDetail),
-    /// The entry is the whole of a compressed file that holds no archive,
-    /// such as `notes.txt.gz`.
+    /// The entry is a compressed file that holds no archive.
     Bare,
 }
 
@@ -95,14 +94,10 @@ pub struct SevenZDetail {
     /// The checksum the header recorded for these bytes, if it recorded one.
     pub crc: Option<u32>,
 
-    /// The Windows attribute word, whose high sixteen bits hold a Unix mode when
-    /// [`crate::sevenz::spec::attribute::UNIX_EXTENSION`] is set in the low ones.
+    /// The Windows attribute word, with a Unix mode in its high half if recorded.
     pub attributes: Option<u32>,
 
-    /// This is a deletion marker rather than a real entry.
-    ///
-    /// An incremental 7z records one to mark a path as removed. Extracting it
-    /// deletes that path if present.
+    /// This is a deletion marker. Extracting it deletes that path.
     pub is_anti: bool,
 }
 
@@ -116,9 +111,6 @@ pub struct ZipDetail {
     pub comment: String,
 
     /// The raw method number, as stored.
-    ///
-    /// Left unresolved so that listing never fails on an entry whose method
-    /// this build cannot decode. [`ZipDetail::method`] resolves it.
     pub method_code: u16,
 
     /// CRC-32 of the uncompressed data.
@@ -127,14 +119,10 @@ pub struct ZipDetail {
     /// Size of the stored, compressed data.
     pub compressed_size: u64,
 
-    /// Offset of this entry's local file header within [`ZipDetail::disk_start`].
-    ///
-    /// A global file offset for a single-volume archive.
+    /// Offset of the local header within [`ZipDetail::disk_start`].
     pub local_header_offset: u64,
 
-    /// Segment on which this entry's local header lives.
-    ///
-    /// Always 0 unless the archive is split across volumes.
+    /// The volume holding the local header. Always 0 in a single file.
     pub disk_start: u32,
 
     /// General purpose bit flags.
@@ -161,9 +149,6 @@ pub struct ZipDetail {
 
 impl ZipDetail {
     /// The compression method, or an error if this build does not know it.
-    ///
-    /// An AE-x encrypted entry stores 99 as its method and keeps the real one
-    /// in an extra field. This returns the real one.
     pub fn method(&self) -> crate::Result<crate::codecs::Method> { crate::codecs::Method::from_code(self.effective_method_code()) }
 
     /// The method number used for the data.

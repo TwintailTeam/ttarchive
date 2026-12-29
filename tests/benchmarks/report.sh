@@ -1,18 +1,4 @@
 #!/usr/bin/env bash
-# Full benchmark report: ttarchive against every other archiver installed,
-# across every mode it supports. ZIP first, then the 7z sections at the end.
-#
-#   cargo build --release --examples && ./tests/benchmarks/report.sh
-#
-# Corpora are generated once into target/bench and reused. Delete that directory
-# to reclaim the space (~4 GB including archives).
-#
-# Fairness notes:
-#   * ttarchive is measured at 1 thread and at full parallelism. Info-ZIP `zip`,
-#     `unzip` and CPython are single-threaded by design; 7-Zip threads some modes.
-#   * Each tool runs at its own default compression level unless stated.
-#   * `sync` is called after each run so buffered writes are included.
-#   * Timings are wall clock, single run — treat sub-5% differences as noise.
 
 set -u
 
@@ -289,7 +275,6 @@ printf '%-30s %9s %9s %9s %14s\n' CODER "ttarchive" "PEAK(MiB)" "7z" "INPUT(B)"
 have 7z && for spec in "LZMA2:-m0=LZMA2" "LZMA:-m0=LZMA" "PPMd:-m0=PPMd" "BZip2:-m0=BZip2" "Deflate:-m0=Deflate" "Copy:-m0=Copy" "BCJ2:-m0=BCJ2" "BCJ:-m0=BCJ -m1=LZMA2" "ARM64:-m0=ARM64 -m1=LZMA2" "Delta:-m0=Delta:4 -m1=LZMA2"; do
     name="${spec%%:*}"; margs="${spec#*:}"
     rm -f n-$name.7z
-    # shellcheck disable=SC2086
     7z a -bso0 -bsp0 $margs n-$name.7z corpus-codec >/dev/null 2>&1 || { printf '%-30s %9s\n' "$name" "unsupported"; continue; }
     rm -rf nx; tm "$TTAR" extract n-$name.7z nx
     a=$RUN_SECS; peak=$RUN_PEAK

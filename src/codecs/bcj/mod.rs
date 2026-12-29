@@ -13,8 +13,8 @@ pub const ARM64: u64 = 0x0A;
 pub const RISCV: u64 = 0x0B;
 pub const LZMA2: u64 = 0x21;
 
-pub const SWAP2: u64 = (1 << 63) | 2;
-pub const SWAP4: u64 = (1 << 63) | 4;
+pub(crate) const SWAP2: u64 = (1 << 63) | 2;
+pub(crate) const SWAP4: u64 = (1 << 63) | 4;
 
 pub fn decode(id: u64, props: &[u8], data: &mut [u8]) -> Result<()> { convert(id, props, data, Way::Decode) }
 

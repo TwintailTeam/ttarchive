@@ -1,9 +1,8 @@
 use std::io::{self, BufRead, Read, Seek, SeekFrom, Write};
 
 use crate::utils::crc32::Crc32;
-use crate::utils::progress::Reporter;
 
-pub const COPY_BUF: usize = 128 * 1024;
+pub(crate) const COPY_BUF: usize = 128 * 1024;
 
 pub fn open(path: &std::path::Path) -> io::Result<std::fs::File> { named(std::fs::File::open(path), path) }
 
@@ -24,10 +23,6 @@ impl<R: Read> Limited<R> {
     pub fn new(inner: R, limit: u64) -> Self { Limited { inner, remaining: limit } }
 
     pub fn remaining(&self) -> u64 { self.remaining }
-
-    pub fn into_inner(self) -> R { self.inner }
-
-    pub fn get_mut(&mut self) -> &mut R { &mut self.inner }
 }
 
 impl<R: Read> Read for Limited<R> {
@@ -60,7 +55,7 @@ impl<R: BufRead> BufRead for Limited<R> {
 }
 
 #[derive(Debug)]
-pub struct CrcReader<R> {
+pub(crate) struct CrcReader<R> {
     inner: R,
     crc: Crc32,
     count: u64,
@@ -72,8 +67,6 @@ impl<R: Read> CrcReader<R> {
     pub fn crc(&self) -> u32 { self.crc.finish() }
 
     pub fn count(&self) -> u64 { self.count }
-
-    pub fn into_inner(self) -> R { self.inner }
 }
 
 impl<R: Read> Read for CrcReader<R> {
@@ -86,35 +79,7 @@ impl<R: Read> Read for CrcReader<R> {
 }
 
 #[derive(Debug)]
-pub struct CrcWriter<W> {
-    inner: W,
-    crc: Crc32,
-    count: u64,
-}
-
-impl<W: Write> CrcWriter<W> {
-    pub fn new(inner: W) -> Self { CrcWriter { inner, crc: Crc32::new(), count: 0 } }
-
-    pub fn crc(&self) -> u32 { self.crc.finish() }
-
-    pub fn count(&self) -> u64 { self.count }
-
-    pub fn into_inner(self) -> W { self.inner }
-}
-
-impl<W: Write> Write for CrcWriter<W> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let n = self.inner.write(buf)?;
-        self.crc.update(&buf[..n]);
-        self.count += n as u64;
-        Ok(n)
-    }
-
-    fn flush(&mut self) -> io::Result<()> { self.inner.flush() }
-}
-
-#[derive(Debug)]
-pub struct CountingWriter<W> {
+pub(crate) struct CountingWriter<W> {
     inner: W,
     offset: u64,
 }
@@ -124,11 +89,11 @@ impl<W: Write> CountingWriter<W> {
 
     pub fn offset(&self) -> u64 { self.offset }
 
-    pub fn rewind_to(&mut self, offset: u64) { self.offset = offset; }
+    pub(crate) fn rewind_to(&mut self, offset: u64) { self.offset = offset; }
 
     pub fn into_inner(self) -> W { self.inner }
 
-    pub fn get_mut(&mut self) -> &mut W { &mut self.inner }
+    pub(crate) fn get_mut(&mut self) -> &mut W { &mut self.inner }
 }
 
 impl<W: Write> Write for CountingWriter<W> {
@@ -145,28 +110,6 @@ impl<W: Write> Write for CountingWriter<W> {
         self.offset += buf.len() as u64;
         Ok(())
     }
-}
-
-#[derive(Debug)]
-pub struct ProgressWriter<W> {
-    inner: W,
-    reporter: Reporter,
-}
-
-impl<W: Write> ProgressWriter<W> {
-    pub fn new(inner: W, reporter: Reporter) -> Self { ProgressWriter { inner, reporter } }
-
-    pub fn into_inner(self) -> W { self.inner }
-}
-
-impl<W: Write> Write for ProgressWriter<W> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let n = self.inner.write(buf)?;
-        self.reporter.add_bytes(n as u64);
-        Ok(n)
-    }
-
-    fn flush(&mut self) -> io::Result<()> { self.inner.flush() }
 }
 
 #[derive(Debug)]

@@ -6,7 +6,7 @@ use crate::codecs::lzma::lzma2;
 use crate::utils::crc64::Crc64;
 use crate::utils::error::{Error, Result, Unsupported};
 
-pub const MAGIC: [u8; 6] = [0xfd, b'7', b'z', b'X', b'Z', 0x00];
+pub(crate) const MAGIC: [u8; 6] = [0xfd, b'7', b'z', b'X', b'Z', 0x00];
 const FOOTER_MAGIC: [u8; 2] = *b"YZ";
 
 const CHECK_CRC64: u8 = 0x04;
@@ -14,11 +14,9 @@ const CHECK_LEN: usize = 8;
 
 const FILTER_LZMA2: u64 = 0x21;
 
-/// A filter that can be applied to a block before compression.
+/// A filter applied to the data before it is compressed.
 ///
-/// Each one rewrites the data so that it compresses better, and the decoder
-/// undoes it after decompressing. The branch filters rewrite jump targets for
-/// one instruction set, so they help only on code built for it.
+/// A branch filter helps only programs built for its instruction set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Filter {
     /// Subtract each byte from the one this many positions earlier, 1 to 256.
@@ -122,7 +120,6 @@ fn block_header(dict_code: u8, filter: Option<(u64, Vec<u8>)>) -> Vec<u8> {
 
 pub fn compress(data: &[u8], props: Properties, depth: usize) -> Result<Vec<u8>> { compress_unless(data, props, depth, &NEVER) }
 
-/// Compress to the xz format, applying `filter` before compression.
 pub fn compress_with(data: &[u8], props: Properties, depth: usize, filter: Filter) -> Result<Vec<u8>> { compress_filtered_unless(data, props, depth, Some(filter), &NEVER) }
 
 static NEVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -203,15 +200,17 @@ impl<W: Write> Write for Counted<W> {
 }
 
 pub struct Writer<W: Write> {
-    inner: lzma2::Writer<Counted<W>>,
+    inner: lzma2::BlockWriter<Counted<W>>,
     check: Crc64,
     uncompressed: u64,
     header_len: usize,
 }
 
 impl<W: Write> Writer<W> {
-    pub fn new(mut out: W, depth: usize, level: crate::codecs::Level) -> Result<Self> {
-        let dict = crate::codecs::lzma::encode::dictionary_at(usize::MAX, level);
+    pub fn new(out: W, depth: usize, level: crate::codecs::Level) -> Result<Self> { Self::sized(out, depth, level, usize::MAX, 1, None) }
+
+    pub(crate) fn sized(mut out: W, depth: usize, level: crate::codecs::Level, expected: usize, threads: usize, cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>) -> Result<Self> {
+        let dict = crate::codecs::lzma::encode::dictionary_at(expected, level);
         let props = Properties { lc: 3, lp: 0, pb: 2, dict_size: dict };
 
         let mut head = Vec::with_capacity(64);
@@ -222,7 +221,7 @@ impl<W: Write> Writer<W> {
         out.write_all(&head)?;
 
         let counted = Counted { inner: out, written: 0 };
-        Ok(Writer { inner: lzma2::Writer::new(counted, props, depth, usize::MAX), check: Crc64::new(), uncompressed: 0, header_len })
+        Ok(Writer { inner: lzma2::BlockWriter::stopping_on(counted, props, depth, expected, threads, cancel), check: Crc64::new(), uncompressed: 0, header_len })
     }
 
     pub fn push(&mut self, bytes: &[u8]) -> Result<()> {

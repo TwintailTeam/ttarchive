@@ -75,10 +75,6 @@ pub enum Error {
     AuthenticationFailed,
 
     /// The archive asks for more memory than the limit allows.
-    ///
-    /// Raise the limit with
-    /// [`Archive::set_memory_limit`](crate::Archive::set_memory_limit) if the
-    /// archive is trusted.
     MemoryLimit {
         /// The bytes the archive asks for.
         needed: u64,

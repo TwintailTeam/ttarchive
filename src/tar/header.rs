@@ -2,27 +2,27 @@ use crate::utils::error::{Error, Result};
 
 pub const BLOCK: usize = 512;
 
-pub const NAME: (usize, usize) = (0, 100);
-pub const MODE: (usize, usize) = (100, 8);
-pub const UID: (usize, usize) = (108, 8);
-pub const GID: (usize, usize) = (116, 8);
+pub(crate) const NAME: (usize, usize) = (0, 100);
+const MODE: (usize, usize) = (100, 8);
+const UID: (usize, usize) = (108, 8);
+const GID: (usize, usize) = (116, 8);
 pub const SIZE: (usize, usize) = (124, 12);
 pub const MTIME: (usize, usize) = (136, 12);
-pub const CHKSUM: (usize, usize) = (148, 8);
-pub const TYPEFLAG: usize = 156;
-pub const LINKNAME: (usize, usize) = (157, 100);
-pub const MAGIC: (usize, usize) = (257, 6);
-pub const VERSION: (usize, usize) = (263, 2);
-pub const UNAME: (usize, usize) = (265, 32);
-pub const GNAME: (usize, usize) = (297, 32);
-pub const DEVMAJOR: (usize, usize) = (329, 8);
-pub const DEVMINOR: (usize, usize) = (337, 8);
-pub const PREFIX: (usize, usize) = (345, 155);
+const CHKSUM: (usize, usize) = (148, 8);
+const TYPEFLAG: usize = 156;
+pub(crate) const LINKNAME: (usize, usize) = (157, 100);
+pub(crate) const MAGIC: (usize, usize) = (257, 6);
+const VERSION: (usize, usize) = (263, 2);
+pub(crate) const UNAME: (usize, usize) = (265, 32);
+pub(crate) const GNAME: (usize, usize) = (297, 32);
+const DEVMAJOR: (usize, usize) = (329, 8);
+const DEVMINOR: (usize, usize) = (337, 8);
+const PREFIX: (usize, usize) = (345, 155);
 
-pub const USTAR_MAGIC: &[u8; 6] = b"ustar\0";
-pub const USTAR_VERSION: &[u8; 2] = b"00";
-pub const GNU_MAGIC: &[u8; 6] = b"ustar ";
-pub const GNU_VERSION: &[u8; 2] = b" \0";
+const USTAR_MAGIC: &[u8; 6] = b"ustar\0";
+const USTAR_VERSION: &[u8; 2] = b"00";
+const GNU_MAGIC: &[u8; 6] = b"ustar ";
+const GNU_VERSION: &[u8; 2] = b" \0";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -76,7 +76,7 @@ impl Kind {
         }
     }
 
-    pub fn to_byte(self) -> u8 {
+    pub(crate) fn to_byte(self) -> u8 {
         match self {
             Kind::Regular => b'0',
             Kind::HardLink => b'1',
@@ -98,7 +98,7 @@ impl Kind {
         }
     }
 
-    pub fn carries_data(self) -> bool { !matches!(self, Kind::Directory | Kind::Symlink | Kind::HardLink | Kind::CharDevice | Kind::BlockDevice | Kind::Fifo) }
+    pub(crate) fn carries_data(self) -> bool { !matches!(self, Kind::Directory | Kind::Symlink | Kind::HardLink | Kind::CharDevice | Kind::BlockDevice | Kind::Fifo) }
 }
 
 #[derive(Debug, Clone)]
@@ -122,7 +122,7 @@ impl Default for Header {
     fn default() -> Self { Header { name: Vec::new(), mode: 0o644, uid: 0, gid: 0, size: 0, mtime: 0, kind: Kind::Regular, linkname: Vec::new(), uname: Vec::new(), gname: Vec::new(), devmajor: 0, devminor: 0, format: Format::Pax } }
 }
 
-pub fn is_zero_block(block: &[u8]) -> bool { block.iter().all(|&b| b == 0) }
+pub(crate) fn is_zero_block(block: &[u8]) -> bool { block.iter().all(|&b| b == 0) }
 
 fn field(block: &[u8], (at, len): (usize, usize)) -> &[u8] { &block[at..at + len] }
 
@@ -192,7 +192,7 @@ pub fn checksum(block: &[u8]) -> (u32, i32) {
     (total, total as i32 - 256 * negative as i32)
 }
 
-pub fn unsigned_checksum(block: &[u8]) -> u32 {
+fn unsigned_checksum(block: &[u8]) -> u32 {
     let head = &block[..CHKSUM.0];
     let tail = &block[CHKSUM.0 + CHKSUM.1..];
     let field = b' ' as u32 * CHKSUM.1 as u32;

@@ -47,19 +47,10 @@ impl Encryption {
         }
     }
 
-    /// How many extra bytes this scheme adds to each entry.
-    pub fn overhead(self) -> u64 {
+    pub(crate) fn overhead(self) -> u64 {
         match self.strength() {
             Some(s) => winzip_aes::overhead(s),
             None => zipcrypto::HEADER_LEN as u64,
-        }
-    }
-
-    /// The ZIP version a reader needs to handle this scheme.
-    pub fn version_needed(self) -> u16 {
-        match self {
-            Encryption::ZipCrypto => 20,
-            _ => 51,
         }
     }
 }
@@ -100,10 +91,7 @@ fn wipe_slice<T: Copy>(slice: &mut [T], zero: T) {
     std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
 }
 
-/// Something that can be overwritten with zeros where it lies.
 pub trait Wipe {
-    /// Overwrite the value with zeros. What it then holds is still a
-    /// valid value of its type, of the same length.
     fn wipe(&mut self);
 }
 
@@ -120,31 +108,17 @@ impl<const N: usize> Wipe for [u64; N] {
 }
 
 impl Wipe for Vec<u8> {
-    /// The bytes in use and the spare room after them, which can hold what
-    /// the vector held before it was last shortened.
     fn wipe(&mut self) {
         wipe_slice(self.as_mut_slice(), 0);
         wipe_slice(self.spare_capacity_mut(), std::mem::MaybeUninit::new(0));
     }
 }
 
-/// A secret that is overwritten with zeros when it is dropped.
-///
-/// For keys, and for anything a key can be worked out from: derived key
-/// material, the hash states HMAC keeps, a password re-encoded for a format.
-/// Without this they stay in freed memory until something else happens to
-/// be written there, to be found in a core dump, a swap file, or by a bug
-/// that reads what it should not.
-///
-/// It guards the copy it holds. A value that is copied out of it, or that
-/// the compiler kept in a register or spilled elsewhere on the stack, is
-/// beyond its reach.
 #[derive(Clone, Default)]
 #[repr(transparent)]
 pub struct Secret<T: Wipe>(T);
 
 impl<T: Wipe> Secret<T> {
-    /// Take charge of `value`.
     pub fn new(value: T) -> Self { Secret(value) }
 }
 

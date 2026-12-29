@@ -11,7 +11,7 @@ use model::{Ppmd7, SYM_END, SYM_ERROR};
 use range::RangeDecoder;
 use range::RangeEncoder;
 
-pub const MIN_MEM_SIZE: u32 = 2048;
+const MIN_MEM_SIZE: u32 = 2048;
 
 pub const MAX_MEM_SIZE: u32 = u32::MAX - 12 * 3;
 

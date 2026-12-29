@@ -38,7 +38,7 @@ fn sha256_agrees() -> bool {
 
     shapes::<64>().into_iter().all(|block| {
         let mut hardware = start;
-        sha256_block(&mut hardware, &block);
+        sha256_blocks(&mut hardware, &block);
 
         let mut software = start;
         sha256::software_block(&mut software, &block);
@@ -52,7 +52,7 @@ fn sha1_agrees() -> bool {
 
     shapes::<64>().into_iter().all(|block| {
         let mut hardware = start;
-        sha1_block(&mut hardware, &block);
+        sha1_blocks(&mut hardware, &block);
 
         let mut software = start;
         sha1::software_block(&mut software, &block);
@@ -79,10 +79,6 @@ pub(crate) fn sha512_block(state: &mut [u64; 8], block: &[u8; 128]) {
     let w = sha512::schedule(block);
     unsafe { sha512_rounds(state, &w) };
 }
-
-pub(crate) fn sha256_block(state: &mut [u32; 8], block: &[u8; 64]) { sha256_blocks(state, block) }
-
-pub(crate) fn sha1_block(state: &mut [u32; 5], block: &[u8; 64]) { sha1_blocks(state, block) }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub(crate) fn sha256_blocks(state: &mut [u32; 8], data: &[u8]) { unsafe { sha256_rounds(state, data) } }

@@ -5,7 +5,8 @@ pub(crate) mod sparse;
 pub mod writer;
 
 pub use header::{Format, Header, Kind};
-pub use reader::{TarEntry, TarReader};
+pub(crate) use reader::TarEntry;
+pub use reader::TarReader;
 pub use writer::TarWriter;
 
 pub fn is_tar(prefix: &[u8]) -> bool {

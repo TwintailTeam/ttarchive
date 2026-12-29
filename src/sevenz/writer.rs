@@ -5,11 +5,13 @@ use std::sync::{Arc, Mutex};
 
 use crate::codecs::bcj;
 use crate::codecs::bzip2::Bzip2Encoder;
-use crate::codecs::deflate::DeflateEncoder;
+use crate::codecs::deflate::{DeflateEncoder, Variant};
 use crate::codecs::lzma::Properties;
-use crate::codecs::lzma::encode::dictionary_at;
+use crate::codecs::lzma::alone;
+use crate::codecs::lzma::encode::{dictionary_at, properties_bytes};
 use crate::codecs::lzma::lzma2::{self, dictionary_code};
 use crate::codecs::ppmd;
+use crate::codecs::xz;
 use crate::codecs::{Encoder, Level};
 use crate::crypto::Password;
 use crate::crypto::aes::BLOCK_SIZE;
@@ -21,7 +23,7 @@ use crate::utils::datetime::filetime_from_unix_nanos;
 use crate::utils::error::{Error, Result, Unsupported};
 use crate::utils::io::COPY_BUF;
 
-pub const DEFAULT_BLOCK_SIZE: u64 = 64 * 1024 * 1024;
+pub(crate) const DEFAULT_BLOCK_SIZE: u64 = 64 * 1024 * 1024;
 
 const MIN_COMPRESSED_HEADER: usize = 128;
 
@@ -66,7 +68,9 @@ pub enum Packing {
     Copy,
     #[default]
     Lzma2,
+    Lzma,
     Deflate,
+    Deflate64,
     Bzip2,
     Ppmd,
 }
@@ -76,7 +80,9 @@ impl Packing {
         match self {
             Packing::Copy => &[0x00],
             Packing::Lzma2 => &[0x21],
+            Packing::Lzma => &[0x03, 0x01, 0x01],
             Packing::Deflate => &[0x04, 0x01, 0x08],
+            Packing::Deflate64 => &[0x04, 0x01, 0x09],
             Packing::Bzip2 => &[0x04, 0x02, 0x02],
             Packing::Ppmd => &[0x03, 0x04, 0x01],
         }
@@ -115,10 +121,10 @@ impl Filter {
         }
     }
 
-    fn is_valid(self) -> bool {
+    fn validated(self) -> Result<Self> {
         match self {
-            Filter::Delta(distance) => (1..=256).contains(&distance),
-            Filter::Branch(_) | Filter::Swap2 | Filter::Swap4 => true,
+            Filter::Delta(distance) if !(1..=256).contains(&distance) => Err(Error::Unsupported(Unsupported::Other("a delta filter whose distance is not between 1 and 256, which is all the coder can record"))),
+            _ => Ok(self),
         }
     }
 
@@ -129,6 +135,25 @@ impl Filter {
             Filter::Swap2 => bcj::Converter::encode(bcj::SWAP2, &[]),
             Filter::Swap4 => bcj::Converter::encode(bcj::SWAP4, &[]),
         }
+    }
+}
+
+impl TryFrom<xz::encode::Filter> for Filter {
+    type Error = Error;
+
+    fn try_from(filter: xz::encode::Filter) -> Result<Self> {
+        let filter = match filter {
+            xz::encode::Filter::Delta(distance) => Filter::Delta(distance),
+            xz::encode::Filter::X86 => Filter::Branch(spec::Branch::X86),
+            xz::encode::Filter::PowerPc => Filter::Branch(spec::Branch::Ppc),
+            xz::encode::Filter::Ia64 => Filter::Branch(spec::Branch::Ia64),
+            xz::encode::Filter::Arm => Filter::Branch(spec::Branch::Arm),
+            xz::encode::Filter::ArmThumb => Filter::Branch(spec::Branch::ArmThumb),
+            xz::encode::Filter::Sparc => Filter::Branch(spec::Branch::Sparc),
+            xz::encode::Filter::Arm64 => Filter::Branch(spec::Branch::Arm64),
+            xz::encode::Filter::RiscV => Filter::Branch(spec::Branch::RiscV),
+        };
+        filter.validated()
     }
 }
 
@@ -155,6 +180,7 @@ impl Write for Tap {
 
 enum Stage {
     Copy(Tap),
+    Lzma(Box<alone::Writer<Tap>>),
     Lzma2(Box<lzma2::Writer<Tap>>),
     Blocks(Cutter),
     Deflate(Box<DeflateEncoder<Tap>>),
@@ -167,6 +193,7 @@ impl Stage {
     fn push(&mut self, bytes: &[u8]) -> Result<()> {
         match self {
             Stage::Copy(tap) => tap.write_all(bytes)?,
+            Stage::Lzma(writer) => writer.push(bytes)?,
             Stage::Lzma2(writer) => writer.push(bytes)?,
             Stage::Blocks(cutter) => cutter.push(bytes),
             Stage::Deflate(encoder) => encoder.write_all(bytes)?,
@@ -180,6 +207,7 @@ impl Stage {
     fn finish(self) -> Result<()> {
         match self {
             Stage::Copy(_) | Stage::Blocks(_) | Stage::Finished => {}
+            Stage::Lzma(writer) => drop(writer.finish_unmarked()?),
             Stage::Lzma2(writer) => drop(writer.finish()?),
             Stage::Deflate(encoder) => {
                 Encoder::finish(encoder)?;
@@ -360,19 +388,17 @@ pub struct Seed {
 }
 
 impl Seed {
-    pub fn writer(&self) -> SevenZWriter<std::io::Cursor<Vec<u8>>> { self.writer_on(1) }
-
-    pub fn writer_on(&self, threads: usize) -> SevenZWriter<std::io::Cursor<Vec<u8>>> { SevenZWriter { out: std::io::Cursor::new(Vec::new()), options: self.options.clone(), position: 0, folders: Vec::new(), files: Vec::new(), open: None, keys: self.keys.clone(), threads: threads.max(1), shared: None, cancel: self.cancel.clone() } }
+    pub(crate) fn writer_on(&self, threads: usize) -> SevenZWriter<std::io::Cursor<Vec<u8>>> { SevenZWriter { out: std::io::Cursor::new(Vec::new()), options: self.options.clone(), position: 0, folders: Vec::new(), files: Vec::new(), open: None, keys: self.keys.clone(), threads: threads.max(1), shared: None, cancel: self.cancel.clone() } }
 }
 
-pub struct Fragment {
+pub(crate) struct Fragment {
     packed: Vec<u8>,
     folders: Vec<FolderRecord>,
     files: Vec<FileRecord>,
 }
 
 impl SevenZWriter<std::io::Cursor<Vec<u8>>> {
-    pub fn into_fragment(mut self) -> Result<Fragment> {
+    pub(crate) fn into_fragment(mut self) -> Result<Fragment> {
         self.close_folder()?;
         self.settle(true)?;
         Ok(Fragment { packed: self.out.into_inner(), folders: self.folders, files: self.files })
@@ -382,7 +408,7 @@ impl SevenZWriter<std::io::Cursor<Vec<u8>>> {
 impl<W: Write + Seek> SevenZWriter<W> {
     pub fn seed(&self) -> Seed { Seed { options: self.options.clone(), keys: self.keys.clone(), cancel: self.cancel.clone() } }
 
-    pub fn absorb(&mut self, fragment: Fragment) -> Result<()> {
+    pub(crate) fn absorb(&mut self, fragment: Fragment) -> Result<()> {
         self.close_folder()?;
         self.settle(true)?;
         self.out.write_all(&fragment.packed)?;
@@ -396,9 +422,7 @@ impl<W: Write + Seek> SevenZWriter<W> {
         if options.encrypt_header && options.password.is_none() {
             return Err(Error::Unsupported(Unsupported::Other("encrypting a 7z header without a password")));
         }
-        if options.filter.is_some_and(|filter| !filter.is_valid()) {
-            return Err(Error::Unsupported(Unsupported::Other("a delta filter whose distance is not between 1 and 256, which is all the coder can record")));
-        }
+        options.filter.map(Filter::validated).transpose()?;
 
         let keys = match options.password.clone() {
             None => None,
@@ -413,7 +437,7 @@ impl<W: Write + Seek> SevenZWriter<W> {
         Ok(SevenZWriter { out, options, position: 0, folders: Vec::new(), files: Vec::new(), open: None, keys, threads: 1, shared: None, cancel: None })
     }
 
-    pub fn set_cancel(&mut self, flag: Arc<AtomicBool>) { self.cancel = Some(flag); }
+    pub(crate) fn set_cancel(&mut self, flag: Arc<AtomicBool>) { self.cancel = Some(flag); }
 
     pub fn set_threads(&mut self, threads: usize) { self.threads = threads.max(1); }
 
@@ -545,6 +569,7 @@ impl<W: Write + Seek> SevenZWriter<W> {
         let (stage, properties) = match packing {
             Packing::Copy => (Stage::Copy(tap.clone()), Vec::new()),
             Packing::Deflate => (Stage::Deflate(Box::new(DeflateEncoder::new(tap.clone(), level))), Vec::new()),
+            Packing::Deflate64 => (Stage::Deflate(Box::new(DeflateEncoder::with_variant(tap.clone(), level, Variant::Deflate64))), Vec::new()),
             Packing::Bzip2 => (Stage::Bzip2(Box::new(Bzip2Encoder::with_threads(tap.clone(), level.bzip2_block_size(), self.threads))), Vec::new()),
             Packing::Ppmd => {
                 let (order, mem_size) = level.ppmd_model();
@@ -554,9 +579,17 @@ impl<W: Write + Seek> SevenZWriter<W> {
                 properties.extend_from_slice(&mem_size.to_le_bytes());
                 (Stage::Ppmd(Box::new(ppmd::h::Writer::new(tap.clone(), order, mem_size)?)), properties)
             }
+            Packing::Lzma => {
+                let props = Properties { dict_size: dictionary_at(hint, level), ..alone::DEFAULT_PROPS };
+                let mut writer = alone::Writer::bare(tap.clone(), props, level.search_depth(), hint).on_threads(self.threads);
+                if let Some(cancel) = &self.cancel {
+                    writer = writer.stopping_on(cancel.clone());
+                }
+                (Stage::Lzma(Box::new(writer)), properties_bytes(props).to_vec())
+            }
             Packing::Lzma2 => {
                 let dictionary = dictionary_at(hint, level);
-                let props = Properties { lc: 3, lp: 0, pb: 2, dict_size: dictionary };
+                let props = Properties { dict_size: dictionary, ..alone::DEFAULT_PROPS };
                 let block = lzma2::block_size(dictionary);
 
                 let stage = if self.threads > 1 {
@@ -663,7 +696,7 @@ impl<W: Write + Seek> SevenZWriter<W> {
 
     fn encode_header(&mut self, plain: &[u8]) -> Result<Vec<u8>> {
         let dictionary = dictionary_at(plain.len(), self.options.level);
-        let props = Properties { lc: 3, lp: 0, pb: 2, dict_size: dictionary };
+        let props = Properties { dict_size: dictionary, ..alone::DEFAULT_PROPS };
         let compressed = lzma2::compress(plain, props, self.options.level.search_depth())?;
         let (packed, sealed) = if self.options.encrypt_header { self.seal(compressed)? } else { (compressed, None) };
 

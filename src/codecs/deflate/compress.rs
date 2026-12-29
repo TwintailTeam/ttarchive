@@ -2,8 +2,8 @@ use std::io::{self, Write};
 
 use crate::codecs::deflate::bitwriter::BitWriter;
 use crate::codecs::deflate::huffman::{MAX_BITS, fixed_distance_lengths, fixed_literal_lengths};
-use crate::codecs::deflate::inflate::{CODE_LENGTH_ORDER, DIST_BASE, DIST_EXTRA, LENGTH_BASE, LENGTH_EXTRA};
-use crate::codecs::deflate::lz77::{MAX_DISTANCE, MAX_MATCH, MatchFinder, Token};
+use crate::codecs::deflate::inflate::{CODE_LENGTH_ORDER, DIST_BASE64, DIST_EXTRA64, LENGTH_BASE, LENGTH_BASE64, LENGTH_EXTRA, LENGTH_EXTRA64, Variant};
+use crate::codecs::deflate::lz77::{MAX_MATCH, MatchFinder, Token};
 use crate::codecs::lengths::assign_lengths;
 use crate::codecs::{Encoder, Level};
 use crate::utils::error::Result;
@@ -15,20 +15,40 @@ const PROBE_SIZE: usize = 32 * 1024;
 const INCOMPRESSIBLE_PERCENT: usize = 2;
 
 const NUM_LITERAL: usize = 288;
-const NUM_DIST: usize = 30;
+const NUM_DIST: usize = 32;
+const NUM_LENGTH: usize = 29;
 const NUM_CODE_LENGTH: usize = 19;
 const END_OF_BLOCK: usize = 256;
 const MAX_STORED: usize = 65_535;
 
-static LENGTH_CODE: [u8; MAX_MATCH + 1] = build_length_codes();
+struct Lengths {
+    codes: [u8; MAX_MATCH + 1],
+    base: [u16; NUM_LENGTH],
+    extra: [u8; NUM_LENGTH],
+}
 
-const fn build_length_codes() -> [u8; MAX_MATCH + 1] {
+static LENGTHS: Lengths = Lengths { codes: build_length_codes(NUM_LENGTH), base: LENGTH_BASE, extra: LENGTH_EXTRA };
+static LENGTHS64: Lengths = Lengths { codes: build_length_codes(NUM_LENGTH - 1), base: LENGTH_BASE64, extra: LENGTH_EXTRA64 };
+
+impl Lengths {
+    fn of(variant: Variant) -> &'static Lengths {
+        match variant {
+            Variant::Deflate => &LENGTHS,
+            Variant::Deflate64 => &LENGTHS64,
+        }
+    }
+
+    #[inline]
+    fn code(&self, len: u16) -> usize { self.codes.get(len as usize).map_or(NUM_LENGTH - 1, |code| *code as usize) }
+}
+
+const fn build_length_codes(count: usize) -> [u8; MAX_MATCH + 1] {
     let mut table = [0u8; MAX_MATCH + 1];
     let mut len = 3;
     while len <= MAX_MATCH {
         let mut idx = 0;
         let mut i = 0;
-        while i < 29 {
+        while i < count {
             if LENGTH_BASE[i] as usize <= len {
                 idx = i;
             }
@@ -40,17 +60,17 @@ const fn build_length_codes() -> [u8; MAX_MATCH + 1] {
     table
 }
 
-static DIST_CODE: [u8; 512] = build_dist_codes();
+static DIST_CODE: [u8; 768] = build_dist_codes();
 
-const fn build_dist_codes() -> [u8; 512] {
-    let mut table = [0u8; 512];
+const fn build_dist_codes() -> [u8; 768] {
+    let mut table = [0u8; 768];
 
     let mut dist = 1;
     while dist <= 256 {
         let mut idx = 0;
         let mut i = 0;
-        while i < 30 {
-            if DIST_BASE[i] as usize <= dist {
+        while i < NUM_DIST {
+            if DIST_BASE64[i] as usize <= dist {
                 idx = i;
             }
             i += 1;
@@ -59,25 +79,26 @@ const fn build_dist_codes() -> [u8; 512] {
         dist += 1;
     }
 
-    let mut dist = 257;
-    while dist <= 32_768 {
+    let mut slot = 2;
+    while slot < 512 {
+        let dist = (slot << 7) + 1;
         let mut idx = 0;
         let mut i = 0;
-        while i < 30 {
-            if DIST_BASE[i] as usize <= dist {
+        while i < NUM_DIST {
+            if DIST_BASE64[i] as usize <= dist {
                 idx = i;
             }
             i += 1;
         }
-        table[256 + ((dist - 1) >> 7)] = idx as u8;
-        dist += 1;
+        table[256 + slot] = idx as u8;
+        slot += 1;
     }
 
     table
 }
 
 #[inline]
-fn dist_code(dist: usize) -> usize { if dist <= 256 { DIST_CODE[dist - 1] as usize } else { DIST_CODE[256 + ((dist - 1) >> 7)] as usize } }
+fn dist_code(gap: usize) -> usize { if gap < 256 { DIST_CODE[gap] as usize } else { DIST_CODE[256 + (gap >> 7)] as usize } }
 
 fn canonical_codes(lengths: &[u8]) -> Vec<u16> {
     let mut counts = [0u16; MAX_BITS + 1];
@@ -122,14 +143,14 @@ impl Freqs {
         f
     }
 
-    fn count(tokens: &[Token]) -> Self {
+    fn count(tokens: &[Token], lengths: &Lengths) -> Self {
         let mut f = Freqs { literal: [0; NUM_LITERAL], distance: [0; NUM_DIST] };
         for &t in tokens {
             match t {
                 Token::Literal(b) => f.literal[b as usize] += 1,
-                Token::Match { len, dist } => {
-                    f.literal[257 + LENGTH_CODE[len as usize] as usize] += 1;
-                    f.distance[dist_code(dist as usize)] += 1;
+                Token::Match { len, gap } => {
+                    f.literal[257 + lengths.code(len)] += 1;
+                    f.distance[dist_code(gap as usize)] += 1;
                 }
             }
         }
@@ -138,14 +159,14 @@ impl Freqs {
     }
 }
 
-fn payload_bits(freqs: &Freqs, lit_len: &[u8], dist_len: &[u8]) -> u64 {
+fn payload_bits(freqs: &Freqs, lengths: &Lengths, lit_len: &[u8], dist_len: &[u8]) -> u64 {
     let mut bits = 0u64;
     for (symbol, (&count, &length)) in freqs.literal.iter().zip(lit_len).enumerate() {
-        let extra = if symbol > END_OF_BLOCK { LENGTH_EXTRA.get(symbol - END_OF_BLOCK - 1).copied().unwrap_or(0) } else { 0 };
+        let extra = if symbol > END_OF_BLOCK { lengths.extra.get(symbol - END_OF_BLOCK - 1).copied().unwrap_or(0) } else { 0 };
         bits += count as u64 * (length + extra) as u64;
     }
     for (symbol, (&count, &length)) in freqs.distance.iter().zip(dist_len).enumerate() {
-        bits += count as u64 * (length + DIST_EXTRA[symbol]) as u64;
+        bits += count as u64 * (length + DIST_EXTRA64[symbol]) as u64;
     }
     bits
 }
@@ -351,16 +372,13 @@ const fn fixed_codes<const N: usize>(lengths: &[u8; N]) -> [u16; N] {
 
 struct BlockWriter {
     bits: BitWriter,
+    lengths: &'static Lengths,
     finder: MatchFinder,
     tokens: Vec<Token>,
 }
 
 impl BlockWriter {
-    fn for_input(level: Level, len: usize) -> Self { BlockWriter::holding(MatchFinder::for_input(level, len)) }
-
-    fn new(level: Level) -> Self { BlockWriter::holding(MatchFinder::new(level)) }
-
-    fn holding(finder: MatchFinder) -> Self { BlockWriter { bits: BitWriter::with_capacity(BLOCK_SIZE / 2), finder, tokens: Vec::new() } }
+    fn holding(finder: MatchFinder, variant: Variant) -> Self { BlockWriter { bits: BitWriter::with_capacity(BLOCK_SIZE / 2), lengths: Lengths::of(variant), finder, tokens: Vec::new() } }
 
     fn write_block(&mut self, data: &[u8], start: usize, end: usize, is_final: bool, level: Level) {
         let block = &data[start..end];
@@ -419,12 +437,12 @@ impl BlockWriter {
     }
 
     fn write_coded(&mut self, tokens: &[Token], bytes: &[u8], is_final: bool) {
-        let freqs = Freqs::count(tokens);
+        let freqs = Freqs::count(tokens, self.lengths);
 
-        let fixed_bits = 3 + payload_bits(&freqs, &FIXED_LIT_LENGTHS, &FIXED_DIST_LENGTHS);
+        let fixed_bits = 3 + payload_bits(&freqs, self.lengths, &FIXED_LIT_LENGTHS, &FIXED_DIST_LENGTHS);
 
         let dynamic = DynamicHeader::build(&freqs);
-        let dynamic_bits = 3 + dynamic.header_bits() + payload_bits(&freqs, &dynamic.lit_lengths, &dynamic.dist_lengths);
+        let dynamic_bits = 3 + dynamic.header_bits() + payload_bits(&freqs, self.lengths, &dynamic.lit_lengths, &dynamic.dist_lengths);
 
         let stored_bits = stored_bits(bytes.len());
 
@@ -432,7 +450,7 @@ impl BlockWriter {
         if tokens.len() < bytes.len() && sampled_entropy_bits(bytes) < best {
             let plain = Freqs::of_bytes(bytes);
             let header = DynamicHeader::build(&plain);
-            if 3 + header.header_bits() + payload_bits(&plain, &header.lit_lengths, &header.dist_lengths) < best {
+            if 3 + header.header_bits() + payload_bits(&plain, self.lengths, &header.lit_lengths, &header.dist_lengths) < best {
                 self.write_literal_block(bytes, &header, is_final);
                 return;
             }
@@ -467,7 +485,7 @@ impl BlockWriter {
         let freqs = Freqs::of_bytes(data);
         let header = DynamicHeader::build(&freqs);
 
-        let coded_bits = 3 + header.header_bits() + payload_bits(&freqs, &header.lit_lengths, &header.dist_lengths);
+        let coded_bits = 3 + header.header_bits() + payload_bits(&freqs, self.lengths, &header.lit_lengths, &header.dist_lengths);
         if stored_bits(data.len()) <= coded_bits {
             self.write_stored(data, is_final);
             return;
@@ -507,7 +525,7 @@ impl BlockWriter {
     fn write_fixed(&mut self, tokens: &[Token], is_final: bool) {
         self.bits.write_bits(is_final as u32, 1);
         self.bits.write_bits(1, 2);
-        emit_tokens(&mut self.bits, tokens, &FIXED_LIT_CODES, &FIXED_LIT_LENGTHS, &FIXED_DIST_CODES, &FIXED_DIST_LENGTHS);
+        emit_tokens(&mut self.bits, tokens, self.lengths, &FIXED_LIT_CODES, &FIXED_LIT_LENGTHS, &FIXED_DIST_CODES, &FIXED_DIST_LENGTHS);
     }
 
     fn write_dynamic(&mut self, tokens: &[Token], header: &DynamicHeader, is_final: bool) {
@@ -515,7 +533,7 @@ impl BlockWriter {
 
         let lit_codes = canonical_codes(&header.lit_lengths);
         let dist_codes = canonical_codes(&header.dist_lengths);
-        emit_tokens(&mut self.bits, tokens, &lit_codes, &header.lit_lengths, &dist_codes, &header.dist_lengths);
+        emit_tokens(&mut self.bits, tokens, self.lengths, &lit_codes, &header.lit_lengths, &dist_codes, &header.dist_lengths);
     }
 
     fn write_dynamic_header(&mut self, header: &DynamicHeader, is_final: bool) {
@@ -565,26 +583,26 @@ fn sampled_entropy_bits(data: &[u8]) -> u64 {
 
 fn stored_bits(len: usize) -> u64 { len.div_ceil(MAX_STORED).max(1) as u64 * (3 + 32 + 7) + len as u64 * 8 }
 
-fn emit_tokens(bits: &mut BitWriter, tokens: &[Token], lit_codes: &[u16], lit_lengths: &[u8], dist_codes: &[u16], dist_lengths: &[u8]) {
+fn emit_tokens(bits: &mut BitWriter, tokens: &[Token], lengths: &Lengths, lit_codes: &[u16], lit_lengths: &[u8], dist_codes: &[u16], dist_lengths: &[u8]) {
     for &t in tokens {
         match t {
             Token::Literal(b) => {
                 bits.write_bits(lit_codes[b as usize] as u32, lit_lengths[b as usize] as u32);
             }
-            Token::Match { len, dist } => {
-                let lc = LENGTH_CODE[len as usize] as usize;
+            Token::Match { len, gap } => {
+                let lc = lengths.code(len);
                 let sym = 257 + lc;
                 bits.write_bits(lit_codes[sym] as u32, lit_lengths[sym] as u32);
-                let extra = LENGTH_EXTRA[lc] as u32;
+                let extra = lengths.extra[lc] as u32;
                 if extra > 0 {
-                    bits.write_bits(len as u32 - LENGTH_BASE[lc] as u32, extra);
+                    bits.write_bits(len as u32 - lengths.base[lc] as u32, extra);
                 }
 
-                let dc = dist_code(dist as usize);
+                let dc = dist_code(gap as usize);
                 bits.write_bits(dist_codes[dc] as u32, dist_lengths[dc] as u32);
-                let extra = DIST_EXTRA[dc] as u32;
+                let extra = DIST_EXTRA64[dc] as u32;
                 if extra > 0 {
-                    bits.write_bits(dist as u32 - DIST_BASE[dc] as u32, extra);
+                    bits.write_bits(gap as u32 + 1 - DIST_BASE64[dc], extra);
                 }
             }
         }
@@ -596,6 +614,7 @@ fn emit_tokens(bits: &mut BitWriter, tokens: &[Token], lit_codes: &[u16], lit_le
 pub struct DeflateEncoder<W: Write> {
     inner: W,
     level: Level,
+    window: usize,
     blocks: BlockWriter,
 
     buffer: Vec<u8>,
@@ -606,7 +625,9 @@ pub struct DeflateEncoder<W: Write> {
 }
 
 impl<W: Write> DeflateEncoder<W> {
-    pub fn new(inner: W, level: Level) -> Self { DeflateEncoder { inner, level, blocks: BlockWriter::new(level), buffer: Vec::with_capacity(BLOCK_SIZE + MAX_DISTANCE), history: 0, written: 0 } }
+    pub fn new(inner: W, level: Level) -> Self { Self::with_variant(inner, level, Variant::Deflate) }
+
+    pub fn with_variant(inner: W, level: Level, variant: Variant) -> Self { DeflateEncoder { inner, level, window: variant.window(), blocks: BlockWriter::holding(MatchFinder::new(level, variant), variant), buffer: Vec::with_capacity(BLOCK_SIZE + variant.window()), history: 0, written: 0 } }
 
     pub fn finish_inner(mut self) -> Result<W> {
         self.write_last_block()?;
@@ -627,7 +648,7 @@ impl<W: Write> DeflateEncoder<W> {
     fn emit_pending(&mut self) -> io::Result<()> {
         self.blocks.write_block(&self.buffer, self.history, self.buffer.len(), false, self.level);
 
-        let keep = if self.level == Level::None { 0 } else { self.buffer.len().min(MAX_DISTANCE) };
+        let keep = if self.level == Level::None { 0 } else { self.buffer.len().min(self.window) };
         let from = self.buffer.len() - keep;
         self.buffer.copy_within(from.., 0);
         self.buffer.truncate(keep);
@@ -673,11 +694,13 @@ impl<W: Write> Encoder for DeflateEncoder<W> {
 
 pub fn compress_chunk(data: &[u8], level: Level, is_final: bool) -> Vec<u8> { compress_chunk_after(data, 0, level, is_final) }
 
-pub fn compress_chunk_after(data: &[u8], history: usize, level: Level, is_final: bool) -> Vec<u8> {
-    let reach = history.min(MAX_DISTANCE);
+pub fn compress_chunk_after(data: &[u8], history: usize, level: Level, is_final: bool) -> Vec<u8> { compress_chunk_variant(data, history, level, is_final, Variant::Deflate) }
+
+pub fn compress_chunk_variant(data: &[u8], history: usize, level: Level, is_final: bool, variant: Variant) -> Vec<u8> {
+    let reach = history.min(variant.window());
     let data = &data[history - reach..];
 
-    let mut blocks = BlockWriter::for_input(level, data.len());
+    let mut blocks = BlockWriter::holding(MatchFinder::for_input(level, data.len(), variant), variant);
     let mut out = Vec::new();
 
     let mut offset = reach;
@@ -702,3 +725,5 @@ pub fn compress_chunk_after(data: &[u8], history: usize, level: Level, is_final:
 }
 
 pub fn compress(data: &[u8], level: Level) -> Vec<u8> { compress_chunk_after(data, 0, level, true) }
+
+pub fn compress_variant(data: &[u8], level: Level, variant: Variant) -> Vec<u8> { compress_chunk_variant(data, 0, level, true, variant) }

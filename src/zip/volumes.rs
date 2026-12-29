@@ -4,11 +4,11 @@ use std::path::{Path, PathBuf};
 
 use crate::utils::error::{Error, Result};
 
-pub const SPANNING_SIGNATURE: u32 = 0x0807_4b50;
-pub const TEMP_SPANNING_MARKER: u32 = 0x3030_4b50;
+const SPANNING_SIGNATURE: u32 = 0x0807_4b50;
+const TEMP_SPANNING_MARKER: u32 = 0x3030_4b50;
 
 pub const MIN_VOLUME_SIZE: u64 = 64 * 1024;
-pub const MAX_VOLUME_SIZE: u64 = 0xFFFF_FFFF;
+const MAX_VOLUME_SIZE: u64 = 0xFFFF_FFFF;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scheme {
@@ -27,13 +27,11 @@ pub struct VolumeLayout {
 impl VolumeLayout {
     pub fn single(len: u64) -> Self { VolumeLayout { starts: vec![0], lengths: vec![len], scheme: Scheme::Single } }
 
-    pub fn count(&self) -> usize { self.starts.len() }
-
     pub fn scheme(&self) -> Scheme { self.scheme }
 
-    pub fn total_len(&self) -> u64 { self.starts.last().copied().unwrap_or(0) + self.lengths.last().copied().unwrap_or(0) }
+    pub(crate) fn total_len(&self) -> u64 { self.starts.last().copied().unwrap_or(0) + self.lengths.last().copied().unwrap_or(0) }
 
-    pub fn global_offset(&self, disk: u32, offset: u64) -> Result<u64> {
+    pub(crate) fn global_offset(&self, disk: u32, offset: u64) -> Result<u64> {
         match self.scheme {
             Scheme::Single | Scheme::RawSplit => {
                 if disk != 0 {
@@ -50,16 +48,6 @@ impl VolumeLayout {
                     ))
                 })?;
                 Ok(start + offset)
-            }
-        }
-    }
-
-    pub fn locate(&self, global: u64) -> (u32, u64) {
-        match self.scheme {
-            Scheme::Single | Scheme::RawSplit => (0, global),
-            Scheme::Split => {
-                let disk = self.starts.partition_point(|&s| s <= global).saturating_sub(1);
-                (disk as u32, global - self.starts[disk])
             }
         }
     }
@@ -130,7 +118,7 @@ fn canonical_base(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-pub fn split_volume_name(base: &Path, n: usize) -> PathBuf {
+fn split_volume_name(base: &Path, n: usize) -> PathBuf {
     let stem = base.file_stem().and_then(|s| s.to_str()).unwrap_or("archive");
     let name = if n < 100 { format!("{stem}.z{n:02}") } else { format!("{stem}.z{n}") };
     base.with_file_name(name)
@@ -211,8 +199,6 @@ pub struct SegmentedReader {
 
 impl SegmentedReader {
     fn open(paths: Vec<PathBuf>, layout: VolumeLayout) -> Result<Self> { Ok(SegmentedReader { paths, layout, open: None, position: 0 }) }
-
-    pub fn layout(&self) -> &VolumeLayout { &self.layout }
 
     fn volume_at(&self, offset: u64) -> Option<usize> {
         if offset >= self.layout.total_len() {
@@ -312,7 +298,7 @@ impl<W: Seek> Seek for SingleSink<W> {
 
 impl<W: Write + Seek> Sink for SingleSink<W> {}
 
-pub struct VolumeSink {
+pub(crate) struct VolumeSink {
     base: PathBuf,
     volume_size: u64,
     files: Vec<File>,

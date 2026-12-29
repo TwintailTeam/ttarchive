@@ -83,7 +83,7 @@ fn every_writable_method_becomes_a_real_7z_coder() {
     let dir = TempDir::new("sz-api-methods");
     let source = tree(&dir);
 
-    for method in [Method::Store, Method::Deflate, Method::Bzip2, Method::Ppmd] {
+    for method in [Method::Store, Method::Deflate, Method::Deflate64, Method::Bzip2, Method::Lzma, Method::Ppmd] {
         let archive = dir.join(format!("m{}.7z", method.code()));
         Archive::new(&archive).set_method(method).create_from([&source]).unwrap_or_else(|e| panic!("{method:?}: {e}"));
 
@@ -94,11 +94,11 @@ fn every_writable_method_becomes_a_real_7z_coder() {
 }
 
 #[test]
-fn a_decode_only_method_is_refused_for_7z_too() {
+fn a_method_7z_has_no_coder_for_is_refused() {
     let dir = TempDir::new("sz-api-decode-only");
     let source = tree(&dir);
 
-    for method in [Method::Lzma, Method::Xz, Method::Zstd] {
+    for method in [Method::Xz, Method::Zstd, Method::Shrink, Method::Implode] {
         let archive = dir.join("x.7z");
         let err = Archive::new(&archive).set_method(method).create_from([&source]).err().unwrap_or_else(|| panic!("{method:?} should be refused"));
         assert!(err.is_unsupported(), "{method:?} gave {err}");

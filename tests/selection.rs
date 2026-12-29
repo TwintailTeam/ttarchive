@@ -29,7 +29,7 @@ fn names(root: &std::path::Path) -> Vec<String> {
     out
 }
 
-const EVERY: [(&str, ArchiveType); 7] = [("s.zip", ArchiveType::Zip), ("s.tar", ArchiveType::Tar), ("s.tar.gz", ArchiveType::TarGz), ("s.tar.bz2", ArchiveType::TarBz2), ("s.tar.xz", ArchiveType::TarXz), ("s.tar.lzma", ArchiveType::TarLzma), ("s.tar.zst", ArchiveType::TarZst)];
+const EVERY: [(&str, ArchiveType); 8] = [("s.zip", ArchiveType::Zip), ("s.tar", ArchiveType::Tar), ("s.tar.gz", ArchiveType::TarGz), ("s.tar.bz2", ArchiveType::TarBz2), ("s.tar.xz", ArchiveType::TarXz), ("s.tar.lzma", ArchiveType::TarLzma), ("s.tar.zst", ArchiveType::TarZst), ("s.tar.lz4", ArchiveType::TarLz4)];
 
 #[test]
 fn a_directory_takes_everything_beneath_it() {

@@ -4,7 +4,7 @@ use crate::sevenz::spec::{self, property};
 use crate::utils::bytes::Cursor;
 use crate::utils::crc32;
 use crate::utils::error::{Error, Result, Unsupported};
-use crate::utils::limits::{Budget, MemoryLimit};
+use crate::utils::limits::Budget;
 
 const FILE_COST: usize = 256;
 
@@ -55,7 +55,7 @@ pub struct PackInfo {
 }
 
 impl PackInfo {
-    pub fn offset_of(&self, index: usize) -> Result<u64> {
+    pub(crate) fn offset_of(&self, index: usize) -> Result<u64> {
         if index >= self.sizes.len() {
             return Err(Error::malformed("7z folder references a packed stream the archive does not have"));
         }
@@ -117,9 +117,7 @@ pub enum RawHeader {
     Encoded(Box<StreamsInfo>),
 }
 
-pub fn read(bytes: &[u8], at: u64) -> Result<RawHeader> { read_within(bytes, at, &mut MemoryLimit::default().budget()) }
-
-pub fn read_within(bytes: &[u8], at: u64, budget: &mut Budget) -> Result<RawHeader> {
+pub(crate) fn read_within(bytes: &[u8], at: u64, budget: &mut Budget) -> Result<RawHeader> {
     let mut cursor = Cursor::new(bytes, at);
     match read_id(&mut cursor)? {
         id if id == property::HEADER as u64 => Ok(RawHeader::Plain(Box::new(read_archive_header(&mut cursor, budget)?))),
@@ -162,8 +160,6 @@ fn skip_archive_properties(cursor: &mut Cursor<'_>) -> Result<()> {
         skip_property(cursor)?;
     }
 }
-
-pub fn read_streams_info(cursor: &mut Cursor<'_>) -> Result<StreamsInfo> { streams_info(cursor, &mut MemoryLimit::default().budget()) }
 
 fn streams_info(cursor: &mut Cursor<'_>, budget: &mut Budget) -> Result<StreamsInfo> {
     let mut pack = PackInfo::default();

@@ -80,8 +80,6 @@ pub fn read_symlink_target(path: &Path) -> Result<Vec<u8>> {
     Ok(s.replace('\\', "/").into_bytes())
 }
 
-pub fn create_symlink(target: &str, path: &Path) -> Result<()> { create_symlink_to(target, path, None) }
-
 pub fn create_symlink_to(target: &str, path: &Path, directory: Option<bool>) -> Result<()> {
     match fs::remove_file(path) {
         Ok(()) => {}
@@ -112,9 +110,7 @@ pub fn create_symlink_to(target: &str, path: &Path, directory: Option<bool>) -> 
     })
 }
 
-pub fn apply_permissions_without(path: &Path, meta: &EntryMeta, _withheld: u32) -> Result<()> { apply_permissions(path, meta) }
-
-pub fn apply_permissions(path: &Path, meta: &EntryMeta) -> Result<()> {
+pub fn apply_permissions_without(path: &Path, meta: &EntryMeta, _withheld: u32) -> Result<()> {
     if meta.kind == EntryKind::Symlink {
         return Ok(());
     }

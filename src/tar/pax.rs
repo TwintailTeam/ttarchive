@@ -43,7 +43,7 @@ impl Attributes {
 
     pub fn all(&self, key: &str) -> impl Iterator<Item = &[u8]> { self.records.iter().filter(move |(k, _)| k == key).map(|(_, v)| v.as_slice()) }
 
-    pub fn merge(&mut self, other: &Attributes) {
+    pub(crate) fn merge(&mut self, other: &Attributes) {
         self.records.extend(other.records.iter().cloned());
         for (key, value) in &other.fields {
             self.fields.insert(key.clone(), value.clone());

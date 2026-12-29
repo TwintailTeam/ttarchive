@@ -1,10 +1,10 @@
 use crate::codecs::zstd::bits::{BackwardBits, BitWriter};
 use crate::utils::error::{Error, Result};
 
-pub const MIN_TABLE_LOG: u32 = 5;
-pub const MAX_TABLE_LOG: u32 = 9;
-pub const MAX_OFFSET_TABLE_LOG: u32 = 8;
-pub const MAX_WEIGHT_TABLE_LOG: u32 = 6;
+pub(crate) const MIN_TABLE_LOG: u32 = 5;
+pub(crate) const MAX_TABLE_LOG: u32 = 9;
+pub(crate) const MAX_OFFSET_TABLE_LOG: u32 = 8;
+pub(crate) const MAX_WEIGHT_TABLE_LOG: u32 = 6;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Entry {
@@ -219,7 +219,7 @@ impl EncTable {
     pub fn flush(&self, state: usize, out: &mut BitWriter) { out.add(state as u64, self.table.log); }
 }
 
-pub struct ForwardBits<'a> {
+struct ForwardBits<'a> {
     data: &'a [u8],
     bit: usize,
 }
@@ -229,7 +229,7 @@ impl<'a> ForwardBits<'a> {
 
     pub fn consumed(&self) -> usize { self.bit.div_ceil(8) }
 
-    pub fn peek(&self, count: u32) -> Result<u32> {
+    pub(crate) fn peek(&self, count: u32) -> Result<u32> {
         let mut value = 0u32;
         for i in 0..count {
             let index = self.bit + i as usize;

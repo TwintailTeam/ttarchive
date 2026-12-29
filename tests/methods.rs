@@ -39,14 +39,12 @@ fn deflate64_uses_the_long_distances_and_lengths_it_adds() {
 }
 
 #[test]
-fn deflate64_is_decode_only() {
-    assert!(!Method::Deflate64.can_encode());
-    assert!(Method::Deflate.can_encode());
-    assert!(Method::Store.can_encode());
-
-    match ttarchive::codecs::encoder(Method::Deflate64, Vec::new(), Default::default()) {
-        Ok(_) => panic!("must refuse to encode deflate64"),
-        Err(e) => assert!(e.is_unsupported(), "expected Unsupported, got {e}"),
+fn the_legacy_methods_have_no_encoder() {
+    for method in [Method::Shrink, Method::Reduce(2), Method::Implode] {
+        match ttarchive::codecs::encoder(method, Vec::new(), Default::default()) {
+            Ok(_) => panic!("must refuse to encode {method:?}"),
+            Err(e) => assert!(e.is_unsupported(), "expected Unsupported, got {e}"),
+        }
     }
 }
 
@@ -111,12 +109,6 @@ fn method_14_lzma_matches_the_original_bytes() {
 }
 
 #[test]
-fn lzma_is_decode_only() {
-    assert!(!Method::Lzma.can_encode());
-    assert_eq!(Method::from_code(14).unwrap(), Method::Lzma);
-}
-
-#[test]
 fn method_95_xz_matches_the_original_bytes() {
     let dir = common::TempDir::new("xz");
     let out = dir.join("out");
@@ -127,12 +119,6 @@ fn method_95_xz_matches_the_original_bytes() {
         let got = std::fs::read(out.join(name)).unwrap();
         assert!(got == want, "{name}: decompressed bytes differ");
     }
-}
-
-#[test]
-fn xz_and_lzma_are_decode_only() {
-    assert!(!Method::Xz.can_encode());
-    assert_eq!(Method::from_code(95).unwrap(), Method::Xz);
 }
 
 #[test]
@@ -328,7 +314,7 @@ fn a_large_incompressible_entry_is_stored_rather_than_grown() {
 
     let schemes = [("plain", None), ("aes", Some(ttarchive::EncryptionMethod::Aes256)), ("zipcrypto", Some(ttarchive::EncryptionMethod::ZipCrypto))];
 
-    for method in [Method::Bzip2, Method::Ppmd] {
+    for method in [Method::Bzip2, Method::Ppmd, Method::Lzma, Method::Xz, Method::Zstd] {
         for (label, scheme) in schemes {
             let tag = format!("{method:?}-{label}");
             let archive = dir.join(format!("{tag}.zip"));

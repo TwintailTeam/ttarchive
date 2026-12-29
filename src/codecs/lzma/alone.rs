@@ -4,7 +4,7 @@ use crate::codecs::lzma::decode::{LzmaDecoder, Properties};
 use crate::codecs::lzma::encode;
 use crate::utils::error::{Error, Result};
 
-pub const HEADER_LEN: usize = 13;
+pub(crate) const HEADER_LEN: usize = 13;
 
 const UNKNOWN_SIZE: u64 = u64::MAX;
 
@@ -37,7 +37,7 @@ pub fn is_alone(prefix: &[u8]) -> bool {
     (1 << 12..=1 << 30).contains(&dict)
 }
 
-const DEFAULT_PROPS: Properties = Properties { lc: 3, lp: 0, pb: 2, dict_size: 1 << 23 };
+pub(crate) const DEFAULT_PROPS: Properties = Properties { lc: 3, lp: 0, pb: 2, dict_size: 1 << 23 };
 
 pub fn compress(data: &[u8], depth: usize) -> Result<Vec<u8>> { compress_at(data, depth, crate::codecs::Level::Default) }
 
@@ -53,16 +53,15 @@ pub struct Writer<W: Write> {
 
 impl<W: Write> Writer<W> {
     pub fn new(mut out: W, depth: usize, level: crate::codecs::Level) -> Result<Self> {
-        let dict = encode::dictionary_at(usize::MAX, level);
-        let props = Properties::from_byte(encode::properties_byte(DEFAULT_PROPS), dict)?;
-
-        out.write_all(&[encode::properties_byte(props)])?;
-        out.write_all(&props.dict_size.to_le_bytes())?;
+        let props = Properties { dict_size: encode::dictionary_at(usize::MAX, level), ..DEFAULT_PROPS };
+        out.write_all(&encode::properties_bytes(props))?;
         out.write_all(&UNKNOWN_SIZE.to_le_bytes())?;
+        Ok(Writer::bare(out, props, depth, usize::MAX))
+    }
 
-        let window = dict as usize;
-
-        Ok(Writer { coder: encode::RangeEncoder::new(out), encoder: encode::Encoder::new(props), finder: encode::Finder::new(usize::MAX, window, depth), window: encode::Sliding::new(window + encode::MATCH_MAX_LEN as usize), props, at: 0, threads: 1 })
+    pub(crate) fn bare(out: W, props: Properties, depth: usize, expected: usize) -> Self {
+        let window = props.dict_size as usize;
+        Writer { coder: encode::RangeEncoder::new(out), encoder: encode::Encoder::new(props), finder: encode::Finder::new(expected, window, depth), window: encode::Sliding::new(window + encode::MATCH_MAX_LEN as usize), props, at: 0, threads: 1 }
     }
 
     pub fn on_threads(mut self, threads: usize) -> Self {
@@ -84,6 +83,11 @@ impl<W: Write> Writer<W> {
         self.drain(true)?;
         let at = self.at;
         self.encoder.encode_end_marker(at, &mut self.coder)?;
+        self.coder.finish()
+    }
+
+    pub(crate) fn finish_unmarked(mut self) -> Result<W> {
+        self.drain(true)?;
         self.coder.finish()
     }
 
@@ -113,12 +117,10 @@ pub fn compress_at(data: &[u8], depth: usize, level: crate::codecs::Level) -> Re
 pub fn compress_on(data: &[u8], depth: usize, level: crate::codecs::Level, threads: usize) -> Result<Vec<u8>> { compress_unless(data, depth, level, threads, None) }
 
 pub(crate) fn compress_unless(data: &[u8], depth: usize, level: crate::codecs::Level, threads: usize, stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>) -> Result<Vec<u8>> {
-    let dict = encode::dictionary_at(data.len(), level);
-    let properties = Properties::from_byte(encode::properties_byte(DEFAULT_PROPS), dict)?;
+    let properties = Properties { dict_size: encode::dictionary_at(data.len(), level), ..DEFAULT_PROPS };
 
     let mut out = Vec::with_capacity(data.len() / 2 + 64);
-    out.push(encode::properties_byte(properties));
-    out.extend_from_slice(&properties.dict_size.to_le_bytes());
+    out.extend_from_slice(&encode::properties_bytes(properties));
     out.extend_from_slice(&(data.len() as u64).to_le_bytes());
 
     let mut encoder = encode::Encoder::new(properties);

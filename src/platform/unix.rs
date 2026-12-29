@@ -41,9 +41,7 @@ pub fn read_symlink_target(path: &Path) -> Result<Vec<u8>> {
     Ok(s.as_bytes().to_vec())
 }
 
-pub fn create_symlink_to(target: &str, path: &Path, _directory: Option<bool>) -> Result<()> { create_symlink(target, path) }
-
-pub fn create_symlink(target: &str, path: &Path) -> Result<()> {
+pub fn create_symlink_to(target: &str, path: &Path, _directory: Option<bool>) -> Result<()> {
     match fs::remove_file(path) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -52,8 +50,6 @@ pub fn create_symlink(target: &str, path: &Path) -> Result<()> {
     symlink(target, path)?;
     Ok(())
 }
-
-pub fn apply_permissions(path: &Path, meta: &EntryMeta) -> Result<()> { apply_permissions_without(path, meta, 0) }
 
 pub fn apply_permissions_without(path: &Path, meta: &EntryMeta, withheld: u32) -> Result<()> {
     if meta.kind == EntryKind::Symlink {

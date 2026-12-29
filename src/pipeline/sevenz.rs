@@ -8,14 +8,14 @@ use crate::codecs::{Level, Method};
 use crate::crypto::{Encryption, Password};
 use crate::pipeline::entry::{Entry, EntryDetail, SevenZDetail};
 use crate::pipeline::layout::{self, Claim, Claims, Rejected, should_write};
-use crate::pipeline::{CreateOptions, CreateSummary, ExtractOptions, ExtractSummary, Overwrite, Restore, Stopper, UnsafeEntries, create, pool, thread_count};
+use crate::pipeline::{CreateOptions, CreateSummary, ExtractOptions, ExtractSummary, Overwrite, Restore, Stopper, UnsafeEntries, create, lzma2_workers, packing_workers, pool, thread_count};
 use crate::platform::{EntryKind, EntryMeta, mode, policy, sys};
 use crate::sevenz::SevenZReader;
 use crate::sevenz::header::FileEntry;
 use crate::sevenz::reader::Location;
 use crate::sevenz::spec::attribute;
 use crate::sevenz::volumes::VolumeSink;
-use crate::sevenz::writer::{DEFAULT_BLOCK_SIZE, Item, Options, Packing, SevenZWriter};
+use crate::sevenz::writer::{DEFAULT_BLOCK_SIZE, Filter, Item, Options, Packing, SevenZWriter};
 use crate::utils::crc32::Crc32;
 use crate::utils::datetime::{nanos_of_filetime, unix_from_filetime};
 use crate::utils::error::{Error, PathRejection, Result, Unsupported};
@@ -432,6 +432,7 @@ pub fn create<I: IntoIterator<Item = P>, P: AsRef<Path>>(archive: &Path, inputs:
         return Err(Error::Unsupported(Unsupported::Other("encrypting a 7z archive with anything but AES-256")));
     }
     let packing = packing_for(options)?;
+    let filter = options.filter.map(Filter::try_from).transpose()?;
 
     let mut sources = Vec::new();
     let mut specials = 0u64;
@@ -450,7 +451,7 @@ pub fn create<I: IntoIterator<Item = P>, P: AsRef<Path>>(archive: &Path, inputs:
     match options.volume_size {
         Some(size) => {
             let sink = BufWriter::with_capacity(COPY_BUF, VolumeSink::create(archive, size)?);
-            let mut writer = SevenZWriter::new(sink, write_options(options, packing, total_bytes))?;
+            let mut writer = SevenZWriter::new(sink, write_options(options, packing, filter, total_bytes))?;
             fill(&mut writer, &sources, options, packing, &mut summary, reporter, &stopper)?;
 
             let paths = writer.finish()?.into_inner().map_err(|e| Error::Io(e.into_error()))?.finish()?;
@@ -461,7 +462,7 @@ pub fn create<I: IntoIterator<Item = P>, P: AsRef<Path>>(archive: &Path, inputs:
         None => {
             let (file, landing) = crate::pipeline::output::Landing::open(archive)?;
             let out = BufWriter::with_capacity(COPY_BUF, file);
-            let mut writer = SevenZWriter::new(out, write_options(options, packing, total_bytes))?;
+            let mut writer = SevenZWriter::new(out, write_options(options, packing, filter, total_bytes))?;
             fill(&mut writer, &sources, options, packing, &mut summary, reporter, &stopper)?;
 
             let finished = writer.finish()?.into_inner().map_err(|e| Error::Io(e.into_error()))?;
@@ -475,9 +476,6 @@ pub fn create<I: IntoIterator<Item = P>, P: AsRef<Path>>(archive: &Path, inputs:
     reporter.finish();
     Ok(summary)
 }
-
-const PACKING_PER_THREAD: u64 = 128 << 20;
-const PACKING_BUDGET_MAX: u64 = 2 << 30;
 
 fn folder_runs(sources: &[create::Source]) -> Vec<(std::ops::Range<usize>, u64)> {
     let mut runs = Vec::new();
@@ -504,15 +502,6 @@ fn folder_runs(sources: &[create::Source]) -> Vec<(std::ops::Range<usize>, u64)>
     runs
 }
 
-fn block_threads(threads: usize, level: Level, longest: u64) -> usize {
-    let dictionary = crate::codecs::lzma::encode::dictionary_at(DEFAULT_BLOCK_SIZE as usize, level);
-    let block = (crate::codecs::lzma::lzma2::block_size(dictionary) as u64).min(longest.max(1));
-    let each = block + block / 2 + crate::codecs::lzma::encode::encoder_memory(block.min(usize::MAX as u64) as usize, level) as u64;
-
-    let budget = (threads as u64 * PACKING_PER_THREAD).clamp(512 << 20, PACKING_BUDGET_MAX);
-    ((budget / each).max(1) as usize).min(threads)
-}
-
 fn fill<W: Write + Seek>(writer: &mut SevenZWriter<W>, sources: &[create::Source], options: &CreateOptions, packing: Packing, summary: &mut CreateSummary, reporter: &Reporter, stopper: &Stopper) -> Result<()> {
     let runs = folder_runs(sources);
     if let Some(flag) = stopper.flag() {
@@ -521,26 +510,22 @@ fn fill<W: Write + Seek>(writer: &mut SevenZWriter<W>, sources: &[create::Source
 
     if packing == Packing::Lzma2 && options.level != Level::None {
         let longest = runs.iter().map(|(_, held)| *held).max().unwrap_or(0);
-        writer.set_threads(block_threads(thread_count(options.threads, usize::MAX), options.level, longest));
+        writer.set_threads(lzma2_workers(thread_count(options.threads, usize::MAX), options.level, DEFAULT_BLOCK_SIZE as usize, longest));
         return fill_in_order(writer, sources, summary, reporter, stopper);
     }
 
     let wanted = thread_count(options.threads, runs.len());
     let each = DEFAULT_BLOCK_SIZE + crate::codecs::lzma::encode::encoder_memory(usize::MAX, options.level) as u64;
-    let budget = (wanted as u64 * PACKING_PER_THREAD).clamp(512 << 20, PACKING_BUDGET_MAX);
-    let workers = ((budget / each).max(1) as usize).min(wanted);
-
+    let workers = packing_workers(wanted, each);
     let total = thread_count(options.threads, usize::MAX);
+    let seed = writer.seed();
+    writer.set_threads(total);
 
     if workers <= 1 {
-        if packing == Packing::Bzip2 {
-            writer.set_threads(total);
-        }
         return fill_in_order(writer, sources, summary, reporter, stopper);
     }
 
-    let inner = if packing == Packing::Bzip2 { (total / workers).max(1) } else { 1 };
-    let seed = writer.seed();
+    let inner = (total / workers).max(1);
     let mut waiting: Vec<usize> = Vec::new();
 
     let pack_waiting = |writer: &mut SevenZWriter<W>, waiting: &mut Vec<usize>, summary: &mut CreateSummary| -> Result<()> {
@@ -627,11 +612,13 @@ fn packing_for(options: &CreateOptions) -> Result<Packing> {
         Method::Deflate => Ok(Packing::Deflate),
         Method::Bzip2 => Ok(Packing::Bzip2),
         Method::Ppmd => Ok(Packing::Ppmd),
-        other => Err(Error::Unsupported(Unsupported::CompressionMethod(other.code()))),
+        Method::Lzma => Ok(Packing::Lzma),
+        Method::Deflate64 => Ok(Packing::Deflate64),
+        Method::Zstd | Method::Xz | Method::Shrink | Method::Reduce(_) | Method::Implode => Err(Error::Unsupported(Unsupported::CompressionMethod(method.code()))),
     }
 }
 
-fn write_options(options: &CreateOptions, packing: Packing, content: u64) -> Options { Options { level: options.level, packing, filter: None, block_size: Some(DEFAULT_BLOCK_SIZE), content_hint: Some(content), compress_header: true, encrypt_header: options.password.is_some(), password: options.password.clone() } }
+fn write_options(options: &CreateOptions, packing: Packing, filter: Option<Filter>, content: u64) -> Options { Options { level: options.level, packing, filter, block_size: Some(DEFAULT_BLOCK_SIZE), content_hint: Some(content), compress_header: true, encrypt_header: options.password.is_some(), password: options.password.clone() } }
 
 fn item(source: &create::Source, attributes: u32) -> Item { Item { name: source.name.trim_end_matches('/').to_string(), mtime: source.meta.mtime, mtime_nanos: source.meta.mtime_nanos, attributes: Some(attributes) } }
 

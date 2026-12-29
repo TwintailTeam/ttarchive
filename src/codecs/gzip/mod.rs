@@ -5,7 +5,7 @@ use crate::codecs::{Encoder, Level};
 use crate::utils::crc32::Crc32;
 use crate::utils::error::{Error, Result, Unsupported};
 
-pub const MAGIC: [u8; 2] = [0x1f, 0x8b];
+pub(crate) const MAGIC: [u8; 2] = [0x1f, 0x8b];
 
 const DEFLATE: u8 = 8;
 
@@ -184,44 +184,6 @@ fn write_header(out: &mut Vec<u8>, member: &Member) -> Result<()> {
     }
 
     Ok(())
-}
-
-pub struct GzipEncoder<W: Write> {
-    inner: Option<DeflateEncoder<W>>,
-    crc: Crc32,
-    length: u64,
-}
-
-impl<W: Write> GzipEncoder<W> {
-    pub fn new(mut out: W, level: Level) -> Result<Self> {
-        let mut header = Vec::new();
-        write_header(&mut header, &Member::default())?;
-        out.write_all(&header)?;
-
-        Ok(GzipEncoder { inner: Some(DeflateEncoder::new(out, level)), crc: Crc32::new(), length: 0 })
-    }
-
-    pub fn finish(mut self) -> Result<W> {
-        let encoder = self.inner.take().expect("encoder is present until finish");
-        let mut out = encoder.finish_inner()?;
-
-        out.write_all(&self.crc.finish().to_le_bytes())?;
-        out.write_all(&(self.length as u32).to_le_bytes())?;
-        out.flush()?;
-        Ok(out)
-    }
-}
-
-impl<W: Write> Write for GzipEncoder<W> {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let encoder = self.inner.as_mut().expect("encoder is present until finish");
-        encoder.write_all(buf)?;
-        self.crc.update(buf);
-        self.length += buf.len() as u64;
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
 }
 
 struct Feed<R> {

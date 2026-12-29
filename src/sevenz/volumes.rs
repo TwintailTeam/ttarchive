@@ -69,11 +69,7 @@ impl VolumeSet {
 
     pub fn paths(&self) -> &[PathBuf] { &self.paths }
 
-    pub fn len(&self) -> usize { self.paths.len() }
-
-    pub fn is_empty(&self) -> bool { self.paths.is_empty() }
-
-    pub fn total_len(&self) -> u64 { self.starts.last().copied().unwrap_or(0) + self.lengths.last().copied().unwrap_or(0) }
+    pub(crate) fn total_len(&self) -> u64 { self.starts.last().copied().unwrap_or(0) + self.lengths.last().copied().unwrap_or(0) }
 
     fn locate(&self, global: u64) -> (usize, u64) {
         let index = self.starts.partition_point(|&start| start <= global).saturating_sub(1);
@@ -175,7 +171,7 @@ fn numbered_beside(base: &Path) -> Result<Vec<usize>> {
     Ok(found)
 }
 
-pub struct VolumeSink {
+pub(crate) struct VolumeSink {
     base: PathBuf,
     volume_size: u64,
     paths: Vec<PathBuf>,

@@ -605,29 +605,3 @@ impl<R: Read> Reader<R> {
         }
     }
 }
-
-pub struct SliceReader<R> {
-    inner: Option<R>,
-    out: Vec<u8>,
-    read: usize,
-    size_hint: usize,
-}
-
-impl<R: Read> SliceReader<R> {
-    pub fn new(inner: R, size_hint: u64) -> Self { SliceReader { inner: Some(inner), out: Vec::new(), read: 0, size_hint: crate::utils::limits::prealloc(size_hint) } }
-}
-
-impl<R: Read> Read for SliceReader<R> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if let Some(mut inner) = self.inner.take() {
-            let mut raw = Vec::new();
-            inner.read_to_end(&mut raw)?;
-            self.out = decompress(&raw, self.size_hint)?;
-        }
-
-        let n = (self.out.len() - self.read).min(buf.len());
-        buf[..n].copy_from_slice(&self.out[self.read..self.read + n]);
-        self.read += n;
-        Ok(n)
-    }
-}

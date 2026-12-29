@@ -5,7 +5,7 @@ use crate::codecs::lzma::encode::{Encoder, Finder, MATCH_MAX_LEN, RangeEncoder, 
 use crate::utils::error::{Error, Result, Unsupported};
 use crate::utils::io::CountingWriter;
 
-pub const MAGIC: [u8; 4] = *b"LZIP";
+pub(crate) const MAGIC: [u8; 4] = *b"LZIP";
 
 const HEADER_LEN: usize = 6;
 const TRAILER_LEN: usize = 20;

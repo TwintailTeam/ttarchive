@@ -45,11 +45,6 @@ impl<R: Read> Lzma2Decoder<R> {
 
     pub fn into_inner(self) -> R { self.inner }
 
-    /// The dictionary the stream was opened with, in bytes.
-    ///
-    /// Nothing is set aside for it up front: the window grows with what is
-    /// decoded, so this is the most the decoder will come to hold, not what it
-    /// holds now.
     pub fn dictionary_size(&self) -> u32 { self.dict_size }
 
     fn byte(&mut self) -> Result<Option<u8>> {
@@ -186,15 +181,6 @@ const MAX_STORED: usize = 1 << 16;
 
 const RESERVE: usize = MATCH_MAX_LEN as usize + 1;
 
-/// How much of a stream is packed before the dictionary is reset and the
-/// next block begun, for a writer that works in blocks.
-///
-/// A block knows nothing of the one before, which is what lets several be
-/// packed at once, and what it costs is the matches that would have reached
-/// back across the join. Three dictionaries to a block keeps that under a
-/// hundredth of the output, and is where xz cuts its own; 7-Zip takes four.
-/// A megabyte at least, so that a block is worth a thread, and 256 MiB at
-/// most unless the dictionary itself is larger.
 pub fn block_size(dictionary: u32) -> usize {
     let dictionary = dictionary as usize;
     dictionary.saturating_mul(BLOCK_DICTIONARIES).clamp(1 << 20, 1 << 28).max(dictionary)
@@ -279,11 +265,6 @@ impl<W: Write> Writer<W> {
         Writer { out, chunks: Chunks::new(props), finder: Finder::new(expected, dict, depth), window: Sliding::new(dict + MATCH_MAX_LEN as usize), props, block: usize::MAX, held: 0 }
     }
 
-    /// Reset the dictionary after every `block` bytes of input.
-    ///
-    /// The stream is then what [`BlockWriter`] writes with any number of
-    /// threads: each block packed as a stream of its own would be, one after
-    /// another, and closed once.
     pub fn in_blocks(mut self, block: usize) -> Self {
         self.block = block.max(1);
         self
@@ -379,26 +360,6 @@ pub(crate) fn pack_block(block: &[u8], props: Properties, depth: usize, expected
 
 pub(crate) const END_OF_STREAM: u8 = CONTROL_END;
 
-/// An LZMA2 writer that cuts its input into blocks and packs several at
-/// once.
-///
-/// LZMA2 lets a stream reset its dictionary partway through, and a block
-/// that starts with a reset depends on nothing before it. So the input is
-/// cut every [`block_size`] bytes, the blocks are packed on as many threads
-/// as were asked for, and what they pack to is written in order with one
-/// closing byte after the last. This is how 7-Zip and xz use more than one
-/// thread on a single stream.
-///
-/// Where the cuts fall depends on the dictionary alone, and each block is
-/// packed the same way wherever it is packed, so the stream is the same
-/// bytes for any number of threads, one included.
-///
-/// With one thread nothing is held back: the input is packed as it arrives.
-/// With more, a block is gathered whole before it is handed over, and up to
-/// a block per thread is being packed at any time, each with an encoder of
-/// its own. So the writer holds about `threads` times a block, what it packs
-/// to, and [`encoder_memory`](crate::codecs::lzma::encode::encoder_memory).
-/// No thread is started for a stream of a single block.
 pub struct BlockWriter<W: Write>(Mode<W>);
 
 enum Mode<W: Write> {
@@ -415,13 +376,19 @@ struct Shared<W: Write> {
 }
 
 impl<W: Write> BlockWriter<W> {
-    pub fn new(out: W, props: Properties, depth: usize, expected: usize, threads: usize) -> Self {
+    pub fn new(out: W, props: Properties, depth: usize, expected: usize, threads: usize) -> Self { Self::stopping_on(out, props, depth, expected, threads, None) }
+
+    pub(crate) fn stopping_on(out: W, props: Properties, depth: usize, expected: usize, threads: usize, cancel: Option<Arc<AtomicBool>>) -> Self {
         let block = block_size(props.dict_size);
         if threads <= 1 {
             return BlockWriter(Mode::Inline(Box::new(Writer::new(out, props, depth, expected).in_blocks(block))));
         }
 
-        let packer = move |bytes: Vec<u8>, stop: &AtomicBool| pack_block(&bytes, props, depth, expected, &[stop], 1);
+        let inner = (threads / expected.div_ceil(block).max(1)).max(1);
+        let packer = move |bytes: Vec<u8>, stop: &AtomicBool| match &cancel {
+            Some(cancel) => pack_block(&bytes, props, depth, expected, &[stop, cancel], inner),
+            None => pack_block(&bytes, props, depth, expected, &[stop], inner),
+        };
         BlockWriter(Mode::Shared(Box::new(Shared { out, crew: Crew::new(packer, threads), block, filling: Vec::new(), done: Vec::new() })))
     }
 
@@ -598,11 +565,6 @@ impl<J: Send + 'static> Drop for Crew<J> {
     }
 }
 
-/// Decode a raw LZMA2 stream whose dictionary size `prop` encodes.
-///
-/// `prop` is the dictionary-size byte that precedes the stream in formats that
-/// store one, as read by [`dictionary_size`]. `expected` sizes the first
-/// allocation only; pass zero when the decoded size is unknown.
 pub fn decompress(data: &[u8], prop: u8, expected: usize) -> Result<Vec<u8>> {
     let dictionary = dictionary_size(prop)?;
     let mut out = Vec::with_capacity(crate::utils::limits::prealloc(expected as u64));

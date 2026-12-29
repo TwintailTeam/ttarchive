@@ -64,8 +64,6 @@ impl<R: Read + Seek> ZipReader<R> {
         Ok(ZipReader { source, entries, comment: directory.comment, layout, prefix })
     }
 
-    pub fn layout(&self) -> &VolumeLayout { &self.layout }
-
     pub fn entries(&self) -> &[Entry] { &self.entries }
 
     pub fn len(&self) -> usize { self.entries.len() }
@@ -74,11 +72,7 @@ impl<R: Read + Seek> ZipReader<R> {
 
     pub fn comment(&self) -> &[u8] { &self.comment }
 
-    pub fn index_of(&self, name: &str) -> Option<usize> { self.entries.iter().position(|e| e.name == name) }
-
-    pub fn into_inner(self) -> R { self.source }
-
-    pub fn check_readable(entry: &Entry, password: Option<&Password>) -> Result<Method> {
+    pub(crate) fn check_readable(entry: &Entry, password: Option<&Password>) -> Result<Method> {
         let zip = zip_detail(entry)?;
         if zip.flags & flags::STRONG_ENCRYPTION != 0 && zip.aes.is_none() {
             return Err(Error::Unsupported(Unsupported::StrongEncryption));
@@ -89,7 +83,7 @@ impl<R: Read + Seek> ZipReader<R> {
         zip.method()
     }
 
-    pub fn encryption_of(entry: &Entry) -> EntryEncryption {
+    fn encryption_of(entry: &Entry) -> EntryEncryption {
         let Ok(zip) = zip_detail(entry) else { return EntryEncryption::None };
         if !zip.is_encrypted() {
             return EntryEncryption::None;
@@ -100,7 +94,7 @@ impl<R: Read + Seek> ZipReader<R> {
         }
     }
 
-    pub fn entry_range(&mut self, index: usize) -> Result<EntryRange> {
+    pub(crate) fn entry_range(&mut self, index: usize) -> Result<EntryRange> {
         let entry = self.entries.get(index).ok_or_else(|| Error::malformed(format!("entry index {index} out of range")))?;
 
         let zip = zip_detail(entry)?;
@@ -134,7 +128,7 @@ impl<R: Read + Seek> ZipReader<R> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EntryRange {
+pub(crate) struct EntryRange {
     pub offset: u64,
     pub compressed_size: u64,
     pub uncompressed_size: u64,
@@ -196,10 +190,8 @@ impl Read for EntryReader<'_> {
     }
 }
 
-pub fn read_range<R: Read + Seek>(source: R, range: &EntryRange, name: &str, out: &mut impl std::io::Write, reporter: &Reporter, buffer: &mut [u8], password: Option<&Password>) -> Result<()> { read_range_within(source, range, name, out, reporter, buffer, password, crate::utils::limits::MemoryLimit::default()) }
-
 #[allow(clippy::too_many_arguments)]
-pub fn read_range_within<R: Read + Seek>(source: R, range: &EntryRange, name: &str, out: &mut impl std::io::Write, reporter: &Reporter, buffer: &mut [u8], password: Option<&Password>, limit: crate::utils::limits::MemoryLimit) -> Result<()> {
+pub(crate) fn read_range_within<R: Read + Seek>(source: R, range: &EntryRange, name: &str, out: &mut impl std::io::Write, reporter: &Reporter, buffer: &mut [u8], password: Option<&Password>, limit: crate::utils::limits::MemoryLimit) -> Result<()> {
     let method = Method::from_code(range.method_code)?;
     let section = SectionReader::new(source, range.offset, range.compressed_size)?;
     let (plain, mut rest) = open_decrypted(section, range, password)?;

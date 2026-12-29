@@ -9,7 +9,7 @@ use ttarchive::{Archive, ArchiveType, Error, Level, Method};
 
 fn ways() -> Vec<(ArchiveType, Option<Method>, String)> {
     let mut ways: Vec<_> = ArchiveType::ALL.into_iter().filter(|kind| kind.can_write()).map(|kind| (kind, None, kind.extension().to_owned())).collect();
-    for (kind, method) in [(ArchiveType::Zip, Method::Bzip2), (ArchiveType::Zip, Method::Store), (ArchiveType::SevenZ, Method::Deflate), (ArchiveType::SevenZ, Method::Bzip2), (ArchiveType::SevenZ, Method::Store), (ArchiveType::Zip, Method::Ppmd), (ArchiveType::SevenZ, Method::Ppmd)] {
+    for (kind, method) in [(ArchiveType::Zip, Method::Bzip2), (ArchiveType::Zip, Method::Store), (ArchiveType::SevenZ, Method::Deflate), (ArchiveType::SevenZ, Method::Bzip2), (ArchiveType::SevenZ, Method::Store), (ArchiveType::Zip, Method::Ppmd), (ArchiveType::SevenZ, Method::Ppmd), (ArchiveType::Zip, Method::Deflate64), (ArchiveType::Zip, Method::Lzma), (ArchiveType::Zip, Method::Xz), (ArchiveType::Zip, Method::Zstd), (ArchiveType::SevenZ, Method::Lzma), (ArchiveType::SevenZ, Method::Deflate64)] {
         ways.push((kind, Some(method), format!("{} with {method:?}", kind.extension())));
     }
     ways

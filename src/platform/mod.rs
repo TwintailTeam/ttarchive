@@ -23,26 +23,24 @@ pub enum EntryKind {
 }
 
 pub mod mode {
-    pub const S_IFMT: u32 = 0o170_000;
-    pub const S_IFREG: u32 = 0o100_000;
-    pub const S_IFDIR: u32 = 0o040_000;
-    pub const S_IFLNK: u32 = 0o120_000;
-    pub const S_IFIFO: u32 = 0o010_000;
-    pub const S_IFCHR: u32 = 0o020_000;
-    pub const S_IFBLK: u32 = 0o060_000;
-    pub const S_IFSOCK: u32 = 0o140_000;
-    pub const S_ISUID: u32 = 0o4000;
-    pub const S_ISGID: u32 = 0o2000;
-    pub const PERM_MASK: u32 = 0o7777;
+    pub(crate) const S_IFMT: u32 = 0o170_000;
+    pub(crate) const S_IFREG: u32 = 0o100_000;
+    pub(crate) const S_IFDIR: u32 = 0o040_000;
+    pub(crate) const S_IFLNK: u32 = 0o120_000;
+    pub(crate) const S_ISUID: u32 = 0o4000;
+    pub(crate) const S_ISGID: u32 = 0o2000;
+    pub(crate) const PERM_MASK: u32 = 0o7777;
 
-    pub const DEFAULT_FILE: u32 = 0o644;
-    pub const DEFAULT_DIR: u32 = 0o755;
+    pub(crate) const DEFAULT_FILE: u32 = 0o644;
+    pub(crate) const DEFAULT_DIR: u32 = 0o755;
 }
 
 pub mod dos {
-    pub const READONLY: u8 = 0x01;
-    pub const HIDDEN: u8 = 0x02;
-    pub const SYSTEM: u8 = 0x04;
+    pub(crate) const READONLY: u8 = 0x01;
+    #[cfg(windows)]
+    pub(crate) const HIDDEN: u8 = 0x02;
+    #[cfg(windows)]
+    pub(crate) const SYSTEM: u8 = 0x04;
     pub const VOLUME: u8 = 0x08;
     pub const DIRECTORY: u8 = 0x10;
     pub const ARCHIVE: u8 = 0x20;
@@ -72,7 +70,7 @@ impl EntryMeta {
 
     pub fn symlink() -> Self { EntryMeta { kind: EntryKind::Symlink, ..EntryMeta::file() } }
 
-    pub fn effective_mode(&self) -> u32 {
+    pub(crate) fn effective_mode(&self) -> u32 {
         match self.unix_mode.map(|m| m & mode::PERM_MASK) {
             Some(m) if m != 0 => m,
             _ => match self.kind {
@@ -89,7 +87,7 @@ impl EntryMeta {
         }
     }
 
-    pub fn is_readonly(&self) -> bool {
+    pub(crate) fn is_readonly(&self) -> bool {
         if let Some(a) = self.dos_attrs {
             return a & dos::READONLY != 0;
         }

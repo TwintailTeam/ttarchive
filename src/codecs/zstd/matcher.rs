@@ -9,16 +9,16 @@ const SUFFICIENT: usize = 256;
 const LOOKAHEAD: usize = 9;
 
 #[inline(always)]
-fn read32(buf: &[u8], at: usize) -> u32 { u32::from_le_bytes(buf[at..at + 4].try_into().expect("four bytes")) }
+pub(crate) fn read32(buf: &[u8], at: usize) -> u32 { u32::from_le_bytes(buf[at..at + 4].try_into().expect("four bytes")) }
 
 #[inline(always)]
-fn read64(buf: &[u8], at: usize) -> u64 { u64::from_le_bytes(buf[at..at + 8].try_into().expect("eight bytes")) }
+pub(crate) fn read64(buf: &[u8], at: usize) -> u64 { u64::from_le_bytes(buf[at..at + 8].try_into().expect("eight bytes")) }
 
 #[inline(always)]
-fn hash4(value: u32, log: u32) -> usize { (value.wrapping_mul(2_654_435_761) >> (32 - log)) as usize }
+pub(crate) fn hash4(value: u32, log: u32) -> usize { (value.wrapping_mul(2_654_435_761) >> (32 - log)) as usize }
 
 #[inline(always)]
-fn hash5(value: u64, log: u32) -> usize { ((value << 24).wrapping_mul(889_523_592_379) >> (64 - log)) as usize }
+pub(crate) fn hash5(value: u64, log: u32) -> usize { ((value << 24).wrapping_mul(889_523_592_379) >> (64 - log)) as usize }
 
 #[inline(always)]
 fn hash6(value: u64, log: u32) -> usize { ((value << 16).wrapping_mul(227_718_039_650_203) >> (64 - log)) as usize }
@@ -27,7 +27,7 @@ fn hash6(value: u64, log: u32) -> usize { ((value << 16).wrapping_mul(227_718_03
 fn hash8(value: u64, log: u32) -> usize { (value.wrapping_mul(0xCF1B_BCDC_B7A5_6463) >> (64 - log)) as usize }
 
 #[inline(always)]
-fn common(buf: &[u8], mut ahead: usize, mut behind: usize, end: usize) -> usize {
+pub(crate) fn common(buf: &[u8], mut ahead: usize, mut behind: usize, end: usize) -> usize {
     let from = ahead;
     while ahead + 8 <= end {
         let diff = read64(buf, ahead) ^ read64(buf, behind);

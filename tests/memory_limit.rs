@@ -48,7 +48,7 @@ fn a_tarball_whose_wrapper_declares_a_dictionary_over_the_limit_is_refused_by_na
     let dir = TempDir::new("memlimit-wrappers");
     dir.write("src/noise.bin", common::pseudo_random(3 << 20, 7));
 
-    for kind in [ArchiveType::TarXz, ArchiveType::TarZst, ArchiveType::TarLzma, ArchiveType::TarLz] {
+    for kind in [ArchiveType::TarXz, ArchiveType::TarZst, ArchiveType::TarLz4, ArchiveType::TarLzma, ArchiveType::TarLz] {
         let label = kind.extension();
         let archive = dir.join(format!("a{label}"));
         Archive::new(&archive).create_from([dir.join("src")]).unwrap_or_else(|e| panic!("{label}: {e}"));

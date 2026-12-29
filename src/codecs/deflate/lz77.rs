@@ -1,8 +1,9 @@
 use crate::codecs::Level;
+use crate::codecs::deflate::inflate::Variant;
 
 pub(crate) const MIN_MATCH: usize = 3;
 pub(crate) const MAX_MATCH: usize = 258;
-pub(crate) const MAX_DISTANCE: usize = 32_768;
+const MAX_MATCH64: usize = 65_535;
 
 const HASH_BITS: u32 = 16;
 
@@ -17,7 +18,7 @@ const REBASE_AT: usize = 1 << 30;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Token {
     Literal(u8),
-    Match { len: u16, dist: u16 },
+    Match { len: u16, gap: u16 },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -49,6 +50,7 @@ pub(crate) struct MatchFinder {
     hash_bits: u32,
     short_bits: u32,
     mask: usize,
+    longest: usize,
 
     next: usize,
 
@@ -56,26 +58,30 @@ pub(crate) struct MatchFinder {
 }
 
 impl MatchFinder {
-    pub(crate) fn new(level: Level) -> Self {
+    pub(crate) fn new(level: Level, variant: Variant) -> Self {
         if level == Level::None {
             return MatchFinder::sized_placeholder();
         }
-        MatchFinder::sized(level, HASH_BITS, MAX_DISTANCE)
+        MatchFinder::sized(level, HASH_BITS, variant.window(), variant)
     }
 
-    pub(crate) fn for_input(level: Level, len: usize) -> Self {
+    pub(crate) fn for_input(level: Level, len: usize, variant: Variant) -> Self {
         if level == Level::None {
             return MatchFinder::sized_placeholder();
         }
         let wanted = len.max(256).next_power_of_two().trailing_zeros().min(HASH_BITS);
-        MatchFinder::sized(level, wanted.max(10), MAX_DISTANCE.min(len.max(256).next_power_of_two()))
+        MatchFinder::sized(level, wanted.max(10), variant.window().min(len.max(256).next_power_of_two()), variant)
     }
 
-    pub(crate) fn sized_placeholder() -> Self { MatchFinder { head: Vec::new(), prev: Vec::new(), short: Vec::new(), config: Config::for_level(Level::None), hash_bits: 0, short_bits: 0, mask: 0, next: 0, hashed: 0 } }
+    fn sized_placeholder() -> Self { MatchFinder { head: Vec::new(), prev: Vec::new(), short: Vec::new(), config: Config::for_level(Level::None), hash_bits: 0, short_bits: 0, mask: 0, longest: 0, next: 0, hashed: 0 } }
 
-    fn sized(level: Level, hash_bits: u32, window: usize) -> Self {
+    fn sized(level: Level, hash_bits: u32, window: usize, variant: Variant) -> Self {
+        let longest = match variant {
+            Variant::Deflate => MAX_MATCH,
+            Variant::Deflate64 => MAX_MATCH64,
+        };
         let short_bits = if level == Level::Fast { 0 } else { SHORT_HASH_BITS.min(hash_bits) };
-        MatchFinder { head: vec![NIL; 1usize << hash_bits], prev: vec![NIL; window], short: if short_bits == 0 { Vec::new() } else { vec![NIL; 1usize << short_bits] }, config: Config::for_level(level), hash_bits, short_bits, mask: window - 1, next: 0, hashed: 0 }
+        MatchFinder { head: vec![NIL; 1usize << hash_bits], prev: vec![NIL; window], short: if short_bits == 0 { Vec::new() } else { vec![NIL; 1usize << short_bits] }, config: Config::for_level(level), hash_bits, short_bits, mask: window - 1, longest, next: 0, hashed: 0 }
     }
 
     #[inline]
@@ -97,7 +103,7 @@ impl MatchFinder {
 
     #[inline]
     fn find(&self, data: &[u8], pos: usize, end: usize, min_len: usize, mut candidate: i32, offset: isize) -> Option<(usize, usize)> {
-        let limit = (end - pos).min(MAX_MATCH);
+        let limit = (end - pos).min(self.longest);
         let mut best_len = min_len.max(MIN_MATCH - 1);
         if best_len >= limit {
             return None;
@@ -169,7 +175,7 @@ impl MatchFinder {
         if data[cpos..cpos + MIN_MATCH] != data[pos..pos + MIN_MATCH] {
             return None;
         }
-        Some((Self::match_length(data, cpos, pos, (end - pos).min(MAX_MATCH)), pos - cpos))
+        Some((Self::match_length(data, cpos, pos, (end - pos).min(self.longest)), pos - cpos))
     }
 
     pub(crate) fn skip(&mut self, count: usize) { self.next += count; }
@@ -246,7 +252,7 @@ impl MatchFinder {
                 }
             }
 
-            out.push(Token::Match { len: len as u16, dist: dist as u16 });
+            out.push(Token::Match { len: len as u16, gap: (dist - 1) as u16 });
 
             let match_end = pos + len;
             if self.config.insert_all {

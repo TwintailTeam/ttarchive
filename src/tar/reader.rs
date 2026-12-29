@@ -26,7 +26,7 @@ pub struct TarEntry {
 }
 
 impl TarEntry {
-    pub fn stored_size(&self) -> u64 {
+    pub(crate) fn stored_size(&self) -> u64 {
         match &self.sparse {
             Some(map) if map.in_data => map.stored,
             Some(map) if !map.is_empty() => map.stored_size(),
@@ -34,7 +34,7 @@ impl TarEntry {
         }
     }
 
-    pub fn is_sparse(&self) -> bool { self.sparse.as_ref().is_some_and(|map| !map.is_empty() || map.in_data) }
+    pub(crate) fn is_sparse(&self) -> bool { self.sparse.as_ref().is_some_and(|map| !map.is_empty() || map.in_data) }
 
     pub fn entry_kind(&self) -> EntryKind {
         match self.kind {
@@ -251,7 +251,7 @@ impl<R: Read> TarReader<R> {
         Ok(TarEntry { name, size, meta, kind, linkname, uname, gname, devmajor: head.devmajor, devminor: head.devminor, format: head.format, sparse, data_offset: self.position })
     }
 
-    pub fn copy_data<W: Write>(&mut self, entry: &TarEntry, out: &mut W, buffer: &mut [u8], mut on_bytes: impl FnMut(u64)) -> Result<u64> {
+    pub(crate) fn copy_data<W: Write>(&mut self, entry: &TarEntry, out: &mut W, buffer: &mut [u8], mut on_bytes: impl FnMut(u64)) -> Result<u64> {
         if !entry.kind.carries_data() {
             return Ok(0);
         }
@@ -273,7 +273,7 @@ impl<R: Read> TarReader<R> {
         Ok(stored)
     }
 
-    pub fn restore_sparse(&mut self, entry: &TarEntry, file: &mut std::fs::File, buffer: &mut [u8], mut on_bytes: impl FnMut(u64)) -> Result<u64> {
+    pub(crate) fn restore_sparse(&mut self, entry: &TarEntry, file: &mut std::fs::File, buffer: &mut [u8], mut on_bytes: impl FnMut(u64)) -> Result<u64> {
         let Some(recorded) = entry.sparse.as_ref().filter(|_| entry.is_sparse() && entry.kind.carries_data()) else {
             return self.copy_data(entry, file, buffer, on_bytes);
         };
@@ -336,7 +336,7 @@ impl<R: Read> TarReader<R> {
 }
 
 impl<R: Read + std::io::Seek> TarReader<R> {
-    pub fn seek_past(&mut self, entry: &TarEntry) -> Result<()> {
+    pub(crate) fn seek_past(&mut self, entry: &TarEntry) -> Result<()> {
         if !entry.kind.carries_data() {
             return Ok(());
         }
